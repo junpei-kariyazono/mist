@@ -144,7 +144,7 @@ class PointCloudScene:
             screen_pts = np.array(self._polygon_pts)
             self._reset_polygon_state()
             if self.on_polygon_selected:
-                self.on_polygon_selected(screen_pts, self.screen_to_world_xy)
+                self.on_polygon_selected(screen_pts)
 
     def _on_mouse_move(self, event):
         if not self._polygon_mode or len(self._polygon_pts) == 0:
@@ -173,76 +173,30 @@ class PointCloudScene:
             self._polygon_line = None
 
     # ──────────────────────────────────────
-    # スクリーン→ワールド変換
+    # ワールド→スクリーン変換
     # ──────────────────────────────────────
 
-    def screen_to_world_xy(self, screen_pts: np.ndarray, z_center: float) -> np.ndarray:
+    def world_to_screen(self, world_pts: np.ndarray) -> np.ndarray:
         """
-        スクリーン座標(N,2) → ワールドXY座標。
-        カメラパラメータから視線レイを計算してz_center平面と交差させる。
+        ワールド座標 (N,3) → キャンバス上のスクリーン座標 (N,2)。
+
+        手計算のMVPは azimuth/elevation の定義ズレが生じやすいため、
+        vispyの内部transformを直接使う。
+        これにより実際のレンダリングと完全に一致した投影が得られる。
         """
-        cam = self.view.camera
-        w, h = self.canvas.size
+        # scene座標系 → canvas座標系 への変換をvispyから直接取得
+        tr = self.view.scene.node_transform(self.canvas.scene)
 
-        # カメラパラメータ
-        # vispyのTurntableCamera: azimuth=0のとき+Y方向を向く
-        az  = np.radians(cam.azimuth)
-        el  = np.radians(cam.elevation)
-        cx, cy, cz = cam.center
-        d   = float(cam.distance)
-        fov = np.radians(float(cam.fov))
+        N = len(world_pts)
+        ones = np.ones((N, 1), dtype=np.float64)
+        pts_h = np.hstack([world_pts.astype(np.float64), ones])  # (N,4)
 
-        print(f"[CAM] center=({cx:.2f},{cy:.2f},{cz:.2f}) dist={d:.2f} az={cam.azimuth:.1f} el={cam.elevation:.1f} fov={cam.fov:.1f} size={w}x{h}")
+        mapped = tr.map(pts_h)  # (N,4) homogeneous canvas座標
 
-        # カメラ位置（eye）: az=0のとき-Y方向にいて+Yを向く
-        eye = np.array([
-            cx + d * np.cos(el) * (-np.sin(az)),
-            cy + d * np.cos(el) * ( np.cos(az)),
-            cz + d * np.sin(el),
-        ])
+        # 同次座標 → 2D ピクセル座標
+        canvas_xy = mapped[:, :2] / mapped[:, 3:4]
 
-        # カメラ座標軸
-        forward = np.array([cx, cy, cz]) - eye
-        forward /= np.linalg.norm(forward)
-
-        # up候補（真上を向いているときはforwardと平行になるので別のupを使う）
-        world_up = np.array([0.0, 0.0, 1.0])
-        if abs(np.dot(forward, world_up)) > 0.999:
-            world_up = np.array([0.0, 1.0, 0.0])
-
-        right = np.cross(world_up, forward)  # 符号反転
-        right /= np.linalg.norm(right)
-        up = np.cross(right, forward)
-        up /= np.linalg.norm(up)
-
-        # 透視投影のスケール（画面高さ方向）
-        tan_half_fov = np.tan(fov / 2.0)
-        aspect = w / h
-
-        world_pts = []
-        for sx, sy in screen_pts:
-            # ピクセル座標 → NDC（-1〜1）
-            nx = (sx / w) * 2.0 - 1.0   # 右が正
-            ny = 1.0 - (sy / h) * 2.0   # 上が正（Y軸反転）
-
-            # スクリーン上の点に対応するレイ方向
-            # スクリーンX→right方向, スクリーンY→up方向
-            ray_dir = forward + nx * aspect * tan_half_fov * right + ny * tan_half_fov * up
-            # 90度ずれるなら↓に変える: right↔forwardをswap
-            # ray_dir = right + nx * aspect * tan_half_fov * (-forward) + ny * tan_half_fov * up
-            ray_dir /= np.linalg.norm(ray_dir)
-
-            # z_center平面との交差
-            dz = ray_dir[2]
-            if abs(dz) < 1e-10:
-                world_pts.append([eye[0] + ray_dir[0], eye[1] + ray_dir[1]])
-            else:
-                t = (z_center - eye[2]) / dz
-                x = eye[0] + t * ray_dir[0]
-                y = eye[1] + t * ray_dir[1]
-                world_pts.append([x, y])
-
-        return np.array(world_pts)
+        return canvas_xy
 
 
 # ──────────────────────────────────────

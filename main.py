@@ -145,31 +145,37 @@ class MistApp(QMainWindow):
             return
         self.scene.start_polygon_selection()
 
-    def _on_polygon_selected(self, screen_pts: np.ndarray, screen_to_world_xy):
+    def _on_polygon_selected(self, screen_pts: np.ndarray):
+        """
+        ポリゴン確定時のコールバック。
+
+        旧実装: スクリーン座標 → ワールド座標に変換してから判定
+                （カメラ角度・FOVの手計算ミスで選択がズレやすかった）
+
+        新実装: 点群をスクリーン座標に投影し、
+                スクリーン空間でポリゴン内判定
+                → 「見えた通りに選択」が正確に実現できる
+        """
         self.panel.reset_polygon_button()
-
-        # 全点群のZ中央値を取得してポリゴンを投影する平面を決める
-        all_z = np.concatenate([
-            self.store.sources[n][:, 2]
-            for n in self.store.sources
-        ])
-        z_center = float(np.median(all_z))
-
-        # スクリーン座標のポリゴン → ワールドXY座標に変換
-        polygon_xy = screen_to_world_xy(screen_pts, z_center)
-        print(f"[MAIN] polygon_xy: x={polygon_xy[:,0].min():.1f}~{polygon_xy[:,0].max():.1f} y={polygon_xy[:,1].min():.1f}~{polygon_xy[:,1].max():.1f}")
 
         self._selected = {}
         for name, indices in self.store.view_state["visible_indices"].items():
             if len(indices) == 0:
                 continue
-            xyz = self.store.sources[name][indices]
-            # XY平面で判定
-            inside = _points_in_screen_polygon(xyz[:, :2], polygon_xy)
+
+            xyz = self.store.sources[name][indices]  # (M, 3) ワールド座標
+
+            # ワールド座標 → スクリーン座標に投影
+            projected = self.scene.world_to_screen(xyz)  # (M, 2)
+
+            # スクリーン空間でポリゴン内判定
+            inside = _points_in_polygon(projected, screen_pts)
+
             if inside.any():
                 self._selected[name] = indices[inside].astype(np.int32)
 
-        print(f"[MAIN] selected: {sum(len(v) for v in self._selected.values())} pts")
+        n_sel = sum(len(v) for v in self._selected.values())
+        print(f"[MAIN] selected: {n_sel} pts")
 
         # 選択点を赤く、非選択点を白で表示
         self.scene.clear_all_layers()
@@ -186,7 +192,6 @@ class MistApp(QMainWindow):
                 xyz_sel = self.store.sources[name][sel]
                 self.scene.set_layer(f"sel:{name}", xyz_sel, SELECTED_COLOR, point_size=2.0)
 
-        n_sel = sum(len(v) for v in self._selected.values())
         self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
 
@@ -216,6 +221,7 @@ class MistApp(QMainWindow):
         self._refresh_scene()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"全表示に戻しました: {n:,} pts")
+
     # ──────────────────────────────────────
     # キーボード
     # ──────────────────────────────────────
@@ -226,8 +232,19 @@ class MistApp(QMainWindow):
         super().keyPressEvent(event)
 
 
-def _points_in_screen_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
-    """Ray casting法でスクリーン座標のポリゴン内判定。戻り値: bool配列 shape (N,)"""
+def _points_in_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
+    """
+    Ray casting法でポリゴン内判定。
+
+    Parameters
+    ----------
+    points  : (N, 2)  判定したい点群（スクリーン座標）
+    polygon : (M, 2)  ポリゴン頂点（スクリーン座標）
+
+    Returns
+    -------
+    inside : (N,) bool配列
+    """
     inside = np.zeros(len(points), dtype=bool)
     px, py = points[:, 0], points[:, 1]
     j = len(polygon) - 1
