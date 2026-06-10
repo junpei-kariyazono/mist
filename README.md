@@ -1,3 +1,6 @@
+<p align="center">
+  <img src="icon.png" width="200">
+</p>
 
 # ディレクトリ構造
 ```txt
