@@ -3,11 +3,15 @@ scene.py
 ========
 vispyを使った3D点群ビューア。
 
-操作:
+操作（通常時）:
     左ドラッグ  : 回転
-    右ドラッグ  : パン（水平移動）
+    右ドラッグ  : パン
     スクロール  : ズーム
-    選択モード  : 右クリックで頂点追加 / ダブルクリックで確定 / Escでキャンセル
+
+操作（ポリゴン選択中）:
+    左クリック  : 頂点追加
+    右クリック  : 確定
+    Esc        : キャンセル
 """
 
 from __future__ import annotations
@@ -22,7 +26,8 @@ from vispy.scene import SceneCanvas
 from vispy.scene.visuals import Markers, Line
 
 
-SOURCE_COLOR = [1.0, 1.0, 1.0]
+SOURCE_COLOR   = [1.0, 1.0, 1.0]
+SELECTED_COLOR = [1.0, 0.2, 0.2]
 
 
 class PointCloudScene:
@@ -41,13 +46,11 @@ class PointCloudScene:
         self.view.camera = _PanRightCamera(fov=45, distance=50, elevation=30, azimuth=45)
 
         self._markers: dict[str, Markers] = {}
-
         self._polygon_mode = False
         self._polygon_pts: list[list[float]] = []
         self._polygon_line: Optional[Line] = None
 
         self.canvas.events.mouse_press.connect(self._on_mouse_press)
-        self.canvas.events.mouse_double_click.connect(self._on_double_click)
         self.canvas.events.mouse_move.connect(self._on_mouse_move)
 
     # ──────────────────────────────────────
@@ -56,32 +59,32 @@ class PointCloudScene:
 
     def set_layer(self, layer_id: str, xyz: np.ndarray,
                   color: list = None, point_size: float = 2.0):
-        if len(xyz) == 0:
-            self.remove_layer(layer_id)
-            return
-
         if color is None:
             color = SOURCE_COLOR
         rgba = color + [1.0] if len(color) == 3 else color
 
         if layer_id in self._markers:
-            self._markers[layer_id].set_data(
-                xyz, face_color=rgba, edge_color=rgba, size=point_size
-            )
+            m = self._markers[layer_id]
         else:
             m = Markers(parent=self.view.scene)
-            m.set_data(xyz, face_color=rgba, edge_color=rgba, size=point_size)
             m.antialias = 1
             self._markers[layer_id] = m
 
+        if len(xyz) == 0:
+            m.visible = False
+        else:
+            m.set_data(xyz, face_color=rgba, edge_color=rgba, size=point_size)
+            m.visible = True
+
     def remove_layer(self, layer_id: str):
         if layer_id in self._markers:
-            self._markers[layer_id].parent = None
+            self._markers[layer_id].visible = False
             del self._markers[layer_id]
 
     def clear_all_layers(self):
         for lid in list(self._markers.keys()):
-            self.remove_layer(lid)
+            self._markers[lid].visible = False
+        self._markers.clear()
 
     def set_layer_visible(self, layer_id: str, visible: bool):
         if layer_id in self._markers:
@@ -109,38 +112,39 @@ class PointCloudScene:
         self._polygon_pts = []
         self.view.camera.interactive = False
         print("[SCENE] ポリゴン選択モード ON")
-        print("  右クリック: 頂点追加 / ダブルクリック: 確定 / Esc: キャンセル")
+        print("  左クリック: 頂点追加 / 右クリック: 確定 / Esc: キャンセル")
 
     def cancel_polygon_selection(self):
-        was_active = self._polygon_mode
+        if not self._polygon_mode:
+            return
+        self._reset_polygon_state()
+        print("[SCENE] ポリゴン選択 キャンセル")
+        if self.on_selection_cancelled:
+            self.on_selection_cancelled()
+
+    def _reset_polygon_state(self):
         self._polygon_mode = False
         self._polygon_pts = []
         self._clear_polygon_line()
         self.view.camera.interactive = True
-        if was_active:
-            print("[SCENE] ポリゴン選択 キャンセル")
-            if self.on_selection_cancelled:
-                self.on_selection_cancelled()
 
     def _on_mouse_press(self, event):
         if not self._polygon_mode:
             return
-        if event.button == 2:
+
+        if event.button == 1:
             self._polygon_pts.append(list(event.pos))
             self._draw_polygon_line(self._polygon_pts)
             print(f"  頂点追加 {len(self._polygon_pts)}点目: {event.pos}")
 
-    def _on_double_click(self, event):
-        if not self._polygon_mode:
-            return
-        if len(self._polygon_pts) < 3:
-            print("[SCENE] 3点以上必要です")
-            return
-        screen_pts = np.array(self._polygon_pts)
-        self.cancel_polygon_selection()
-        polygon_xy = self._screen_to_world_xy(screen_pts)
-        if polygon_xy is not None and self.on_polygon_selected:
-            self.on_polygon_selected(polygon_xy)
+        elif event.button == 2:
+            if len(self._polygon_pts) < 3:
+                print("[SCENE] 3点以上必要です")
+                return
+            screen_pts = np.array(self._polygon_pts)
+            self._reset_polygon_state()
+            if self.on_polygon_selected:
+                self.on_polygon_selected(screen_pts, self.screen_to_world_xy)
 
     def _on_mouse_move(self, event):
         if not self._polygon_mode or len(self._polygon_pts) == 0:
@@ -164,28 +168,81 @@ class PointCloudScene:
 
     def _clear_polygon_line(self):
         if self._polygon_line is not None:
+            self._polygon_line.visible = False
             self._polygon_line.parent = None
             self._polygon_line = None
 
-    def _screen_to_world_xy(self, screen_pts: np.ndarray) -> Optional[np.ndarray]:
-        try:
-            tr = self.view.camera.transform
-            world_pts = []
-            for sx, sy in screen_pts:
-                near = tr.imap([sx, sy, 0, 1])
-                far  = tr.imap([sx, sy, 1, 1])
-                dz = far[2] - near[2]
-                if abs(dz) < 1e-10:
-                    world_pts.append([near[0], near[1]])
-                else:
-                    t = -near[2] / dz
-                    x = near[0] + t * (far[0] - near[0])
-                    y = near[1] + t * (far[1] - near[1])
-                    world_pts.append([x, y])
-            return np.array(world_pts)
-        except Exception as e:
-            print(f"[SCENE] screen_to_world error: {e}")
-            return None
+    # ──────────────────────────────────────
+    # スクリーン→ワールド変換
+    # ──────────────────────────────────────
+
+    def screen_to_world_xy(self, screen_pts: np.ndarray, z_center: float) -> np.ndarray:
+        """
+        スクリーン座標(N,2) → ワールドXY座標。
+        カメラパラメータから視線レイを計算してz_center平面と交差させる。
+        """
+        cam = self.view.camera
+        w, h = self.canvas.size
+
+        # カメラパラメータ
+        # vispyのTurntableCamera: azimuth=0のとき+Y方向を向く
+        az  = np.radians(cam.azimuth)
+        el  = np.radians(cam.elevation)
+        cx, cy, cz = cam.center
+        d   = float(cam.distance)
+        fov = np.radians(float(cam.fov))
+
+        print(f"[CAM] center=({cx:.2f},{cy:.2f},{cz:.2f}) dist={d:.2f} az={cam.azimuth:.1f} el={cam.elevation:.1f} fov={cam.fov:.1f} size={w}x{h}")
+
+        # カメラ位置（eye）: az=0のとき-Y方向にいて+Yを向く
+        eye = np.array([
+            cx + d * np.cos(el) * (-np.sin(az)),
+            cy + d * np.cos(el) * ( np.cos(az)),
+            cz + d * np.sin(el),
+        ])
+
+        # カメラ座標軸
+        forward = np.array([cx, cy, cz]) - eye
+        forward /= np.linalg.norm(forward)
+
+        # up候補（真上を向いているときはforwardと平行になるので別のupを使う）
+        world_up = np.array([0.0, 0.0, 1.0])
+        if abs(np.dot(forward, world_up)) > 0.999:
+            world_up = np.array([0.0, 1.0, 0.0])
+
+        right = np.cross(world_up, forward)  # 符号反転
+        right /= np.linalg.norm(right)
+        up = np.cross(right, forward)
+        up /= np.linalg.norm(up)
+
+        # 透視投影のスケール（画面高さ方向）
+        tan_half_fov = np.tan(fov / 2.0)
+        aspect = w / h
+
+        world_pts = []
+        for sx, sy in screen_pts:
+            # ピクセル座標 → NDC（-1〜1）
+            nx = (sx / w) * 2.0 - 1.0   # 右が正
+            ny = 1.0 - (sy / h) * 2.0   # 上が正（Y軸反転）
+
+            # スクリーン上の点に対応するレイ方向
+            # スクリーンX→right方向, スクリーンY→up方向
+            ray_dir = forward + nx * aspect * tan_half_fov * right + ny * tan_half_fov * up
+            # 90度ずれるなら↓に変える: right↔forwardをswap
+            # ray_dir = right + nx * aspect * tan_half_fov * (-forward) + ny * tan_half_fov * up
+            ray_dir /= np.linalg.norm(ray_dir)
+
+            # z_center平面との交差
+            dz = ray_dir[2]
+            if abs(dz) < 1e-10:
+                world_pts.append([eye[0] + ray_dir[0], eye[1] + ray_dir[1]])
+            else:
+                t = (z_center - eye[2]) / dz
+                x = eye[0] + t * ray_dir[0]
+                y = eye[1] + t * ray_dir[1]
+                world_pts.append([x, y])
+
+        return np.array(world_pts)
 
 
 # ──────────────────────────────────────
@@ -195,6 +252,9 @@ class PointCloudScene:
 class _PanRightCamera(scene.cameras.TurntableCamera):
 
     def viewbox_mouse_event(self, event):
+        if not self.interactive:
+            return
+
         if event.type == 'mouse_move' and 2 in event.buttons:
             if event.last_event is not None:
                 self._update_pan(event.last_event.pos[:2], event.pos[:2])

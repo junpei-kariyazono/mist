@@ -18,7 +18,7 @@ from PyQt5.QtCore import Qt
 from core.tree_store import TreeStore
 from core.las_io import load_folder
 from ui.panel import SidePanel
-from ui.scene import PointCloudScene, SOURCE_COLOR
+from ui.scene import PointCloudScene, SOURCE_COLOR, SELECTED_COLOR
 
 
 class MistApp(QMainWindow):
@@ -29,6 +29,7 @@ class MistApp(QMainWindow):
         self.resize(1400, 900)
 
         self.store = TreeStore()
+        self._selected: dict[str, np.ndarray] = {}  # 選択中インデックス
 
         self._setup_ui()
 
@@ -84,6 +85,7 @@ class MistApp(QMainWindow):
         p.sig_polygon_select.connect(self._on_start_polygon)
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
+        p.sig_hide_selected.connect(self._on_hide_selected)
 
     # ──────────────────────────────────────
     # LAS読み込み
@@ -143,16 +145,63 @@ class MistApp(QMainWindow):
             return
         self.scene.start_polygon_selection()
 
-    def _on_polygon_selected(self, polygon_xy: np.ndarray):
+    def _on_polygon_selected(self, screen_pts: np.ndarray, screen_to_world_xy):
         self.panel.reset_polygon_button()
-        n_before = sum(len(v) for v in self.store.view_state["visible_indices"].values())
-        self.store.clip_by_polygon(polygon_xy)
-        self._refresh_scene()
-        n_after = sum(len(v) for v in self.store.view_state["visible_indices"].values())
-        self.panel.set_status(f"クリップ完了: {n_before:,} → {n_after:,} pts")
+
+        # 全点群のZ中央値を取得してポリゴンを投影する平面を決める
+        all_z = np.concatenate([
+            self.store.sources[n][:, 2]
+            for n in self.store.sources
+        ])
+        z_center = float(np.median(all_z))
+
+        # スクリーン座標のポリゴン → ワールドXY座標に変換
+        polygon_xy = screen_to_world_xy(screen_pts, z_center)
+        print(f"[MAIN] polygon_xy: x={polygon_xy[:,0].min():.1f}~{polygon_xy[:,0].max():.1f} y={polygon_xy[:,1].min():.1f}~{polygon_xy[:,1].max():.1f}")
+
+        self._selected = {}
+        for name, indices in self.store.view_state["visible_indices"].items():
+            if len(indices) == 0:
+                continue
+            xyz = self.store.sources[name][indices]
+            # XY平面で判定
+            inside = _points_in_screen_polygon(xyz[:, :2], polygon_xy)
+            if inside.any():
+                self._selected[name] = indices[inside].astype(np.int32)
+
+        print(f"[MAIN] selected: {sum(len(v) for v in self._selected.values())} pts")
+
+        # 選択点を赤く、非選択点を白で表示
+        self.scene.clear_all_layers()
+        for name, indices in self.store.view_state["visible_indices"].items():
+            if len(indices) == 0:
+                continue
+            sel = self._selected.get(name, np.array([], dtype=np.int32))
+            # 非選択点（白）
+            non_sel = np.setdiff1d(indices, sel)
+            xyz_non = self.store.sources[name][non_sel]
+            self.scene.set_layer(f"src:{name}", xyz_non, SOURCE_COLOR, point_size=1.5)
+            # 選択点（赤）
+            if len(sel) > 0:
+                xyz_sel = self.store.sources[name][sel]
+                self.scene.set_layer(f"sel:{name}", xyz_sel, SELECTED_COLOR, point_size=2.0)
+
+        n_sel = sum(len(v) for v in self._selected.values())
+        self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
+        self.panel.set_hide_button_enabled(len(self._selected) > 0)
 
     def _on_selection_cancelled(self):
         self.panel.reset_polygon_button()
+
+    def _on_hide_selected(self):
+        if not self._selected:
+            return
+        self.store.clip_by_indices_exclude(self._selected)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._refresh_scene()
+        n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
+        self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
     def _on_clip_undo(self):
         ok = self.store.undo_clip()
@@ -175,6 +224,21 @@ class MistApp(QMainWindow):
         if event.key() == Qt.Key_Escape:
             self.scene.cancel_polygon_selection()
         super().keyPressEvent(event)
+
+
+def _points_in_screen_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
+    """Ray casting法でスクリーン座標のポリゴン内判定。戻り値: bool配列 shape (N,)"""
+    inside = np.zeros(len(points), dtype=bool)
+    px, py = points[:, 0], points[:, 1]
+    j = len(polygon) - 1
+    for i in range(len(polygon)):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        cond1 = (yi > py) != (yj > py)
+        x_intersect = (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi
+        inside ^= cond1 & (px < x_intersect)
+        j = i
+    return inside
 
 
 def main():

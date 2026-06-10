@@ -26,6 +26,7 @@ class SidePanel(QWidget):
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
+    sig_hide_selected     = pyqtSignal()            # 選択範囲を非表示
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -92,6 +93,11 @@ class SidePanel(QWidget):
         self._btn_polygon.clicked.connect(self._on_polygon_clicked)
         layout.addWidget(self._btn_polygon)
 
+        self._btn_hide = QPushButton("選択範囲を非表示")
+        self._btn_hide.setEnabled(False)
+        self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
+        layout.addWidget(self._btn_hide)
+
         btn_row = QHBoxLayout()
         btn_undo = QPushButton("← Undo")
         btn_undo.clicked.connect(self.sig_clip_undo.emit)
@@ -120,6 +126,9 @@ class SidePanel(QWidget):
 
     def set_status(self, text: str):
         self._lbl_status.setText(text)
+
+    def set_hide_button_enabled(self, enabled: bool):
+        self._btn_hide.setEnabled(enabled)
 
     # ──────────────────────────────────────
     # 内部スロット
