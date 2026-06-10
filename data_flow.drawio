@@ -1,0 +1,117 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="ページ-1" id="DhXqfgpwKiopMYEWEoLP">
+    <mxGraphModel dx="1712" dy="919" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="KPBJMU-3phpbyfKDwtls-17" edge="1" parent="1" source="KPBJMU-3phpbyfKDwtls-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.423;entryY=-0.002;entryDx=0;entryDy=0;strokeColor=#7EA6E0;strokeWidth=2;entryPerimeter=0;" target="KPBJMU-3phpbyfKDwtls-6">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="530" y="540" />
+              <mxPoint x="405" y="540" />
+            </Array>
+            <mxPoint x="420" y="573" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-18" connectable="0" parent="KPBJMU-3phpbyfKDwtls-17" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=#dae8fc;labelBorderColor=#6c8ebf;fontSize=10;" value="load_folder()" vertex="1">
+          <mxGeometry relative="1" x="-0.3611" as="geometry">
+            <mxPoint x="-89" y="20" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-19" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.5;entryY=0;entryDx=0;entryDy=0;strokeColor=#7EA6E0;strokeWidth=2;" target="KPBJMU-3phpbyfKDwtls-7">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="540" />
+              <mxPoint x="660" y="540" />
+            </Array>
+            <mxPoint x="560" y="513" as="sourcePoint" />
+            <mxPoint x="660" y="573" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-20" connectable="0" parent="KPBJMU-3phpbyfKDwtls-19" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=#dae8fc;labelBorderColor=#6c8ebf;fontSize=10;" value="add_source() / clip_by_polygon() / undo_clip()" vertex="1">
+          <mxGeometry relative="1" x="-0.2772" as="geometry">
+            <mxPoint x="62" y="17" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-22" edge="1" parent="1" source="KPBJMU-3phpbyfKDwtls-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#7EA6E0;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="360" y="263" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-24" connectable="0" parent="KPBJMU-3phpbyfKDwtls-22" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=#dae8fc;labelBorderColor=#6c8ebf;" value="&lt;font style=&quot;font-size: 10px;&quot;&gt;update_sources() / set_status()&lt;/font&gt;" vertex="1">
+          <mxGeometry relative="1" x="0.3614" as="geometry">
+            <mxPoint x="-20" y="1" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-26" edge="1" parent="1" source="KPBJMU-3phpbyfKDwtls-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;strokeColor=#7EA6E0;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="720" y="263" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-27" connectable="0" parent="KPBJMU-3phpbyfKDwtls-26" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=#dae8fc;labelBorderColor=#6c8ebf;" value="&lt;font style=&quot;font-size: 10px;&quot;&gt;set_layer() / start_polygon_selection()&lt;/font&gt;" vertex="1">
+          <mxGeometry relative="1" x="0.2622" y="3" as="geometry">
+            <mxPoint x="43" y="-17" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-1" parent="1" style="swimlane;whiteSpace=wrap;html=1;" value="main.py" vertex="1">
+          <mxGeometry height="210" width="200" x="430" y="303" as="geometry">
+            <mxRectangle height="30" width="80" x="440" y="330" as="alternateBounds" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-9" parent="KPBJMU-3phpbyfKDwtls-1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;rounded=0;fontSize=10;" value="&lt;div&gt;# データ&lt;/div&gt;&lt;div&gt;store = TreeStore()&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;# UI読み込み&lt;/div&gt;&lt;div&gt;_load_folder()&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;# シーン更新&lt;/div&gt;&lt;div&gt;_refresh_scene()&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;# ハンドラ（シグナルを受け取る側）&lt;/div&gt;&lt;div&gt;_on_start_polygon()&lt;/div&gt;&lt;div&gt;_on_polygon_selected()&lt;/div&gt;&lt;div&gt;_on_clip_undo()&lt;/div&gt;&lt;div&gt;_on_clip_reset()&lt;/div&gt;" vertex="1">
+          <mxGeometry height="170" width="190" x="5" y="30" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-28" edge="1" parent="1" source="KPBJMU-3phpbyfKDwtls-4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.75;entryDx=0;entryDy=0;strokeColor=#EA6B66;strokeWidth=2;dashed=1;" target="KPBJMU-3phpbyfKDwtls-1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="200" y="158" />
+              <mxPoint x="200" y="460" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-30" connectable="0" parent="KPBJMU-3phpbyfKDwtls-28" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=#f8cecc;labelBorderColor=#b85450;" value="コールバック" vertex="1">
+          <mxGeometry relative="1" x="0.0337" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-4" parent="1" style="swimlane;whiteSpace=wrap;html=1;" value="ui/panel.py" vertex="1">
+          <mxGeometry height="210" width="210" x="320" y="53" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-14" parent="KPBJMU-3phpbyfKDwtls-4" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;rounded=0;" value="&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;# シグナル（発火する）&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;sig_polygon_select&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;sig_clip_undo&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;sig_clip_reset&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;sig_source_visibility&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;sig_top_view&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;sig_reset_camera&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;&lt;br&gt;&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;# 関数&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;update_sources()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;set_status()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;reset_polygon_button()&lt;/font&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry height="70" width="180" x="30" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-31" edge="1" parent="1" source="KPBJMU-3phpbyfKDwtls-5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=1;entryY=0.75;entryDx=0;entryDy=0;strokeColor=#EA6B66;strokeWidth=2;dashed=1;" target="KPBJMU-3phpbyfKDwtls-1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="890" y="158" />
+              <mxPoint x="890" y="460" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-32" connectable="0" parent="KPBJMU-3phpbyfKDwtls-31" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=#f8cecc;labelBorderColor=#b85450;" value="コールバック" vertex="1">
+          <mxGeometry relative="1" x="0.0646" y="2" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-5" parent="1" style="swimlane;whiteSpace=wrap;html=1;" value="ui/scene.py" vertex="1">
+          <mxGeometry height="210" width="200" x="560" y="53" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-15" parent="KPBJMU-3phpbyfKDwtls-5" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;rounded=0;" value="&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;# コールバック（受け取る）&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;on_polygon_selected&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;on_selection_cancelled&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;&lt;br&gt;&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;# 関数&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;start_polygon_selection()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;cancel_polygon_selection()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;set_layer()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;clear_all_layers()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;reset_camera()&lt;/font&gt;&lt;/div&gt;&lt;div&gt;&lt;font style=&quot;font-size: 10px;&quot;&gt;set_top_view()&lt;/font&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry height="30" width="150" x="25" y="100" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-6" parent="1" style="swimlane;whiteSpace=wrap;html=1;" value="core/las_io.py" vertex="1">
+          <mxGeometry height="200" width="200" x="320" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-12" parent="KPBJMU-3phpbyfKDwtls-6" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;rounded=0;fontSize=10;" value="&lt;div&gt;# 関数&lt;/div&gt;&lt;div&gt;load_folder()&lt;/div&gt;&lt;div&gt;load_las()&lt;/div&gt;" vertex="1">
+          <mxGeometry height="60" width="90" x="10" y="30" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-7" parent="1" style="swimlane;whiteSpace=wrap;html=1;" value="core/tree_store.py" vertex="1">
+          <mxGeometry height="200" width="200" x="560" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="KPBJMU-3phpbyfKDwtls-10" parent="KPBJMU-3phpbyfKDwtls-7" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;rounded=0;fontSize=10;" value="&lt;div&gt;# データ（変数）&lt;/div&gt;&lt;div&gt;sources&lt;/div&gt;&lt;div&gt;visible_indices&lt;/div&gt;&lt;div&gt;clip_history&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;# 関数&lt;/div&gt;&lt;div&gt;add_source()&lt;/div&gt;&lt;div&gt;get_visible_xyz()&lt;/div&gt;&lt;div&gt;clip_by_polygon()&lt;/div&gt;&lt;div&gt;undo_clip()&lt;/div&gt;&lt;div&gt;reset_clip()&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="150" x="10" y="40" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
