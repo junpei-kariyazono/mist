@@ -11,14 +11,17 @@ import numpy as np
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget,
-    QHBoxLayout, QFileDialog, QMessageBox,
+    QHBoxLayout, QFileDialog, QMessageBox, QInputDialog,
 )
 from PyQt5.QtCore import Qt
 
 from core.tree_store import TreeStore
 from core.las_io import load_folder
 from ui.panel import SidePanel
-from ui.scene import PointCloudScene, SOURCE_COLOR, SELECTED_COLOR
+from ui.scene import PointCloudScene, SOURCE_COLOR, SELECTED_COLOR, TREE_COLORS
+
+
+CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 
 
 class MistApp(QMainWindow):
@@ -50,6 +53,7 @@ class MistApp(QMainWindow):
         self.scene = PointCloudScene(
             on_polygon_selected=self._on_polygon_selected,
             on_selection_cancelled=self._on_selection_cancelled,
+            on_center_pick=self._on_center_pick,
         )
         layout.addWidget(self.scene.canvas.native, stretch=1)
 
@@ -86,6 +90,9 @@ class MistApp(QMainWindow):
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
         p.sig_hide_selected.connect(self._on_hide_selected)
+        p.sig_create_tree.connect(self._on_create_tree)
+        p.sig_tree_visibility.connect(self._on_tree_visibility)
+        p.sig_center_pick.connect(self._on_start_center_pick)
 
     # ──────────────────────────────────────
     # LAS読み込み
@@ -110,8 +117,11 @@ class MistApp(QMainWindow):
         for name, (xyz, _attrs) in data.items():
             self.store.add_source(name, xyz)
 
+        self._selected = {}
         self._refresh_scene()
         self.panel.update_sources(list(self.store.sources.keys()))
+        self.panel.update_tree_list(self.store.tree_names)
+        self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
         self.scene.reset_camera(all_xyz)
@@ -127,16 +137,55 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _refresh_scene(self):
+        self._redraw_with_selection(self.store.get_selectable_indices())
+
+    def _redraw_with_selection(self, candidates: dict[str, np.ndarray]):
+        """選択可能点の集合(candidates)を、選択状態(self._selected)に応じて描画する。
+
+        - 未分類かつ非選択 → src:<name>（白）
+        - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
+        - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
+        """
         self.scene.clear_all_layers()
-        for name, xyz in self.store.get_visible_xyz().items():
-            self.scene.set_layer(f"src:{name}", xyz, SOURCE_COLOR, point_size=1.5)
+        sel_parts = []
+        tree_parts: dict[int, list[np.ndarray]] = {}
+
+        for name, indices in candidates.items():
+            sel = self._selected.get(name, np.array([], dtype=np.int32))
+            non_sel = np.setdiff1d(indices, sel)
+            ids = self.store.tree_ids[name]
+            non_sel_ids = ids[non_sel]
+
+            unclassified = non_sel[non_sel_ids == 0]
+            if len(unclassified) > 0:
+                self.scene.set_layer(f"src:{name}", self.store.sources[name][unclassified],
+                                      SOURCE_COLOR, point_size=1.5)
+
+            for tree_id in np.unique(non_sel_ids):
+                if tree_id == 0:
+                    continue
+                idx = non_sel[non_sel_ids == tree_id]
+                tree_parts.setdefault(int(tree_id), []).append(self.store.sources[name][idx])
+
+            if len(sel) > 0:
+                sel_parts.append(self.store.sources[name][sel])
+
+        for tree_id, parts in tree_parts.items():
+            color = TREE_COLORS[(tree_id - 1) % len(TREE_COLORS)]
+            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=1.5)
+
+        if sel_parts:
+            self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=2.0)
 
     # ──────────────────────────────────────
     # ハンドラ
     # ──────────────────────────────────────
 
     def _on_source_visibility(self, name: str, visible: bool):
-        self.scene.set_layer_visible(f"src:{name}", visible)
+        self.store.source_visible[name] = visible
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._refresh_scene()
 
     def _on_start_polygon(self):
         if not self.store.sources:
@@ -158,7 +207,9 @@ class MistApp(QMainWindow):
         """
         self.panel.reset_polygon_button()
 
-        for name, indices in self.store.view_state["visible_indices"].items():
+        candidates = self.store.get_selectable_indices()
+
+        for name, indices in candidates.items():
             if len(indices) == 0:
                 continue
 
@@ -180,20 +231,7 @@ class MistApp(QMainWindow):
         n_sel = sum(len(v) for v in self._selected.values())
         print(f"[MAIN] selected: {n_sel} pts")
 
-        # 選択点を赤く、非選択点を白で表示
-        self.scene.clear_all_layers()
-        for name, indices in self.store.view_state["visible_indices"].items():
-            if len(indices) == 0:
-                continue
-            sel = self._selected.get(name, np.array([], dtype=np.int32))
-            # 非選択点（白）
-            non_sel = np.setdiff1d(indices, sel)
-            xyz_non = self.store.sources[name][non_sel]
-            self.scene.set_layer(f"src:{name}", xyz_non, SOURCE_COLOR, point_size=1.5)
-            # 選択点（赤）
-            if len(sel) > 0:
-                xyz_sel = self.store.sources[name][sel]
-                self.scene.set_layer(f"sel:{name}", xyz_sel, SELECTED_COLOR, point_size=2.0)
+        self._redraw_with_selection(candidates)
 
         self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
@@ -211,6 +249,30 @@ class MistApp(QMainWindow):
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
+    def _on_create_tree(self):
+        if not self._selected:
+            return
+        default_name = f"tree_{len(self.store.tree_names) + 1:03d}"
+        name, ok = QInputDialog.getText(self, "個体を作成", "個体名:", text=default_name)
+        if not ok:
+            return
+        name = name.strip() or default_name
+
+        self.store.create_tree(name, self._selected)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._refresh_scene()
+        self.panel.update_tree_list(self.store.tree_names)
+        n = self.store.count_unclassified()
+        self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）: 未分類 残り {n:,} pts")
+
+    def _on_tree_visibility(self, tree_id: int, visible: bool):
+        self.store.tree_visible[tree_id] = visible
+        # 表示中の選択範囲が見えなくなる組み合わせを避けるため選択をリセット
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._refresh_scene()
+
     def _on_clip_undo(self):
         ok = self.store.undo_clip()
         if ok:
@@ -225,6 +287,39 @@ class MistApp(QMainWindow):
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"全表示に戻しました: {n:,} pts")
 
+    def _on_start_center_pick(self):
+        if not self.store.sources:
+            QMessageBox.warning(self, "警告", "LASファイルを先に読み込んでください")
+            self.panel.reset_center_pick_button()
+            return
+        self.scene.start_center_pick_mode()
+
+    def _on_center_pick(self, screen_pt: list[float]):
+        self.panel.reset_center_pick_button()
+        screen_pt = np.array(screen_pt)
+
+        best_xyz = None
+        best_dist2 = None
+        for name, indices in self.store.get_selectable_indices().items():
+            if len(indices) == 0:
+                continue
+            xyz = self.store.sources[name][indices]
+            projected = self.scene.world_to_screen(xyz)
+            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            i = np.argmin(d2)
+            if best_dist2 is None or d2[i] < best_dist2:
+                best_dist2 = d2[i]
+                best_xyz = xyz[i]
+
+        if best_xyz is None or best_dist2 > CENTER_PICK_RADIUS_PX ** 2:
+            self.panel.set_status("回転中心: 近くに点が見つかりませんでした")
+            return
+
+        self.scene.set_camera_center(best_xyz)
+        self.panel.set_status(
+            f"回転中心を移動: ({best_xyz[0]:.2f}, {best_xyz[1]:.2f}, {best_xyz[2]:.2f})"
+        )
+
     # ──────────────────────────────────────
     # キーボード
     # ──────────────────────────────────────
@@ -232,6 +327,8 @@ class MistApp(QMainWindow):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
             self.scene.cancel_polygon_selection()
+            self.scene.cancel_center_pick_mode()
+            self.panel.reset_center_pick_button()
         super().keyPressEvent(event)
 
 

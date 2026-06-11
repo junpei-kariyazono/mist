@@ -27,6 +27,9 @@ class SidePanel(QWidget):
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
     sig_hide_selected     = pyqtSignal()            # 選択範囲を非表示
+    sig_create_tree       = pyqtSignal()            # 選択範囲から個体を作成
+    sig_tree_visibility   = pyqtSignal(int, bool)   # (tree_id, visible)
+    sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -61,6 +64,11 @@ class SidePanel(QWidget):
 
         layout.addWidget(_make_separator())
 
+        # ── カメラ操作 ──
+        layout.addWidget(self._make_camera_group())
+
+        layout.addWidget(_make_separator())
+
         # ── ソース一覧 ──
         layout.addWidget(QLabel("ソースファイル"))
         scroll = QScrollArea()
@@ -72,6 +80,20 @@ class SidePanel(QWidget):
         self._source_layout.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(self._source_container)
         layout.addWidget(scroll)
+
+        layout.addWidget(_make_separator())
+
+        # ── 個体一覧 ──
+        layout.addWidget(QLabel("個体一覧"))
+        tree_scroll = QScrollArea()
+        tree_scroll.setWidgetResizable(True)
+        tree_scroll.setMaximumHeight(150)
+        self._tree_container = QWidget()
+        self._tree_layout = QVBoxLayout(self._tree_container)
+        self._tree_layout.setSpacing(2)
+        self._tree_layout.setContentsMargins(2, 2, 2, 2)
+        tree_scroll.setWidget(self._tree_container)
+        layout.addWidget(tree_scroll)
 
         layout.addStretch()
 
@@ -98,6 +120,11 @@ class SidePanel(QWidget):
         self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
         layout.addWidget(self._btn_hide)
 
+        self._btn_create_tree = QPushButton("個体を作成")
+        self._btn_create_tree.setEnabled(False)
+        self._btn_create_tree.clicked.connect(self.sig_create_tree.emit)
+        layout.addWidget(self._btn_create_tree)
+
         btn_row = QHBoxLayout()
         btn_undo = QPushButton("← Undo")
         btn_undo.clicked.connect(self.sig_clip_undo.emit)
@@ -106,6 +133,19 @@ class SidePanel(QWidget):
         btn_row.addWidget(btn_undo)
         btn_row.addWidget(btn_reset)
         layout.addLayout(btn_row)
+
+        return group
+
+    def _make_camera_group(self) -> QGroupBox:
+        group = QGroupBox("カメラ")
+        layout = QVBoxLayout(group)
+
+        self._btn_center_pick = QPushButton("回転中心を設定")
+        self._btn_center_pick.setStyleSheet(
+            "background-color: #1e3a4d; font-weight: bold;"
+        )
+        self._btn_center_pick.clicked.connect(self._on_center_pick_clicked)
+        layout.addWidget(self._btn_center_pick)
 
         return group
 
@@ -124,11 +164,23 @@ class SidePanel(QWidget):
             self._source_layout.addWidget(cb)
         self._source_layout.addStretch()
 
+    def update_tree_list(self, tree_names: dict[int, str]):
+        _clear_layout(self._tree_layout)
+        for tree_id, name in tree_names.items():
+            cb = QCheckBox(name)
+            cb.setChecked(True)
+            cb.stateChanged.connect(
+                lambda state, tid=tree_id: self.sig_tree_visibility.emit(tid, state == Qt.Checked)
+            )
+            self._tree_layout.addWidget(cb)
+        self._tree_layout.addStretch()
+
     def set_status(self, text: str):
         self._lbl_status.setText(text)
 
     def set_hide_button_enabled(self, enabled: bool):
         self._btn_hide.setEnabled(enabled)
+        self._btn_create_tree.setEnabled(enabled)
 
     # ──────────────────────────────────────
     # 内部スロット
@@ -147,6 +199,20 @@ class SidePanel(QWidget):
             "background-color: #1e4d1e; font-weight: bold;"
         )
         self._btn_polygon.setText("ポリゴン選択開始")
+
+    def _on_center_pick_clicked(self):
+        self._btn_center_pick.setStyleSheet(
+            "background-color: #4d1e1e; font-weight: bold;"
+        )
+        self._btn_center_pick.setText("点をクリック... (Escでキャンセル)")
+        self.sig_center_pick.emit()
+
+    def reset_center_pick_button(self):
+        """ピック終了・キャンセル後にボタンを戻す"""
+        self._btn_center_pick.setStyleSheet(
+            "background-color: #1e3a4d; font-weight: bold;"
+        )
+        self._btn_center_pick.setText("回転中心を設定")
 
 
 # ──────────────────────────────────────

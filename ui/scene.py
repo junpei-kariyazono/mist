@@ -19,7 +19,7 @@ import numpy as np
 from typing import Callable, Optional
 
 from vispy import scene
-from vispy.app import use_app
+from vispy.app import use_app, Timer
 use_app('pyqt5')
 
 from vispy.scene import SceneCanvas
@@ -28,14 +28,26 @@ from vispy.scene.visuals import Markers, Line
 
 SOURCE_COLOR   = [1.0, 1.0, 1.0]
 SELECTED_COLOR = [1.0, 0.2, 0.2]
+CENTER_MARKER_COLOR = [1.0, 1.0, 0.0]
+
+TREE_COLORS = [
+    [0.3, 0.6, 1.0],
+    [0.3, 1.0, 0.4],
+    [1.0, 0.6, 0.2],
+    [0.8, 0.3, 1.0],
+    [1.0, 1.0, 0.3],
+    [0.3, 1.0, 1.0],
+]
 
 
 class PointCloudScene:
 
     def __init__(self, on_polygon_selected: Optional[Callable] = None,
-                 on_selection_cancelled: Optional[Callable] = None):
+                 on_selection_cancelled: Optional[Callable] = None,
+                 on_center_pick: Optional[Callable] = None):
         self.on_polygon_selected = on_polygon_selected
         self.on_selection_cancelled = on_selection_cancelled
+        self.on_center_pick = on_center_pick
 
         self.canvas = SceneCanvas(
             keys='interactive',
@@ -49,9 +61,18 @@ class PointCloudScene:
         self._polygon_mode = False
         self._polygon_pts: list[list[float]] = []
         self._polygon_line: Optional[Line] = None
+        self._center_pick_mode = False
+
+        self._center_marker = Markers(parent=self.view.scene)
+        self._center_marker.visible = False
+        self._wheel_hide_timer = Timer(
+            interval=0.4, connect=self._on_wheel_hide_timeout, iterations=1
+        )
 
         self.canvas.events.mouse_press.connect(self._on_mouse_press)
+        self.canvas.events.mouse_release.connect(self._on_mouse_release)
         self.canvas.events.mouse_move.connect(self._on_mouse_move)
+        self.canvas.events.mouse_wheel.connect(self._on_mouse_wheel)
 
     # ──────────────────────────────────────
     # 点群レイヤー管理
@@ -86,10 +107,6 @@ class PointCloudScene:
             self._markers[lid].visible = False
         self._markers.clear()
 
-    def set_layer_visible(self, layer_id: str, visible: bool):
-        if layer_id in self._markers:
-            self._markers[layer_id].visible = visible
-
     # ──────────────────────────────────────
     # カメラ
     # ──────────────────────────────────────
@@ -102,6 +119,25 @@ class PointCloudScene:
             self.view.camera.distance = float(extent) * 1.5
         else:
             self.view.camera.reset()
+
+    def set_camera_center(self, xyz: np.ndarray):
+        self.view.camera.center = (float(xyz[0]), float(xyz[1]), float(xyz[2]))
+
+    # ──────────────────────────────────────
+    # 回転中心ピック
+    # ──────────────────────────────────────
+
+    def start_center_pick_mode(self):
+        self._center_pick_mode = True
+        self.view.camera.interactive = False
+        print("[SCENE] 回転中心ピックモード ON（点をクリック / Escでキャンセル）")
+
+    def cancel_center_pick_mode(self):
+        if not self._center_pick_mode:
+            return
+        self._center_pick_mode = False
+        self.view.camera.interactive = True
+        print("[SCENE] 回転中心ピックモード キャンセル")
 
     # ──────────────────────────────────────
     # ポリゴン選択
@@ -129,27 +165,71 @@ class PointCloudScene:
         self.view.camera.interactive = True
 
     def _on_mouse_press(self, event):
-        if not self._polygon_mode:
+        if self._center_pick_mode:
+            if event.button == 1:
+                screen_pt = list(event.pos)
+                self.cancel_center_pick_mode()
+                if self.on_center_pick:
+                    self.on_center_pick(screen_pt)
             return
 
-        if event.button == 1:
-            self._polygon_pts.append(list(event.pos))
-            self._draw_polygon_line(self._polygon_pts)
-            print(f"  頂点追加 {len(self._polygon_pts)}点目: {event.pos}")
+        if self._polygon_mode:
+            if event.button == 1:
+                self._polygon_pts.append(list(event.pos))
+                self._draw_polygon_line(self._polygon_pts)
+                print(f"  頂点追加 {len(self._polygon_pts)}点目: {event.pos}")
 
-        elif event.button == 2:
-            if len(self._polygon_pts) < 3:
-                print("[SCENE] 3点以上必要です")
-                return
-            screen_pts = np.array(self._polygon_pts)
-            self._reset_polygon_state()
-            if self.on_polygon_selected:
-                self.on_polygon_selected(screen_pts)
+            elif event.button == 2:
+                if len(self._polygon_pts) < 3:
+                    print("[SCENE] 3点以上必要です")
+                    return
+                screen_pts = np.array(self._polygon_pts)
+                self._reset_polygon_state()
+                if self.on_polygon_selected:
+                    self.on_polygon_selected(screen_pts)
+            return
+
+        # 通常時: 回転・パン操作の開始 → 回転中心を表示
+        if event.button in (1, 2):
+            self._show_center_marker()
+
+    def _on_mouse_release(self, event):
+        if self._polygon_mode or self._center_pick_mode:
+            return
+        self._hide_center_marker()
+
+    def _on_mouse_wheel(self, event):
+        if self._polygon_mode or self._center_pick_mode:
+            return
+        self._show_center_marker()
+        self._wheel_hide_timer.start()
+
+    def _on_wheel_hide_timeout(self, event=None):
+        self._hide_center_marker()
 
     def _on_mouse_move(self, event):
-        if not self._polygon_mode or len(self._polygon_pts) == 0:
-            return
-        self._draw_polygon_line(self._polygon_pts + [list(event.pos)])
+        if self._polygon_mode and len(self._polygon_pts) > 0:
+            self._draw_polygon_line(self._polygon_pts + [list(event.pos)])
+        elif self._center_marker.visible:
+            self._update_center_marker()
+
+    # ──────────────────────────────────────
+    # 回転中心マーカー
+    # ──────────────────────────────────────
+
+    def _update_center_marker(self):
+        center = np.array([self.view.camera.center], dtype=np.float64)
+        self._center_marker.set_data(
+            center, face_color=CENTER_MARKER_COLOR + [1.0],
+            edge_color=[0.0, 0.0, 0.0, 1.0], size=10,
+        )
+
+    def _show_center_marker(self):
+        self._update_center_marker()
+        self._center_marker.visible = True
+
+    def _hide_center_marker(self):
+        self._center_marker.visible = False
 
     def _draw_polygon_line(self, pts: list):
         if len(pts) < 2:
