@@ -179,10 +179,6 @@ class PointCloudScene:
     def world_to_screen(self, world_pts: np.ndarray) -> np.ndarray:
         """
         ワールド座標 (N,3) → キャンバス上のスクリーン座標 (N,2)。
-
-        手計算のMVPは azimuth/elevation の定義ズレが生じやすいため、
-        vispyの内部transformを直接使う。
-        これにより実際のレンダリングと完全に一致した投影が得られる。
         """
         # scene座標系 → canvas座標系 への変換をvispyから直接取得
         tr = self.view.scene.node_transform(self.canvas.scene)

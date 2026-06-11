@@ -158,7 +158,6 @@ class MistApp(QMainWindow):
         """
         self.panel.reset_polygon_button()
 
-        self._selected = {}
         for name, indices in self.store.view_state["visible_indices"].items():
             if len(indices) == 0:
                 continue
@@ -172,7 +171,11 @@ class MistApp(QMainWindow):
             inside = _points_in_polygon(projected, screen_pts)
 
             if inside.any():
-                self._selected[name] = indices[inside].astype(np.int32)
+                new_sel = indices[inside].astype(np.int32)
+                if name in self._selected:
+                    self._selected[name] = np.union1d(self._selected[name], new_sel).astype(np.int32)
+                else:
+                    self._selected[name] = new_sel
 
         n_sel = sum(len(v) for v in self._selected.values())
         print(f"[MAIN] selected: {n_sel} pts")

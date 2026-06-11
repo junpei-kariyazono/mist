@@ -42,7 +42,7 @@ ui/
 - `TreeStore.view_state["visible_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
   that are currently visible/displayed.
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — snapshots of `visible_indices` for
-  Undo, pushed by `clip_by_indices` / `clip_by_indices_exclude`.
+  Undo, pushed by `clip_by_indices_exclude`.
 - `trees: dict[str, dict[str, np.ndarray]]` (per README, planned/manual) — individual tree
   segments as named groups of indices per source file. Not yet implemented in `tree_store.py`.
 

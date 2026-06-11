@@ -27,13 +27,11 @@ tree_store.py
                     "a.las": np.array([0, 2], dtype=np.int32),  # 1番目の点は非表示
                     "b.las": np.array([0, 1], dtype=np.int32),
                 },
-                # clip_history の各要素は「クリップ実行前」の visible_indices の
-                # スナップショット（辞書）。undo_clip() は末尾を pop して
-                # visible_indices に丸ごと戻す。
+
                 "clip_history": deque([
                     {"a.las": np.array([0, 1, 2], dtype=np.int32),
                      "b.las": np.array([0, 1], dtype=np.int32)},
-                     {...},
+                    {...},
                      ...
                 ], maxlen=20),
             }
@@ -73,23 +71,6 @@ class TreeStore:
     # ──────────────────────────────────────
     # クリップ操作
     # ──────────────────────────────────────
-
-    def clip_by_indices(self, selected: dict[str, np.ndarray]):
-        """選択されたインデックスだけを表示する。現状をHistoryに保存してから適用。"""
-        snapshot = {k: v.copy() for k, v in self.view_state["visible_indices"].items()}
-        self.view_state["clip_history"].append(snapshot)
-
-        new_visible = {}
-        for name, indices in self.view_state["visible_indices"].items():
-            if name in selected:
-                # 現在表示中のインデックスと選択インデックスの積集合
-                new_visible[name] = np.intersect1d(
-                    indices, selected[name]
-                ).astype(np.int32)
-            else:
-                new_visible[name] = np.array([], dtype=np.int32)
-
-        self.view_state["visible_indices"] = new_visible
 
     def clip_by_indices_exclude(self, excluded: dict[str, np.ndarray]):
         """指定インデックスを非表示にする（選択範囲を除外）。"""
