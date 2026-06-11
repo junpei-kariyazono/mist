@@ -7,9 +7,36 @@ tree_store.py
     sources : dict[str, np.ndarray]
         {"a.las": xyz_array(N,3), ...}
 
+        例:
+            sources = {
+                "a.las": np.array([[0.0, 0.0, 1.2],
+                                    [0.1, 0.0, 1.3],
+                                    [0.2, 0.1, 1.5]]),  # shape (3, 3)
+                "b.las": np.array([[5.0, 5.0, 2.0],
+                                    [5.1, 5.0, 2.1]]),  # shape (2, 3)
+            }
+
     view_state:
         visible_indices : dict[str, np.ndarray]  現在表示中の点インデックス
-        clip_history    : deque(maxlen=20)        クリップ履歴（Undo用）
+        clip_history    : deque(maxlen=20)        クリップ前の visible_indices を
+                                                    積んだスタック（Undo用）
+
+        例:
+            view_state = {
+                "visible_indices": {
+                    "a.las": np.array([0, 2], dtype=np.int32),  # 1番目の点は非表示
+                    "b.las": np.array([0, 1], dtype=np.int32),
+                },
+                # clip_history の各要素は「クリップ実行前」の visible_indices の
+                # スナップショット（辞書）。undo_clip() は末尾を pop して
+                # visible_indices に丸ごと戻す。
+                "clip_history": deque([
+                    {"a.las": np.array([0, 1, 2], dtype=np.int32),
+                     "b.las": np.array([0, 1], dtype=np.int32)},
+                     {...},
+                     ...
+                ], maxlen=20),
+            }
 """
 
 from __future__ import annotations
