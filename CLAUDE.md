@@ -10,12 +10,12 @@ segmenting individual trees out of LiDAR point clouds (LAS/LAZ files).
 ## Running
 
 ```
-python main.py [optional_folder_path]
+python main.py [optional_project_folder_path]
 ```
 
-If a folder path is passed, it is loaded automatically on startup (calls `_load_folder` after
-the window is shown). Otherwise use the "LASフォルダを開く" button to pick a folder containing
-`.las`/`.laz` files.
+If a folder path is passed, it is opened as a project automatically on startup (calls
+`_open_project` after the window is shown). Otherwise use the "プロジェクトを開く" button to
+pick or create a project folder, then "LASをインポート" to add `.las`/`.laz` source files to it.
 
 Dependencies (no requirements.txt present — installed in `.venv`): `PyQt5`, `vispy`, `numpy`,
 `laspy`. There is no test suite, lint config, or build step in this repo.
@@ -26,16 +26,35 @@ Dependencies (no requirements.txt present — installed in `.venv`): `PyQt5`, `v
 main.py     - MistApp (QMainWindow): wires UI signals to TreeStore operations, owns the
               point-in-polygon selection logic and orchestrates scene refreshes.
 core/
-  las_io.py     - load_las / load_folder: reads .las/.laz into (xyz ndarray, attrs dict)
+  las_io.py     - load_las: reads a single .las/.laz into (xyz ndarray, attrs dict)
+  project_io.py - load_project_meta / save_project_meta / load_source_xyz / save_source_xyz:
+                  reads and writes a project folder (project.json + sources/<id>.npz)
   tree_store.py - TreeStore: holds point cloud data, per-point tree assignment, and
                   visibility/clip state
 ui/
-  panel.py - SidePanel: left sidebar (open folder, source checkboxes, individual checkboxes,
-             polygon/clip/create-tree/center-pick buttons), communicates upward only via
+  panel.py - SidePanel: left sidebar (open project, import LAS, source checkboxes, individual
+             checkboxes, polygon/clip/create-tree/center-pick buttons), communicates upward only via
              pyqtSignal
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot marker
 ```
+
+### Project persistence
+
+A project folder holds `project.json` (`{"sources": {"1": "a.las", "2": "b.las"}}`, mapping
+`source_id -> original filename`) and `sources/<source_id>.npz` (each holding the source's `xyz`
+array under the key `xyz`). `core/project_io.py` is the only module that reads/writes this
+layout.
+
+- "プロジェクトを開く" → `MistApp._on_open_project` picks/creates a folder and calls
+  `_open_project(folder)`: rebuilds `TreeStore` from scratch, loading each source's `xyz` from
+  `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids).
+  Segmentation state (`tree_assignments`, `tree_names`, `view_state`) is **not** persisted —
+  every project open starts from an unsegmented point cloud.
+- "LASをインポート" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
+  otherwise), reads selected `.las`/`.laz` via `load_las`, calls `TreeStore.add_source` to get a
+  new `source_id`, writes `sources/<id>.npz` via `project_io.save_source_xyz`, and rewrites
+  `project.json` via `project_io.save_project_meta`.
 
 ### Data model
 

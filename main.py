@@ -7,11 +7,12 @@ MIST メインウィンドウ（最小構成）。
 ──────────────────────────────────────
 [内部処理：UI構築・シーン更新（MistApp内部）]
 MistApp._setup_ui             ：　UI構築・シグナル接続
-MistApp._load_folder          ：　フォルダ内LASを読み込みTreeStoreを再構築
+MistApp._open_project         ：　プロジェクトフォルダを読み込みTreeStoreを再構築
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
 
 [SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
-MistApp._on_open_folder      ：　LASフォルダ選択ダイアログを開く
+MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
+MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択範囲を非表示にする
@@ -46,7 +47,8 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt
 
 from core.tree_store import TreeStore
-from core.las_io import load_folder
+from core.las_io import load_las
+from core import project_io
 from ui.panel import SidePanel
 from ui.scene import PointCloudScene, SELECTED_COLOR
 
@@ -63,6 +65,7 @@ class MistApp(QMainWindow):
 
         self.store = TreeStore()
         self._selected: dict[int, np.ndarray] = {}  # source_id -> 選択中インデックス
+        self.project_folder: Path | None = None
 
         self._setup_ui()
 
@@ -114,7 +117,8 @@ class MistApp(QMainWindow):
 
         # パネルの各ボタンに関数を設定する
         p = self.panel
-        p.sig_open_folder.connect(self._on_open_folder)
+        p.sig_open_project.connect(self._on_open_project)
+        p.sig_import_las.connect(self._on_import_las)
         p.sig_source_visibility.connect(self._on_source_visibility)
         p.sig_polygon_select.connect(self._on_start_polygon)
         p.sig_clip_undo.connect(self._on_clip_undo)
@@ -125,27 +129,69 @@ class MistApp(QMainWindow):
         p.sig_center_pick.connect(self._on_start_center_pick)
 
     # ──────────────────────────────────────
-    # LAS読み込み
+    # プロジェクト読み込み・LASインポート
     # ──────────────────────────────────────
 
-    def _on_open_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "LASフォルダを選択")
+    def _on_open_project(self):
+        folder = QFileDialog.getExistingDirectory(self, "プロジェクトフォルダを選択")
         if folder:
-            self._load_folder(Path(folder))
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            self._open_project(Path(folder))
 
-    def _load_folder(self, folder: Path):
+    def _open_project(self, folder: Path):
         self.setWindowTitle("MIST - 読み込み中...")
         QApplication.processEvents()
 
+        source_names = project_io.load_project_meta(folder)
+
+        self.store = TreeStore()
         try:
-            data = load_folder(str(folder))
+            for source_id in sorted(source_names):
+                xyz = project_io.load_source_xyz(folder, source_id)
+                self.store.add_source(source_names[source_id], xyz)
         except Exception as e:
             QMessageBox.critical(self, "エラー", str(e))
             return
 
-        self.store = TreeStore()
-        for name, (xyz, _attrs) in data.items():
-            self.store.add_source(name, xyz)
+        self.project_folder = folder
+        self._selected = {}
+        self._redraw()
+        self.panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.panel.set_hide_button_enabled(False)
+
+        n_pts = sum(len(v) for v in self.store.sources.values())
+        if self.store.sources:
+            all_xyz = np.vstack(list(self.store.sources.values()))
+            self.scene.reset_camera(all_xyz)
+
+        self.setWindowTitle(
+            f"MIST — {folder.name}  ({len(source_names)} source(s), {n_pts:,} pts)"
+        )
+        self.panel.set_status(f"プロジェクトを開きました: {len(source_names)} ソース")
+
+    def _on_import_las(self):
+        if self.project_folder is None:
+            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
+            return
+
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "LASファイルを選択", "", "LAS files (*.las *.laz)"
+        )
+        if not paths:
+            return
+
+        try:
+            for p in paths:
+                path = Path(p)
+                xyz, _attrs = load_las(path)
+                source_id = self.store.add_source(path.name, xyz)
+                project_io.save_source_xyz(self.project_folder, source_id, xyz)
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", str(e))
+            return
+
+        project_io.save_project_meta(self.project_folder, self.store.source_names)
 
         self._selected = {}
         self._redraw()
@@ -158,9 +204,10 @@ class MistApp(QMainWindow):
 
         n_pts = sum(len(v) for v in self.store.sources.values())
         self.setWindowTitle(
-            f"MIST — {folder.name}  ({len(data)} file(s), {n_pts:,} pts)"
+            f"MIST — {self.project_folder.name}  "
+            f"({len(self.store.source_names)} source(s), {n_pts:,} pts)"
         )
-        self.panel.set_status(f"{len(data)} ファイル読み込み完了")
+        self.panel.set_status(f"{len(paths)} ファイルをインポートしました")
 
     # ──────────────────────────────────────
     # シーン更新
@@ -394,7 +441,7 @@ def main():
     if len(sys.argv) > 1:
         folder = Path(sys.argv[1])
         if folder.is_dir():
-            window._load_folder(folder)
+            window._open_project(folder)
 
     sys.exit(app.exec_())
 

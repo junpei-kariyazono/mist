@@ -6,7 +6,6 @@ LASファイルの読み込みのみ。エクスポートは別途追加予定�
 関数一覧：
 ──────────────────────────────────────
 load_las    :　単一lasファイル読み込み（x,y,zの３次元データとして返す）
-load_folder :　フォルダ内のlasファイル読み込み
 """
 
 from __future__ import annotations
@@ -45,27 +44,3 @@ def load_las(path: str | Path) -> tuple[np.ndarray, dict]:
             pass
 
     return xyz, attrs
-
-
-def load_folder(folder: str | Path) -> dict[str, tuple[np.ndarray, dict]]:
-    """
-    フォルダ内の全 .las / .laz を読み込む。
-
-    Returns
-    -------
-    dict[filename, (xyz, attrs)]
-    """
-    folder = Path(folder)
-    paths = sorted(folder.glob("*.las")) + sorted(folder.glob("*.laz"))
-
-    if not paths:
-        raise FileNotFoundError(f"No .las/.laz files in: {folder}")
-
-    result = {}
-    for p in paths:
-        print(f"  Loading {p.name} ...", end=" ", flush=True)
-        xyz, attrs = load_las(p)
-        result[p.name] = (xyz, attrs)
-        print(f"{len(xyz):,} pts")
-
-    return result

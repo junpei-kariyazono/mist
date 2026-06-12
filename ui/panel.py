@@ -2,7 +2,8 @@
 panel.py
 ========
 左サイドパネル（最小構成）。
-- LASフォルダを開く
+- プロジェクトを開く
+- LASをインポート
 - ソースファイル一覧（表示/非表示）
 - ポリゴン選択ボタン
 - クリップ操作（Undo / リセット）
@@ -46,7 +47,8 @@ from PyQt5.QtCore import Qt, pyqtSignal
 class SidePanel(QWidget):
 
     # シグナル
-    sig_open_folder       = pyqtSignal()            # LASフォルダを開く
+    sig_open_project      = pyqtSignal()            # プロジェクトを開く
+    sig_import_las        = pyqtSignal()            # LASをインポート
     sig_source_visibility = pyqtSignal(int, bool)   # (source_id, visible)
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
     sig_clip_undo         = pyqtSignal()
@@ -77,10 +79,14 @@ class SidePanel(QWidget):
 
         layout.addWidget(_make_separator())
 
-        # ── LAS読み込み ──
-        btn_open = QPushButton("LASフォルダを開く")
-        btn_open.clicked.connect(self.sig_open_folder.emit)
+        # ── プロジェクト ──
+        btn_open = QPushButton("プロジェクトを開く")
+        btn_open.clicked.connect(self.sig_open_project.emit)
         layout.addWidget(btn_open)
+
+        btn_import = QPushButton("LASをインポート")
+        btn_import.clicked.connect(self.sig_import_las.emit)
+        layout.addWidget(btn_import)
 
         layout.addWidget(_make_separator())
 
