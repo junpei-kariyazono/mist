@@ -14,7 +14,7 @@ source_names : dict[int, str]
 tree_names : dict[int, str]
     tree_id -> 個体名。
 
-tree_ids : dict[int, np.ndarray]
+tree_assignments : dict[int, np.ndarray]
     source_id -> sources と同じ長さのint32配列。各点がどの個体に属するかを示す（0=未分類）。
 
 source_colors : dict[int, list[float]]
@@ -33,7 +33,7 @@ view_state:
         ポリゴンクリップのUndo/リセットはこの集合を直接操作する。
     visible_indices : dict[int, np.ndarray]
         実際に表示・選択可能な点のインデックス。clip_indices を
-        source_visible / tree_visible / tree_ids でさらに絞り込んだ結果で、
+        source_visible / tree_visible / tree_assignments でさらに絞り込んだ結果で、
         _update_visible_indices() により書き込み時に再計算・キャッシュされる。
         ビュー側はこれを読むだけでよい。
     clip_history    : deque(maxlen=20)        クリップ前の clip_indices を
@@ -59,7 +59,7 @@ source_names = {1: "a.las", 2: "b.las"}
 
 tree_names = {1: "tree_001"}
 
-tree_ids = {
+tree_assignments = {
     1: np.array([0, 1, 1], dtype=np.int32),  # 2,3番目がtree_id=1の個体
     2: np.array([0, 0], dtype=np.int32),
 }
@@ -94,18 +94,18 @@ view_state = {
 関数一覧：
 ──────────────────────────────────────
 [公開メソッド：データ・表示状態の操作API（main.pyから呼ばれる）]
-add_source             ：　ソースを追加（source_id発行、clip_indices/visible_indices/tree_idsを初期化）
+add_source             ：　ソースを追加（source_id発行、clip_indices/visible_indices/tree_assignmentsを初期化）
 set_source_visible     ：　ソースの表示/非表示を切り替え、visible_indicesを再計算
 set_tree_visible       ：　個体の表示/非表示を切り替え、visible_indicesを再計算
 clip_by_indices_exclude：　指定インデックスを非表示にする（Undo用スナップショットを記録）
 undo_clip              ：　直前のクリップ状態に戻す
 reset_clip             ：　全点を表示状態に戻す（clip_historyもクリア）
-create_tree            ：　選択範囲を新しい個体として登録する（tree_ids/tree_names/view_state["tree_visible"]を更新）
+create_tree            ：　選択範囲を新しい個体として登録する（tree_assignments/tree_names/view_state["tree_visible"]を更新）
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_visibility_flag   ：　view_state["tree_visible"/"source_visible"]の1エントリを設定し、visible_indicesを再計算する
 _set_clip_indices      ：　view_state["clip_indices"]を置き換え、visible_indicesを再計算する
-_update_visible_indices：　clip_indices を view_state["source_visible"]/view_state["tree_visible"]/tree_ids で絞り込み、visible_indices を再計算する
+_update_visible_indices：　clip_indices を view_state["source_visible"]/view_state["tree_visible"]/tree_assignments で絞り込み、visible_indices を再計算する
 """
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ class TreeStore:
     def __init__(self):
         self.sources: dict[int, np.ndarray] = {}
         self.source_names: dict[int, str] = {}       # source_id -> ファイル名
-        self.tree_ids: dict[int, np.ndarray] = {}    # source_id -> 各点の所属個体ID（0=未分類）
+        self.tree_assignments: dict[int, np.ndarray] = {}    # source_id -> 各点の所属個体ID（0=未分類）
         self.tree_names: dict[int, str] = {}         # tree_id -> 個体名
         self.source_colors: dict[int, list[float]] = {}  # source_id -> RGB色
         self.tree_colors: dict[int, list[float]] = {}    # tree_id -> RGB色
@@ -153,7 +153,7 @@ class TreeStore:
         source_id = len(self.source_names) + 1
         self.source_names[source_id] = name
         self.sources[source_id] = xyz.astype(np.float64)
-        self.tree_ids[source_id] = np.zeros(len(xyz), dtype=np.int32)
+        self.tree_assignments[source_id] = np.zeros(len(xyz), dtype=np.int32)
         self.source_colors[source_id] = list(PALETTE_COLORS[(source_id - 1) % len(PALETTE_COLORS)])
         self.view_state["source_visible"][source_id] = True
         self.view_state["clip_indices"][source_id] = np.arange(len(xyz), dtype=np.int32)
@@ -184,14 +184,14 @@ class TreeStore:
         self._update_visible_indices()
 
     def _update_visible_indices(self):
-        """clip_indices を view_state["source_visible"] / view_state["tree_visible"] / tree_ids で
+        """clip_indices を view_state["source_visible"] / view_state["tree_visible"] / tree_assignments で
         絞り込み、visible_indices を再計算する。"""
         result = {}
         for source_id in self.sources:
             clip = self.view_state["clip_indices"].get(source_id)
             if clip is None or len(clip) == 0:
                 continue
-            ids = self.tree_ids[source_id][clip]
+            ids = self.tree_assignments[source_id][clip]
             mask = np.zeros(len(clip), dtype=bool)
             if self.view_state["source_visible"].get(source_id, True):
                 mask |= (ids == 0)
@@ -238,7 +238,7 @@ class TreeStore:
     def create_tree(self, name: str, selected: dict[int, np.ndarray]):
         """選択範囲を個体として登録する。
 
-        clip_indices（手動非表示の管理）は変更しない。tree_ids の更新により
+        clip_indices（手動非表示の管理）は変更しない。tree_assignments の更新により
         _update_visible_indices が未分類/個体プールを自動的に再分類する。
         個体作成より前のクリップ状態へはUndoできなくなる（シンプルさのため）。
         """
@@ -248,6 +248,6 @@ class TreeStore:
         self.view_state["tree_visible"][tree_id] = True
         for source_id, idx in selected.items():
             if len(idx) > 0:
-                self.tree_ids[source_id][idx] = tree_id
+                self.tree_assignments[source_id][idx] = tree_id
         self.view_state["clip_history"].clear()
         self._update_visible_indices()

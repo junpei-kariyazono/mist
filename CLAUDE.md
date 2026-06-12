@@ -41,7 +41,7 @@ ui/
 
 - `TreeStore.sources: dict[str, np.ndarray]` — per-LAS-file `(N,3)` xyz arrays, the immutable
   "raw material". Keyed by filename (e.g. `"a.las"`).
-- `TreeStore.tree_ids: dict[str, np.ndarray]` — per-source `int32` array, same length as
+- `TreeStore.tree_assignments: dict[str, np.ndarray]` — per-source `int32` array, same length as
   `sources[name]`. `0` = unclassified, `n` = belongs to individual `n`. This is the single
   source of truth for individual assignment; there is no nested `trees[name][source]=indices`
   structure.
@@ -54,16 +54,16 @@ ui/
 - `TreeStore.view_state["clip_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
   that have **not been manually hidden**, regardless of classification (unclassified or
   belonging to an individual). `clip_by_indices_exclude` removes indices from here without
-  touching `tree_ids` — "hide selection" works the same whether the selection is unclassified
+  touching `tree_assignments` — "hide selection" works the same whether the selection is unclassified
   or already part of an individual.
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — snapshots of `clip_indices` for
   Undo, pushed by `clip_by_indices_exclude`. `create_tree()` clears this deque (you cannot Undo
   past an individual-creation point — kept simple deliberately).
 - `TreeStore.view_state["visible_indices"]: dict[str, np.ndarray]` — the actual "currently
   shown/selectable" point set. `_update_visible_indices()` recomputes and caches this from
-  `clip_indices` filtered by `source_visible` (for unclassified points, `tree_ids == 0`) and
-  `tree_visible` (for points belonging to a visible individual, `tree_ids == tree_id`). Since
-  `tree_ids[i]` is either `0` or exactly one `tree_id`, a point can never appear in both
+  `clip_indices` filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
+  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`). Since
+  `tree_assignments[i]` is either `0` or exactly one `tree_id`, a point can never appear in both
   buckets — no dedup needed. This recompute runs at the end of every mutator
   (`add_source`, `set_source_visible`, `set_tree_visible`, `clip_by_indices_exclude`,
   `undo_clip`, `reset_clip`, `create_tree`) — the view layer just reads `visible_indices`
@@ -90,7 +90,7 @@ touching selection logic:
    - Calls `MistApp._redraw_with_selection(candidates)` to re-render.
 4. "選択範囲を非表示" → `TreeStore.clip_by_indices_exclude` removes selected indices from
    `clip_indices` (snapshotting prior state for Undo, then recomputing `visible_indices`) →
-   `_refresh_scene()`. `tree_ids` is never touched by this, so hiding part of an
+   `_refresh_scene()`. `tree_assignments` is never touched by this, so hiding part of an
    already-segmented individual just hides those points without losing their assignment.
 5. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()`.
 
@@ -99,13 +99,13 @@ touching selection logic:
 - "個体を作成" button → `MistApp._on_create_tree`: prompts for a name via `QInputDialog`
   (defaulting to `tree_{NNN}`), then calls `TreeStore.create_tree(name, self._selected)`.
 - `TreeStore.create_tree`: assigns `tree_id = len(tree_names) + 1`, sets
-  `tree_ids[src][idx] = tree_id` for every selected point, registers `tree_names[tree_id]` and
+  `tree_assignments[src][idx] = tree_id` for every selected point, registers `tree_names[tree_id]` and
   `view_state["tree_visible"][tree_id] = True`, clears `clip_history`, and calls
   `_update_visible_indices()`.
   `clip_indices` is untouched — the recompute reclassifies these points from "unclassified" to
   "belongs to individual `tree_id`" in `visible_indices`.
 - Re-selecting points that already belong to an individual and creating another individual
-  overwrites their `tree_ids` entry (last write wins) — this is the intended behavior for
+  overwrites their `tree_assignments` entry (last write wins) — this is the intended behavior for
   re-segmenting.
 - `SidePanel.update_tree_list(tree_names)` rebuilds the "個体一覧" checkbox list
   (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` calls

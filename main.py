@@ -181,7 +181,7 @@ class MistApp(QMainWindow):
         for source_id, indices in candidates.items():
             sel = self._selected.get(source_id, np.array([], dtype=np.int32))
             non_sel = np.setdiff1d(indices, sel)
-            ids = self.store.tree_ids[source_id]
+            ids = self.store.tree_assignments[source_id]
             non_sel_ids = ids[non_sel]
 
             unclassified = non_sel[non_sel_ids == 0]
