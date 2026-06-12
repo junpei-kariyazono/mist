@@ -8,8 +8,7 @@ MIST メインウィンドウ（最小構成）。
 [内部処理：UI構築・シーン更新（MistApp内部）]
 MistApp._setup_ui             ：　UI構築・シグナル接続
 MistApp._load_folder          ：　フォルダ内LASを読み込みTreeStoreを再構築
-MistApp._refresh_scene        ：　visible_indicesで再描画
-MistApp._redraw_with_selection：　candidates + 選択状態をレイヤーに反映
+MistApp._redraw：　visible_indices + 選択状態をレイヤーに反映
 
 [SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
 MistApp._on_open_folder      ：　LASフォルダ選択ダイアログを開く
@@ -113,7 +112,7 @@ class MistApp(QMainWindow):
             QScrollArea { border: none; }
         """)
 
-        # シグナル接続
+        # パネルの各ボタンに関数を設定する
         p = self.panel
         p.sig_open_folder.connect(self._on_open_folder)
         p.sig_source_visibility.connect(self._on_source_visibility)
@@ -149,7 +148,7 @@ class MistApp(QMainWindow):
             self.store.add_source(name, xyz)
 
         self._selected = {}
-        self._refresh_scene()
+        self._redraw()
         self.panel.update_sources(list(self.store.sources.keys()))
         self.panel.update_tree_list(self.store.tree_names)
         self.panel.set_hide_button_enabled(False)
@@ -167,16 +166,14 @@ class MistApp(QMainWindow):
     # シーン更新
     # ──────────────────────────────────────
 
-    def _refresh_scene(self):
-        self._redraw_with_selection(self.store.view_state["visible_indices"])
-
-    def _redraw_with_selection(self, candidates: dict[str, np.ndarray]):
-        """選択可能点の集合(candidates)を、選択状態(self._selected)に応じて描画する。
+    def _redraw(self):
+        """選択可能点の集合(visible_indices)を、選択状態(self._selected)に応じて描画する。
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
         """
+        candidates = self.store.view_state["visible_indices"]
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
@@ -216,7 +213,7 @@ class MistApp(QMainWindow):
         self.store.set_source_visible(name, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self._refresh_scene()
+        self._redraw()
 
     def _on_start_polygon(self):
         if not self.store.sources:
@@ -262,7 +259,7 @@ class MistApp(QMainWindow):
         n_sel = sum(len(v) for v in self._selected.values())
         print(f"[MAIN] selected: {n_sel} pts")
 
-        self._redraw_with_selection(candidates)
+        self._redraw()
 
         self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
@@ -276,7 +273,7 @@ class MistApp(QMainWindow):
         self.store.clip_by_indices_exclude(self._selected)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self._refresh_scene()
+        self._redraw()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
@@ -292,7 +289,7 @@ class MistApp(QMainWindow):
         self.store.create_tree(name, self._selected)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self._refresh_scene()
+        self._redraw()
         self.panel.update_tree_list(self.store.tree_names)
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
@@ -301,19 +298,19 @@ class MistApp(QMainWindow):
         # 表示中の選択範囲が見えなくなる組み合わせを避けるため選択をリセット
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self._refresh_scene()
+        self._redraw()
 
     def _on_clip_undo(self):
         ok = self.store.undo_clip()
         if ok:
-            self._refresh_scene()
+            self._redraw()
             self.panel.set_status("Undo しました")
         else:
             self.panel.set_status("履歴がありません")
 
     def _on_clip_reset(self):
         self.store.reset_clip()
-        self._refresh_scene()
+        self._redraw()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"全表示に戻しました: {n:,} pts")
 
