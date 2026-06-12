@@ -16,6 +16,7 @@ MistApp._on_import_las       ：　LASファイルをプロジェクトにイン
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択範囲を非表示にする
+MistApp._on_hide_outside_selection：　選択範囲外を非表示にする
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
 MistApp._on_clip_undo        ：　クリップをUndo
@@ -124,6 +125,7 @@ class MistApp(QMainWindow):
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
         p.sig_hide_selected.connect(self._on_hide_selected)
+        p.sig_hide_outside_selection.connect(self._on_hide_outside_selection)
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_tree_visibility.connect(self._on_tree_visibility)
         p.sig_center_pick.connect(self._on_start_center_pick)
@@ -323,6 +325,16 @@ class MistApp(QMainWindow):
         self._redraw()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
+
+    def _on_hide_outside_selection(self):
+        if not self._selected:
+            return
+        self.store.clip_by_indices_include(self._selected)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._redraw()
+        n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
+        self.panel.set_status(f"選択範囲外を非表示にしました: 残り {n:,} pts")
 
     def _on_create_tree(self):
         if not self._selected:

@@ -19,7 +19,7 @@ SidePanel._make_camera_group：　カメラ操作（回転中心設定）のグ�
 SidePanel.update_sources          ：　ソースファイル一覧チェックボックス（+色見本）を再構築
 SidePanel.update_tree_list        ：　個体一覧チェックボックス（+色見本）を再構築
 SidePanel.set_status              ：　ステータスラベルを更新
-SidePanel.set_hide_button_enabled ：　非表示/個体作成ボタンの有効・無効を切替
+SidePanel.set_hide_button_enabled ：　非表示/選択範囲外を非表示/個体作成ボタンの有効・無効を切替
 SidePanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
 SidePanel.reset_center_pick_button：　回転中心設定ボタンを通常表示に戻す
 
@@ -54,6 +54,7 @@ class SidePanel(QWidget):
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
     sig_hide_selected     = pyqtSignal()            # 選択範囲を非表示
+    sig_hide_outside_selection = pyqtSignal()       # 選択範囲外を非表示
     sig_create_tree       = pyqtSignal()            # 選択範囲から個体を作成
     sig_tree_visibility   = pyqtSignal(int, bool)   # (tree_id, visible)
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
@@ -151,6 +152,11 @@ class SidePanel(QWidget):
         self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
         layout.addWidget(self._btn_hide)
 
+        self._btn_hide_outside = QPushButton("選択範囲外を非表示")
+        self._btn_hide_outside.setEnabled(False)
+        self._btn_hide_outside.clicked.connect(self.sig_hide_outside_selection.emit)
+        layout.addWidget(self._btn_hide_outside)
+
         self._btn_create_tree = QPushButton("個体を作成")
         self._btn_create_tree.setEnabled(False)
         self._btn_create_tree.clicked.connect(self.sig_create_tree.emit)
@@ -211,6 +217,7 @@ class SidePanel(QWidget):
 
     def set_hide_button_enabled(self, enabled: bool):
         self._btn_hide.setEnabled(enabled)
+        self._btn_hide_outside.setEnabled(enabled)
         self._btn_create_tree.setEnabled(enabled)
 
     # ──────────────────────────────────────

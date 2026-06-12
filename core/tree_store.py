@@ -98,6 +98,7 @@ add_source             ：　ソースを追加（source_id発行、clip_indices
 set_source_visible     ：　ソースの表示/非表示を切り替え、visible_indicesを再計算
 set_tree_visible       ：　個体の表示/非表示を切り替え、visible_indicesを再計算
 clip_by_indices_exclude：　指定インデックスを非表示にする（Undo用スナップショットを記録）
+clip_by_indices_include：　指定インデックスのみを表示状態にする（Undo用スナップショットを記録）
 undo_clip              ：　直前のクリップ状態に戻す
 reset_clip             ：　全点を表示状態に戻す（clip_historyもクリア）
 create_tree            ：　選択範囲を新しい個体として登録する（tree_assignments/tree_names/view_state["tree_visible"]を更新）
@@ -215,6 +216,17 @@ class TreeStore:
         for source_id, ex_indices in excluded.items():
             if source_id in new_clip:
                 new_clip[source_id] = np.setdiff1d(new_clip[source_id], ex_indices).astype(np.int32)
+        self._set_clip_indices(new_clip)
+
+    def clip_by_indices_include(self, included: dict[int, np.ndarray]):
+        """指定インデックスのみを表示状態にする（選択範囲外を非表示）。"""
+        snapshot = {k: v.copy() for k, v in self.view_state["clip_indices"].items()}
+        self.view_state["clip_history"].append(snapshot)
+
+        new_clip = {source_id: np.array([], dtype=np.int32) for source_id in self.sources}
+        for source_id, in_indices in included.items():
+            if source_id in new_clip:
+                new_clip[source_id] = np.asarray(in_indices, dtype=np.int32)
         self._set_clip_indices(new_clip)
 
     def undo_clip(self) -> bool:
