@@ -6,6 +6,29 @@ panel.py
 - ソースファイル一覧（表示/非表示）
 - ポリゴン選択ボタン
 - クリップ操作（Undo / リセット）
+
+関数一覧：
+
+[内部処理：UI構築（SidePanel内部）]
+SidePanel._setup_ui         ：　パネル全体のレイアウト構築
+SidePanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
+SidePanel._make_camera_group：　カメラ操作（回転中心設定）のグループ作成
+
+[公開API（MistAppから呼ばれる、状態更新用）]
+SidePanel.update_sources          ：　ソースファイル一覧チェックボックスを再構築
+SidePanel.update_tree_list        ：　個体一覧チェックボックスを再構築
+SidePanel.set_status              ：　ステータスラベルを更新
+SidePanel.set_hide_button_enabled ：　非表示/個体作成ボタンの有効・無効を切替
+SidePanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
+SidePanel.reset_center_pick_button：　回転中心設定ボタンを通常表示に戻す
+
+[内部スロット：ボタンクリック→見た目変更＋シグナル発火]
+SidePanel._on_polygon_clicked    ：　ポリゴン選択ボタン押下時の見た目変更＋シグナル発火
+SidePanel._on_center_pick_clicked：　回転中心設定ボタン押下時の見た目変更＋シグナル発火
+
+[モジュール関数（クラス外）]
+_make_separator：　区切り線(QFrame)を生成
+_clear_layout  ：　レイアウト内の全ウィジェットを削除
 """
 
 from __future__ import annotations

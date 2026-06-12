@@ -51,21 +51,23 @@ ui/
 - `TreeStore.source_visible: dict[str, bool]` — per-source-file show/hide, toggled from the
   "ソースファイル" checkboxes. Only affects unclassified points from that source (does not
   hide that source's already-segmented individual points).
-- `TreeStore.view_state["visible_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
+- `TreeStore.view_state["clip_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
   that have **not been manually hidden**, regardless of classification (unclassified or
   belonging to an individual). `clip_by_indices_exclude` removes indices from here without
   touching `tree_ids` — "hide selection" works the same whether the selection is unclassified
   or already part of an individual.
-- `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — snapshots of `visible_indices` for
+- `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — snapshots of `clip_indices` for
   Undo, pushed by `clip_by_indices_exclude`. `create_tree()` clears this deque (you cannot Undo
   past an individual-creation point — kept simple deliberately).
-- `TreeStore.get_selectable_indices() -> dict[str, np.ndarray]` — the actual "currently
-  shown/selectable" point set, derived at read time from `visible_indices` filtered by
-  `source_visible` (for unclassified points, `tree_ids == 0`) and `tree_visible` (for points
-  belonging to a visible individual, `tree_ids == tree_id`). Since `tree_ids[i]` is either `0`
-  or exactly one `tree_id`, a point can never appear in both buckets — no dedup needed.
-- `TreeStore.count_unclassified() -> int` — count of unclassified points still in
-  `visible_indices` (used for status-bar messages).
+- `TreeStore.view_state["visible_indices"]: dict[str, np.ndarray]` — the actual "currently
+  shown/selectable" point set. `_update_visible_indices()` recomputes and caches this from
+  `clip_indices` filtered by `source_visible` (for unclassified points, `tree_ids == 0`) and
+  `tree_visible` (for points belonging to a visible individual, `tree_ids == tree_id`). Since
+  `tree_ids[i]` is either `0` or exactly one `tree_id`, a point can never appear in both
+  buckets — no dedup needed. This recompute runs at the end of every mutator
+  (`add_source`, `set_source_visible`, `set_tree_visible`, `clip_by_indices_exclude`,
+  `undo_clip`, `reset_clip`, `create_tree`) — the view layer just reads `visible_indices`
+  directly, no read-time computation.
 
 ### Selection flow (polygon clip)
 
@@ -77,7 +79,7 @@ touching selection logic:
 2. `PointCloudScene` collects screen-space vertices on left-click, draws a yellow guide line,
    and on right-click (≥3 points) calls `on_polygon_selected(screen_pts)`.
 3. `MistApp._on_polygon_selected`:
-   - Calls `TreeStore.get_selectable_indices()` to get the current candidate point set
+   - Reads `TreeStore.view_state["visible_indices"]` to get the current candidate point set
      (unclassified points from visible sources + points belonging to visible individuals).
    - Projects each source's candidate xyz to screen space via `PointCloudScene.world_to_screen`
      (uses Vispy's actual `node_transform`, not a hand-rolled MVP matrix — this was a deliberate
@@ -87,9 +89,9 @@ touching selection logic:
      replacing it).
    - Calls `MistApp._redraw_with_selection(candidates)` to re-render.
 4. "選択範囲を非表示" → `TreeStore.clip_by_indices_exclude` removes selected indices from
-   `visible_indices` (snapshotting prior state for Undo) → `_refresh_scene()`. `tree_ids` is
-   never touched by this, so hiding part of an already-segmented individual just hides those
-   points without losing their assignment.
+   `clip_indices` (snapshotting prior state for Undo, then recomputing `visible_indices`) →
+   `_refresh_scene()`. `tree_ids` is never touched by this, so hiding part of an
+   already-segmented individual just hides those points without losing their assignment.
 5. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()`.
 
 ### Individual (tree) creation flow
@@ -98,20 +100,21 @@ touching selection logic:
   (defaulting to `tree_{NNN}`), then calls `TreeStore.create_tree(name, self._selected)`.
 - `TreeStore.create_tree`: assigns `tree_id = len(tree_names) + 1`, sets
   `tree_ids[src][idx] = tree_id` for every selected point, registers `tree_names[tree_id]` and
-  `tree_visible[tree_id] = True`, and clears `clip_history`. `visible_indices` is untouched —
-  `get_selectable_indices()` automatically reclassifies these points from "unclassified" to
-  "belongs to individual `tree_id`" on the next redraw.
+  `tree_visible[tree_id] = True`, clears `clip_history`, and calls `_update_visible_indices()`.
+  `clip_indices` is untouched — the recompute reclassifies these points from "unclassified" to
+  "belongs to individual `tree_id`" in `visible_indices`.
 - Re-selecting points that already belong to an individual and creating another individual
   overwrites their `tree_ids` entry (last write wins) — this is the intended behavior for
   re-segmenting.
 - `SidePanel.update_tree_list(tree_names)` rebuilds the "個体一覧" checkbox list
-  (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` updates
-  `tree_visible[tree_id]`, resets `self._selected`, and refreshes the scene.
+  (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` calls
+  `TreeStore.set_tree_visible(tree_id, visible)` (updates `tree_visible` and recomputes
+  `visible_indices`), resets `self._selected`, and refreshes the scene.
 
 ### Scene layer convention
 
 `MistApp._redraw_with_selection(candidates)` is the single place that turns
-`get_selectable_indices()` output + `self._selected` into Vispy `Markers` layers, tracked in
+`view_state["visible_indices"]` + `self._selected` into Vispy `Markers` layers, tracked in
 `PointCloudScene._markers` by string id:
 - `src:<filename>` — unclassified, non-selected points for a source (`SOURCE_COLOR`)
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
@@ -131,7 +134,7 @@ turntable rotation. Left-click/right-click are also overloaded for polygon-selec
 add/confirm when in polygon mode — `view.camera.interactive` is toggled to avoid conflicts.
 
 "回転中心を設定" button → `start_center_pick_mode()`: the next left-click finds the nearest
-selectable point (`TreeStore.get_selectable_indices()`, within `CENTER_PICK_RADIUS_PX`) and
-calls `set_camera_center()`. While the camera is being rotated/panned/zoomed, a small yellow
+selectable point (`TreeStore.view_state["visible_indices"]`, within `CENTER_PICK_RADIUS_PX`)
+and calls `set_camera_center()`. While the camera is being rotated/panned/zoomed, a small yellow
 pivot marker is shown at `view.camera.center` (CloudCompare-style); it's hidden again during
 polygon/center-pick mode or once the camera is idle (via a `Timer` on wheel events).

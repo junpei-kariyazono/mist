@@ -2,6 +2,10 @@
 las_io.py
 =========
 LASファイルの読み込みのみ。エクスポートは別途追加予定。
+
+関数一覧：
+load_las    :　単一lasファイル読み込み（x,y,zの３次元データとして返す）
+load_folder :　フォルダ内のlasファイル読み込み
 """
 
 from __future__ import annotations

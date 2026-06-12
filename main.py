@@ -2,6 +2,37 @@
 main.py
 =======
 MIST メインウィンドウ（最小構成）。
+
+関数一覧：
+
+[内部処理：UI構築・シーン更新（MistApp内部）]
+MistApp._setup_ui             ：　UI構築・シグナル接続
+MistApp._load_folder          ：　フォルダ内LASを読み込みTreeStoreを再構築
+MistApp._refresh_scene        ：　visible_indicesで再描画
+MistApp._redraw_with_selection：　candidates + 選択状態をレイヤーに反映
+
+[SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
+MistApp._on_open_folder      ：　LASフォルダ選択ダイアログを開く
+MistApp._on_source_visibility：　ソース表示/非表示の切り替え
+MistApp._on_start_polygon    ：　ポリゴン選択モード開始
+MistApp._on_hide_selected    ：　選択範囲を非表示にする
+MistApp._on_create_tree      ：　選択範囲から個体を作成
+MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
+MistApp._on_clip_undo        ：　クリップをUndo
+MistApp._on_clip_reset       ：　クリップを全表示にリセット
+MistApp._on_start_center_pick：　回転中心ピックモード開始
+
+[PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
+MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
+MistApp._on_selection_cancelled：　ポリゴン選択ボタンの状態をリセット
+MistApp._on_center_pick        ：　クリック位置に最も近い点を回転中心に設定
+
+[Qt組み込みイベントのオーバーライド]
+MistApp.keyPressEvent：　Escでポリゴン/中心ピックをキャンセル
+
+[モジュール関数（クラス外）]
+_points_in_polygon：　Ray casting法によるポリゴン内判定
+main              ：　アプリ起動エントリポイント
 """
 
 from __future__ import annotations
@@ -137,7 +168,7 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _refresh_scene(self):
-        self._redraw_with_selection(self.store.get_selectable_indices())
+        self._redraw_with_selection(self.store.view_state["visible_indices"])
 
     def _redraw_with_selection(self, candidates: dict[str, np.ndarray]):
         """選択可能点の集合(candidates)を、選択状態(self._selected)に応じて描画する。
@@ -182,7 +213,7 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _on_source_visibility(self, name: str, visible: bool):
-        self.store.source_visible[name] = visible
+        self.store.set_source_visible(name, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._refresh_scene()
@@ -207,7 +238,7 @@ class MistApp(QMainWindow):
         """
         self.panel.reset_polygon_button()
 
-        candidates = self.store.get_selectable_indices()
+        candidates = self.store.view_state["visible_indices"]
 
         for name, indices in candidates.items():
             if len(indices) == 0:
@@ -263,11 +294,10 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._refresh_scene()
         self.panel.update_tree_list(self.store.tree_names)
-        n = self.store.count_unclassified()
-        self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）: 未分類 残り {n:,} pts")
+        self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):
-        self.store.tree_visible[tree_id] = visible
+        self.store.set_tree_visible(tree_id, visible)
         # 表示中の選択範囲が見えなくなる組み合わせを避けるため選択をリセット
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
@@ -300,7 +330,7 @@ class MistApp(QMainWindow):
 
         best_xyz = None
         best_dist2 = None
-        for name, indices in self.store.get_selectable_indices().items():
+        for name, indices in self.store.view_state["visible_indices"].items():
             if len(indices) == 0:
                 continue
             xyz = self.store.sources[name][indices]

@@ -12,6 +12,45 @@ vispyを使った3D点群ビューア。
     左クリック  : 頂点追加
     右クリック  : 確定
     Esc        : キャンセル
+
+関数一覧：
+
+[公開API：点群レイヤー管理（main.pyから呼ばれる）]
+PointCloudScene.set_layer       ：　点群レイヤーを追加・更新
+PointCloudScene.remove_layer    ：　指定レイヤーを削除
+PointCloudScene.clear_all_layers：　全レイヤーを削除
+
+[公開API：カメラ操作（main.pyから呼ばれる）]
+PointCloudScene.reset_camera     ：　点群全体に合わせてカメラ位置・距離をリセット
+PointCloudScene.set_camera_center：　回転中心（カメラcenter）を設定
+PointCloudScene.world_to_screen  ：　ワールド座標→スクリーン座標への変換
+
+[公開API：モード切替（main.pyから呼ばれる）]
+PointCloudScene.start_center_pick_mode  ：　回転中心ピックモード開始
+PointCloudScene.cancel_center_pick_mode ：　回転中心ピックモードをキャンセル
+PointCloudScene.start_polygon_selection ：　ポリゴン選択モード開始
+PointCloudScene.cancel_polygon_selection：　ポリゴン選択をキャンセル
+
+[内部メソッド（_prefix、vispy canvas.eventsに接続されたイベントハンドラ）]
+PointCloudScene._on_mouse_press       ：　マウス押下イベント（頂点追加/確定/中心ピック/回転開始）
+PointCloudScene._on_mouse_release     ：　マウス解放イベント（中心マーカー非表示）
+PointCloudScene._on_mouse_wheel       ：　ホイールイベント（中心マーカー一時表示）
+PointCloudScene._on_wheel_hide_timeout：　ホイール後の中心マーカー非表示タイマー
+PointCloudScene._on_mouse_move        ：　マウス移動イベント（ポリゴン線/中心マーカー更新）
+
+[内部メソッド（_prefix、ポリゴン選択状態の管理）]
+PointCloudScene._reset_polygon_state：　ポリゴン選択の内部状態をリセット
+PointCloudScene._draw_polygon_line  ：　ポリゴン選択中のガイド線を描画
+PointCloudScene._clear_polygon_line ：　ポリゴンガイド線を削除
+
+[内部メソッド（_prefix、回転中心マーカーの表示管理）]
+PointCloudScene._update_center_marker：　回転中心マーカーの位置を更新
+PointCloudScene._show_center_marker  ：　回転中心マーカーを表示
+PointCloudScene._hide_center_marker  ：　回転中心マーカーを非表示
+
+[_PanRightCamera：vispy TurntableCameraのオーバーライド]
+_PanRightCamera.viewbox_mouse_event：　右ドラッグをパン操作として処理
+_PanRightCamera._update_pan        ：　azimuth/elevationからパン移動量を計算してcenterを更新
 """
 
 from __future__ import annotations
