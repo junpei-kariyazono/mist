@@ -14,7 +14,7 @@ vispyを使った3D点群ビューア。
     Esc        : キャンセル
 
 関数一覧：
-
+──────────────────────────────────────
 [公開API：点群レイヤー管理（main.pyから呼ばれる）]
 PointCloudScene.set_layer       ：　点群レイヤーを追加・更新
 PointCloudScene.remove_layer    ：　指定レイヤーを削除

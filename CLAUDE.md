@@ -46,11 +46,11 @@ ui/
   source of truth for individual assignment; there is no nested `trees[name][source]=indices`
   structure.
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
-- `TreeStore.tree_visible: dict[int, bool]` — per-individual show/hide, toggled from the
-  "個体一覧" checkboxes in the side panel.
-- `TreeStore.source_visible: dict[str, bool]` — per-source-file show/hide, toggled from the
-  "ソースファイル" checkboxes. Only affects unclassified points from that source (does not
-  hide that source's already-segmented individual points).
+- `TreeStore.view_state["tree_visible"]: dict[int, bool]` — per-individual show/hide, toggled
+  from the "個体一覧" checkboxes in the side panel.
+- `TreeStore.view_state["source_visible"]: dict[str, bool]` — per-source-file show/hide,
+  toggled from the "ソースファイル" checkboxes. Only affects unclassified points from that
+  source (does not hide that source's already-segmented individual points).
 - `TreeStore.view_state["clip_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
   that have **not been manually hidden**, regardless of classification (unclassified or
   belonging to an individual). `clip_by_indices_exclude` removes indices from here without
@@ -100,7 +100,8 @@ touching selection logic:
   (defaulting to `tree_{NNN}`), then calls `TreeStore.create_tree(name, self._selected)`.
 - `TreeStore.create_tree`: assigns `tree_id = len(tree_names) + 1`, sets
   `tree_ids[src][idx] = tree_id` for every selected point, registers `tree_names[tree_id]` and
-  `tree_visible[tree_id] = True`, clears `clip_history`, and calls `_update_visible_indices()`.
+  `view_state["tree_visible"][tree_id] = True`, clears `clip_history`, and calls
+  `_update_visible_indices()`.
   `clip_indices` is untouched — the recompute reclassifies these points from "unclassified" to
   "belongs to individual `tree_id`" in `visible_indices`.
 - Re-selecting points that already belong to an individual and creating another individual
@@ -108,7 +109,7 @@ touching selection logic:
   re-segmenting.
 - `SidePanel.update_tree_list(tree_names)` rebuilds the "個体一覧" checkbox list
   (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` calls
-  `TreeStore.set_tree_visible(tree_id, visible)` (updates `tree_visible` and recomputes
+  `TreeStore.set_tree_visible(tree_id, visible)` (updates `view_state["tree_visible"]` and recomputes
   `visible_indices`), resets `self._selected`, and refreshes the scene.
 
 ### Scene layer convention

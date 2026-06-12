@@ -8,7 +8,7 @@ panel.py
 - クリップ操作（Undo / リセット）
 
 関数一覧：
-
+──────────────────────────────────────
 [内部処理：UI構築（SidePanel内部）]
 SidePanel._setup_ui         ：　パネル全体のレイアウト構築
 SidePanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成

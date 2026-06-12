@@ -4,11 +4,11 @@ main.py
 MIST メインウィンドウ（最小構成）。
 
 関数一覧：
-
+──────────────────────────────────────
 [内部処理：UI構築・シーン更新（MistApp内部）]
 MistApp._setup_ui             ：　UI構築・シグナル接続
 MistApp._load_folder          ：　フォルダ内LASを読み込みTreeStoreを再構築
-MistApp._redraw：　visible_indices + 選択状態をレイヤーに反映
+MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
 
 [SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
 MistApp._on_open_folder      ：　LASフォルダ選択ダイアログを開く
