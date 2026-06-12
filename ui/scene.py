@@ -69,15 +69,6 @@ SOURCE_COLOR   = [1.0, 1.0, 1.0]
 SELECTED_COLOR = [1.0, 0.2, 0.2]
 CENTER_MARKER_COLOR = [1.0, 1.0, 0.0]
 
-TREE_COLORS = [
-    [0.3, 0.6, 1.0],
-    [0.3, 1.0, 0.4],
-    [1.0, 0.6, 0.2],
-    [0.8, 0.3, 1.0],
-    [1.0, 1.0, 0.3],
-    [0.3, 1.0, 1.0],
-]
-
 
 class PointCloudScene:
 

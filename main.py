@@ -48,7 +48,7 @@ from PyQt5.QtCore import Qt
 from core.tree_store import TreeStore
 from core.las_io import load_folder
 from ui.panel import SidePanel
-from ui.scene import PointCloudScene, SOURCE_COLOR, SELECTED_COLOR, TREE_COLORS
+from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
@@ -149,8 +149,8 @@ class MistApp(QMainWindow):
 
         self._selected = {}
         self._redraw()
-        self.panel.update_sources(list(self.store.sources.keys()))
-        self.panel.update_tree_list(self.store.tree_names)
+        self.panel.update_sources(list(self.store.sources.keys()), self.store.source_colors)
+        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
@@ -187,7 +187,7 @@ class MistApp(QMainWindow):
             unclassified = non_sel[non_sel_ids == 0]
             if len(unclassified) > 0:
                 self.scene.set_layer(f"src:{name}", self.store.sources[name][unclassified],
-                                      SOURCE_COLOR, point_size=1.5)
+                                      self.store.source_colors[name], point_size=1.5)
 
             for tree_id in np.unique(non_sel_ids):
                 if tree_id == 0:
@@ -199,7 +199,7 @@ class MistApp(QMainWindow):
                 sel_parts.append(self.store.sources[name][sel])
 
         for tree_id, parts in tree_parts.items():
-            color = TREE_COLORS[(tree_id - 1) % len(TREE_COLORS)]
+            color = self.store.tree_colors[tree_id]
             self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=1.5)
 
         if sel_parts:
@@ -290,7 +290,7 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
-        self.panel.update_tree_list(self.store.tree_names)
+        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):

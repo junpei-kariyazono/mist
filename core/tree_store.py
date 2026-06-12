@@ -34,6 +34,11 @@ tree_ids : dict[str, np.ndarray]
 tree_names : dict[int, str]
     tree_id -> 個体名。
 
+source_colors : dict[str, list[float]]
+    source名 -> RGB色（add_source時にPALETTE_COLORSから順番に割り当て）。
+tree_colors : dict[int, list[float]]
+    tree_id -> RGB色（create_tree時にPALETTE_COLORSから順番に割り当て）。
+
 
 データ構造例:
 ──────────────────────────────────────
@@ -97,12 +102,28 @@ from collections import deque
 import numpy as np
 
 
+PALETTE_COLORS: list[list[float]] = [
+    [0.31, 0.76, 0.97],  # 1 cyan-blue   #4fc3f7
+    [0.65, 0.84, 0.23],  # 2 lime        #a5d63b
+    [1.00, 0.55, 0.26],  # 3 orange      #ff8c42
+    [0.96, 0.45, 0.71],  # 4 hot pink    #f472b6
+    [0.99, 0.88, 0.28],  # 5 yellow      #fde047
+    [0.65, 0.55, 0.98],  # 6 violet      #a78bfa
+    [0.18, 0.83, 0.75],  # 7 teal        #2dd4bf
+    [0.97, 0.44, 0.44],  # 8 red         #f87171
+    [0.20, 0.83, 0.60],  # 9 spring      #34d399
+    [0.98, 0.57, 0.24],  # 10 amber      #fb923c
+]
+
+
 class TreeStore:
 
     def __init__(self):
         self.sources: dict[str, np.ndarray] = {}
         self.tree_ids: dict[str, np.ndarray] = {}    # 各点の所属個体ID（0=未分類）
         self.tree_names: dict[int, str] = {}         # tree_id -> 個体名
+        self.source_colors: dict[str, list[float]] = {}  # source名 -> RGB色
+        self.tree_colors: dict[int, list[float]] = {}    # tree_id -> RGB色
 
         self.view_state: dict = {
             "visible_indices": {},  # clip_indices, tree_visible, source_visibleの統合結果（都度更新される）
@@ -119,6 +140,7 @@ class TreeStore:
     def add_source(self, name: str, xyz: np.ndarray):
         self.sources[name] = xyz.astype(np.float64)
         self.tree_ids[name] = np.zeros(len(xyz), dtype=np.int32)
+        self.source_colors[name] = list(PALETTE_COLORS[len(self.source_colors) % len(PALETTE_COLORS)])
         self.view_state["source_visible"][name] = True
         self.view_state["clip_indices"][name] = np.arange(len(xyz), dtype=np.int32)
         self._update_visible_indices()
@@ -207,6 +229,7 @@ class TreeStore:
         """
         tree_id = len(self.tree_names) + 1
         self.tree_names[tree_id] = name
+        self.tree_colors[tree_id] = list(PALETTE_COLORS[(tree_id - 1) % len(PALETTE_COLORS)])
         self.view_state["tree_visible"][tree_id] = True
         for src, idx in selected.items():
             if len(idx) > 0:
