@@ -62,7 +62,7 @@ class MistApp(QMainWindow):
         self.resize(1400, 900)
 
         self.store = TreeStore()
-        self._selected: dict[str, np.ndarray] = {}  # 選択中インデックス
+        self._selected: dict[int, np.ndarray] = {}  # source_id -> 選択中インデックス
 
         self._setup_ui()
 
@@ -149,7 +149,7 @@ class MistApp(QMainWindow):
 
         self._selected = {}
         self._redraw()
-        self.panel.update_sources(list(self.store.sources.keys()), self.store.source_colors)
+        self.panel.update_sources(self.store.source_names, self.store.source_colors)
         self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_hide_button_enabled(False)
 
@@ -178,25 +178,25 @@ class MistApp(QMainWindow):
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
 
-        for name, indices in candidates.items():
-            sel = self._selected.get(name, np.array([], dtype=np.int32))
+        for source_id, indices in candidates.items():
+            sel = self._selected.get(source_id, np.array([], dtype=np.int32))
             non_sel = np.setdiff1d(indices, sel)
-            ids = self.store.tree_ids[name]
+            ids = self.store.tree_ids[source_id]
             non_sel_ids = ids[non_sel]
 
             unclassified = non_sel[non_sel_ids == 0]
             if len(unclassified) > 0:
-                self.scene.set_layer(f"src:{name}", self.store.sources[name][unclassified],
-                                      self.store.source_colors[name], point_size=1.5)
+                self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified],
+                                      self.store.source_colors[source_id], point_size=1.5)
 
             for tree_id in np.unique(non_sel_ids):
                 if tree_id == 0:
                     continue
                 idx = non_sel[non_sel_ids == tree_id]
-                tree_parts.setdefault(int(tree_id), []).append(self.store.sources[name][idx])
+                tree_parts.setdefault(int(tree_id), []).append(self.store.sources[source_id][idx])
 
             if len(sel) > 0:
-                sel_parts.append(self.store.sources[name][sel])
+                sel_parts.append(self.store.sources[source_id][sel])
 
         for tree_id, parts in tree_parts.items():
             color = self.store.tree_colors[tree_id]
@@ -209,8 +209,8 @@ class MistApp(QMainWindow):
     # ハンドラ
     # ──────────────────────────────────────
 
-    def _on_source_visibility(self, name: str, visible: bool):
-        self.store.set_source_visible(name, visible)
+    def _on_source_visibility(self, source_id: int, visible: bool):
+        self.store.set_source_visible(source_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
@@ -237,11 +237,11 @@ class MistApp(QMainWindow):
 
         candidates = self.store.view_state["visible_indices"]
 
-        for name, indices in candidates.items():
+        for source_id, indices in candidates.items():
             if len(indices) == 0:
                 continue
 
-            xyz = self.store.sources[name][indices]  # (M, 3) ワールド座標
+            xyz = self.store.sources[source_id][indices]  # (M, 3) ワールド座標
 
             # ワールド座標 → スクリーン座標に投影
             projected = self.scene.world_to_screen(xyz)  # (M, 2)
@@ -251,10 +251,10 @@ class MistApp(QMainWindow):
 
             if inside.any():
                 new_sel = indices[inside].astype(np.int32)
-                if name in self._selected:
-                    self._selected[name] = np.union1d(self._selected[name], new_sel).astype(np.int32)
+                if source_id in self._selected:
+                    self._selected[source_id] = np.union1d(self._selected[source_id], new_sel).astype(np.int32)
                 else:
-                    self._selected[name] = new_sel
+                    self._selected[source_id] = new_sel
 
         n_sel = sum(len(v) for v in self._selected.values())
         print(f"[MAIN] selected: {n_sel} pts")
@@ -327,10 +327,10 @@ class MistApp(QMainWindow):
 
         best_xyz = None
         best_dist2 = None
-        for name, indices in self.store.view_state["visible_indices"].items():
+        for source_id, indices in self.store.view_state["visible_indices"].items():
             if len(indices) == 0:
                 continue
-            xyz = self.store.sources[name][indices]
+            xyz = self.store.sources[source_id][indices]
             projected = self.scene.world_to_screen(xyz)
             d2 = np.sum((projected - screen_pt) ** 2, axis=1)
             i = np.argmin(d2)

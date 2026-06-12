@@ -47,7 +47,7 @@ class SidePanel(QWidget):
 
     # シグナル
     sig_open_folder       = pyqtSignal()            # LASフォルダを開く
-    sig_source_visibility = pyqtSignal(str, bool)   # (source_name, visible)
+    sig_source_visibility = pyqtSignal(int, bool)   # (source_id, visible)
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
@@ -178,15 +178,15 @@ class SidePanel(QWidget):
     # ソース一覧の更新
     # ──────────────────────────────────────
 
-    def update_sources(self, source_names: list[str], source_colors: dict[str, list[float]]):
+    def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]]):
         _clear_layout(self._source_layout)
-        for name in source_names:
+        for source_id, name in source_names.items():
             cb = QCheckBox(name)
             cb.setChecked(True)
             cb.stateChanged.connect(
-                lambda state, n=name: self.sig_source_visibility.emit(n, state == Qt.Checked)
+                lambda state, sid=source_id: self.sig_source_visibility.emit(sid, state == Qt.Checked)
             )
-            self._source_layout.addWidget(_make_list_row(cb, source_colors[name]))
+            self._source_layout.addWidget(_make_list_row(cb, source_colors[source_id]))
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
