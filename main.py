@@ -27,6 +27,7 @@ MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
+MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
@@ -75,6 +76,7 @@ class MistApp(QMainWindow):
         self.store = TreeStore()
         self._selected: dict[int, np.ndarray] = {}  # source_id -> 選択中インデックス
         self.project_folder: Path | None = None
+        self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
 
         self._setup_ui()
 
@@ -141,6 +143,7 @@ class MistApp(QMainWindow):
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
+        p.sig_height_range_preview.connect(self._on_height_range_preview)
 
         rp = self.right_panel
         rp.sig_source_visibility.connect(self._on_source_visibility)
@@ -193,6 +196,10 @@ class MistApp(QMainWindow):
         if self.store.sources:
             all_xyz = np.vstack(list(self.store.sources.values()))
             self.scene.reset_camera(all_xyz)
+            self._xy_bounds = (
+                float(all_xyz[:, 0].min()), float(all_xyz[:, 0].max()),
+                float(all_xyz[:, 1].min()), float(all_xyz[:, 1].max()),
+            )
             self.panel.set_height_bounds(float(all_xyz[:, 2].min()), float(all_xyz[:, 2].max()))
 
         self.setWindowTitle(
@@ -234,6 +241,10 @@ class MistApp(QMainWindow):
 
         all_xyz = np.vstack(list(self.store.sources.values()))
         self.scene.reset_camera(all_xyz)
+        self._xy_bounds = (
+            float(all_xyz[:, 0].min()), float(all_xyz[:, 0].max()),
+            float(all_xyz[:, 1].min()), float(all_xyz[:, 1].max()),
+        )
         self.panel.set_height_bounds(float(all_xyz[:, 2].min()), float(all_xyz[:, 2].max()))
 
         n_pts = sum(len(v) for v in self.store.sources.values())
@@ -471,6 +482,7 @@ class MistApp(QMainWindow):
         self.store.set_height_range((z_min, z_max))
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
+        self.scene.hide_height_clip_preview()
         self._redraw()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"高さクリップを適用: Z={z_min:.2f}〜{z_max:.2f} ({n:,} pts)")
@@ -479,9 +491,15 @@ class MistApp(QMainWindow):
         self.store.set_height_range(None)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
+        self.scene.hide_height_clip_preview()
         self._redraw()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"高さクリップを解除しました: {n:,} pts")
+
+    def _on_height_range_preview(self, z_min: float, z_max: float):
+        if self._xy_bounds is None:
+            return
+        self.scene.set_height_clip_preview(z_min, z_max, self._xy_bounds)
 
     def _on_clip_undo(self):
         ok = self.store.undo_clip()

@@ -22,6 +22,7 @@ LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）の�
 sig_save_project        ：　プロジェクトを保存
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
+sig_height_range_preview：　高さクリップスライダー操作中のプレビュー (z_min, z_max)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 LeftPanel.set_height_bounds        ：　高さクリップのスライダーの範囲・初期値をデータのZ範囲に合わせる
@@ -64,6 +65,7 @@ class LeftPanel(QWidget):
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
     sig_height_range_changed = pyqtSignal(float, float)  # 高さクリップを適用 (z_min, z_max)
     sig_height_range_reset   = pyqtSignal()              # 高さクリップを解除
+    sig_height_range_preview = pyqtSignal(float, float)  # スライダー操作中のプレビュー (z_min, z_max)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -218,6 +220,10 @@ class LeftPanel(QWidget):
             self._slider_z_max.blockSignals(False)
             self._lbl_z_max.setText(f"Z max: {value / HEIGHT_SLIDER_SCALE:.2f}")
         self._lbl_z_min.setText(f"Z min: {value / HEIGHT_SLIDER_SCALE:.2f}")
+        self.sig_height_range_preview.emit(
+            self._slider_z_min.value() / HEIGHT_SLIDER_SCALE,
+            self._slider_z_max.value() / HEIGHT_SLIDER_SCALE,
+        )
 
     def _on_z_max_slider_changed(self, value: int):
         if value < self._slider_z_min.value():
@@ -226,6 +232,10 @@ class LeftPanel(QWidget):
             self._slider_z_min.blockSignals(False)
             self._lbl_z_min.setText(f"Z min: {value / HEIGHT_SLIDER_SCALE:.2f}")
         self._lbl_z_max.setText(f"Z max: {value / HEIGHT_SLIDER_SCALE:.2f}")
+        self.sig_height_range_preview.emit(
+            self._slider_z_min.value() / HEIGHT_SLIDER_SCALE,
+            self._slider_z_max.value() / HEIGHT_SLIDER_SCALE,
+        )
 
     def _on_height_reset_clicked(self):
         self.sig_height_range_reset.emit()
@@ -237,9 +247,12 @@ class LeftPanel(QWidget):
         lo = round(z_min * HEIGHT_SLIDER_SCALE)
         hi = round(z_max * HEIGHT_SLIDER_SCALE)
         for slider in (self._slider_z_min, self._slider_z_max):
+            slider.blockSignals(True)
             slider.setRange(lo, hi)
         self._slider_z_min.setValue(lo)
         self._slider_z_max.setValue(hi)
+        for slider in (self._slider_z_min, self._slider_z_max):
+            slider.blockSignals(False)
         self._lbl_z_min.setText(f"Z min: {z_min:.2f}")
         self._lbl_z_max.setText(f"Z max: {z_max:.2f}")
 

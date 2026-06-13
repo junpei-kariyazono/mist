@@ -20,6 +20,10 @@ PointCloudScene.set_layer       ：　点群レイヤーを追加・更新
 PointCloudScene.remove_layer    ：　指定レイヤーを削除
 PointCloudScene.clear_all_layers：　全レイヤーを削除
 
+[公開API：高さクリップ プレビュー平面（main.pyから呼ばれる）]
+PointCloudScene.set_height_clip_preview ：　Z min/max平面を表示・更新
+PointCloudScene.hide_height_clip_preview：　プレビュー平面を非表示
+
 [公開API：カメラ操作（main.pyから呼ばれる）]
 PointCloudScene.reset_camera     ：　点群全体に合わせてカメラ位置・距離をリセット
 PointCloudScene.set_camera_center：　回転中心（カメラcenter）を設定
@@ -61,12 +65,17 @@ from vispy.app import use_app, Timer
 use_app('pyqt5')
 
 from vispy.scene import SceneCanvas
-from vispy.scene.visuals import Markers, Line
+from vispy.scene.visuals import Markers, Line, Plane
+from vispy.visuals.transforms import STTransform
 
 
 SOURCE_COLOR   = [1.0, 1.0, 1.0]
 SELECTED_COLOR = [1.0, 0.2, 0.2]
 CENTER_MARKER_COLOR = [1.0, 1.0, 0.0]
+
+HEIGHT_PLANE_COLOR_MIN = [0.3, 0.5, 1.0, 0.25]   # Z下限（青系半透明）
+HEIGHT_PLANE_COLOR_MAX = [1.0, 0.5, 0.3, 0.25]   # Z上限（オレンジ系半透明）
+HEIGHT_PLANE_MARGIN = 1.1                          # XY範囲に対する平面サイズの拡大率
 
 AXIS_COLORS = {
     'x': [1.0, 0.2, 0.2],
@@ -94,6 +103,7 @@ class PointCloudScene:
         self.view.camera = _PanRightCamera(fov=45, distance=50, elevation=30, azimuth=45)
 
         self._markers: dict[str, Markers] = {}
+        self._height_planes: dict[str, Plane] = {}
         self._polygon_mode = False
         self._polygon_pts: list[list[float]] = []
         self._polygon_line: Optional[Line] = None
@@ -151,6 +161,33 @@ class PointCloudScene:
         for lid in list(self._markers.keys()):
             self._markers[lid].visible = False
         self._markers.clear()
+
+    # ──────────────────────────────────────
+    # 高さクリップ プレビュー平面
+    # ──────────────────────────────────────
+
+    def set_height_clip_preview(self, z_min: float, z_max: float,
+                                 xy_bounds: tuple[float, float, float, float]):
+        """xy_bounds = (x_min, x_max, y_min, y_max)。Z min/max平面を表示・更新する。"""
+        x_min, x_max, y_min, y_max = xy_bounds
+        width = max((x_max - x_min) * HEIGHT_PLANE_MARGIN, 1e-6)
+        height = max((y_max - y_min) * HEIGHT_PLANE_MARGIN, 1e-6)
+        cx, cy = (x_min + x_max) / 2.0, (y_min + y_max) / 2.0
+
+        for key, z, color in (('min', z_min, HEIGHT_PLANE_COLOR_MIN),
+                               ('max', z_max, HEIGHT_PLANE_COLOR_MAX)):
+            if key in self._height_planes:
+                self._height_planes[key].parent = None
+            plane = Plane(width=width, height=height, direction='+z', color=color)
+            plane.set_gl_state('translucent', depth_test=True, cull_face=False)
+            plane.transform = STTransform(translate=(cx, cy, z))
+            plane.parent = self.view.scene
+            self._height_planes[key] = plane
+
+    def hide_height_clip_preview(self):
+        for plane in self._height_planes.values():
+            plane.parent = None
+        self._height_planes.clear()
 
     # ──────────────────────────────────────
     # カメラ
