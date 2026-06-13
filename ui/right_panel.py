@@ -4,7 +4,7 @@ right_panel.py
 右サイドパネル（最小構成）。
 - ソースファイル一覧（表示/非表示・色変更）
 - 個体一覧（表示/非表示・色変更）
-- 個体出力
+- 出力（個体ごと／ソースごと）
 
 ソースファイル一覧と個体一覧はQSplitterで区切られており、ドラッグで縦スペースの
 配分を調整できる。
@@ -15,14 +15,14 @@ right_panel.py
 RightPanel._setup_ui          ：　パネル全体のレイアウト構築
 RightPanel._make_source_section：　ソースファイル一覧セクションの作成
 RightPanel._make_tree_section ：　個体一覧セクションの作成
-RightPanel._make_export_group ：　個体出力のグループ作成
+RightPanel._make_export_group ：　出力グループの作成
 
 [シグナル]
 sig_source_visibility   ：　ソースの表示/非表示切り替え (source_id, visible)
 sig_source_color_changed：　ソースの色見本クリックで色を変更 (source_id, color)
 sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, visible)
 sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
-sig_export_trees        ：　個体ごとにLAS出力
+sig_export_points       ：　ソース(未分類点ID=0)・個体の点群をLAS出力
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧の表示/非表示トグル（+色見本+未分類割合）を再構築
@@ -48,7 +48,7 @@ class RightPanel(QWidget):
     sig_source_color_changed = pyqtSignal(int, list)   # (source_id, color[r,g,b])
     sig_tree_visibility       = pyqtSignal(int, bool)  # (tree_id, visible)
     sig_tree_color_changed    = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
-    sig_export_trees          = pyqtSignal()           # 個体ごとにLAS出力
+    sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -106,11 +106,11 @@ class RightPanel(QWidget):
         return container
 
     def _make_export_group(self) -> QGroupBox:
-        group = QGroupBox("個体出力")
+        group = QGroupBox("出力")
         layout = QVBoxLayout(group)
 
-        btn_export = QPushButton("個体ごとにLAS出力")
-        btn_export.clicked.connect(self.sig_export_trees.emit)
+        btn_export = QPushButton("点群をLAS出力")
+        btn_export.clicked.connect(self.sig_export_points.emit)
         layout.addWidget(btn_export)
 
         return group

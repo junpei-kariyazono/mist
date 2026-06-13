@@ -13,7 +13,7 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
 MistApp._on_save_project     ：　Tree情報をプロジェクトフォルダに保存
-MistApp._on_export_trees     ：　選択した個体の点群をLASファイルとして出力
+MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
@@ -58,7 +58,7 @@ from core.las_io import load_las, save_las
 from core import project_io
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
-from ui.export_dialog import TreeExportDialog
+from ui.export_dialog import ExportSelectionDialog
 from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
@@ -147,7 +147,7 @@ class MistApp(QMainWindow):
         rp.sig_source_color_changed.connect(self._on_source_color_changed)
         rp.sig_tree_visibility.connect(self._on_tree_visibility)
         rp.sig_tree_color_changed.connect(self._on_tree_color_changed)
-        rp.sig_export_trees.connect(self._on_export_trees)
+        rp.sig_export_points.connect(self._on_export_points)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -257,18 +257,20 @@ class MistApp(QMainWindow):
 
         self.panel.set_status(f"プロジェクトを保存しました（{len(self.store.tree_names)} 個体）")
 
-    def _on_export_trees(self):
-        if not self.store.tree_names:
-            QMessageBox.warning(self, "警告", "個体が作成されていません")
+    def _on_export_points(self):
+        if not self.store.source_names and not self.store.tree_names:
+            QMessageBox.warning(self, "警告", "出力可能な点群がありません")
             return
 
-        selected_ids = TreeExportDialog.get_selected_tree_ids(
-            self, self.store.tree_names, self.store.tree_colors
+        selection = ExportSelectionDialog.get_selected_ids(
+            self, self.store.source_names, self.store.source_colors,
+            self.store.tree_names, self.store.tree_colors,
         )
-        if selected_ids is None:
+        if selection is None:
             return
-        if not selected_ids:
-            QMessageBox.warning(self, "警告", "個体が選択されていません")
+        selected_source_ids, selected_tree_ids = selection
+        if not selected_source_ids and not selected_tree_ids:
+            QMessageBox.warning(self, "警告", "出力対象が選択されていません")
             return
 
         folder = QFileDialog.getExistingDirectory(self, "出力先フォルダを選択")
@@ -276,20 +278,35 @@ class MistApp(QMainWindow):
             return
         folder = Path(folder)
 
-        n_exported = 0
-        for tree_id in selected_ids:
-            name = self.store.tree_names[tree_id]
-            parts = []
-            for source_id, assignments in self.store.tree_assignments.items():
-                idx = np.where(assignments == tree_id)[0]
-                if len(idx) > 0:
-                    parts.append(self.store.sources[source_id][idx])
-            if not parts:
-                continue
-            save_las(folder / f"{name}.las", np.vstack(parts))
-            n_exported += 1
+        n_sources = 0
+        if selected_source_ids:
+            source_dir = folder / "sources"
+            source_dir.mkdir(exist_ok=True)
+            for source_id in selected_source_ids:
+                name = self.store.source_names[source_id]
+                idx = np.where(self.store.tree_assignments[source_id] == 0)[0]
+                if len(idx) == 0:
+                    continue
+                save_las(source_dir / f"{Path(name).stem}.las", self.store.sources[source_id][idx])
+                n_sources += 1
 
-        self.panel.set_status(f"{n_exported} 個体をLAS出力しました: {folder}")
+        n_trees = 0
+        if selected_tree_ids:
+            tree_dir = folder / "trees"
+            tree_dir.mkdir(exist_ok=True)
+            for tree_id in selected_tree_ids:
+                name = self.store.tree_names[tree_id]
+                parts = []
+                for source_id, assignments in self.store.tree_assignments.items():
+                    idx = np.where(assignments == tree_id)[0]
+                    if len(idx) > 0:
+                        parts.append(self.store.sources[source_id][idx])
+                if not parts:
+                    continue
+                save_las(tree_dir / f"{name}.las", np.vstack(parts))
+                n_trees += 1
+
+        self.panel.set_status(f"{n_sources} ソース・{n_trees} 個体をLAS出力しました: {folder}")
 
     # ──────────────────────────────────────
     # シーン更新
