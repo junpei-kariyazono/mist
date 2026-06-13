@@ -184,7 +184,7 @@ class MistApp(QMainWindow):
         self.project_folder = folder
         self._selected = {}
         self._redraw()
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_hide_button_enabled(False)
 
@@ -227,7 +227,7 @@ class MistApp(QMainWindow):
 
         self._selected = {}
         self._redraw()
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_hide_button_enabled(False)
 
@@ -419,6 +419,7 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._redraw()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):
@@ -430,7 +431,7 @@ class MistApp(QMainWindow):
 
     def _on_source_color_changed(self, source_id: int, color: list):
         self.store.set_source_color(source_id, color)
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
         self._redraw()
 
     def _on_tree_color_changed(self, tree_id: int, color: list):

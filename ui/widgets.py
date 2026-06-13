@@ -123,14 +123,18 @@ class _EyeToggle(QPushButton):
         self.setIcon(self._ICON_VISIBLE if checked else self._ICON_HIDDEN)
 
 
-def _make_list_row(toggle: QWidget, label_text: str, swatch: QWidget) -> QWidget:
+def _make_list_row(toggle: QWidget, label_text: str, swatch: QWidget, extra_text: str | None = None) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addWidget(toggle)
+    layout.addWidget(swatch)
     layout.addWidget(QLabel(label_text))
     layout.addStretch()
-    layout.addWidget(swatch)
+    if extra_text is not None:
+        extra_label = QLabel(extra_text)
+        extra_label.setStyleSheet("color: #888;")
+        layout.addWidget(extra_label)
     return row
 
 

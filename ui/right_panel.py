@@ -25,7 +25,7 @@ sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tre
 sig_export_trees        ：　個体ごとにLAS出力
 
 [公開API（MistAppから呼ばれる、状態更新用）]
-RightPanel.update_sources  ：　ソースファイル一覧の表示/非表示トグル（+色見本）を再構築
+RightPanel.update_sources  ：　ソースファイル一覧の表示/非表示トグル（+色見本+未分類割合）を再構築
 RightPanel.update_tree_list：　個体一覧の表示/非表示トグル（+色見本）を再構築
 """
 
@@ -119,7 +119,8 @@ class RightPanel(QWidget):
     # 一覧の更新
     # ──────────────────────────────────────
 
-    def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]]):
+    def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
+                        unclassified_pct: dict[int, float]):
         _clear_layout(self._source_layout)
         for source_id, name in source_names.items():
             toggle = _EyeToggle()
@@ -132,7 +133,8 @@ class RightPanel(QWidget):
                     sw, lambda c: self.sig_source_color_changed.emit(sid, c)
                 )
             )
-            self._source_layout.addWidget(_make_list_row(toggle, name, swatch))
+            pct_text = f"{unclassified_pct.get(source_id, 0):.0f}%"
+            self._source_layout.addWidget(_make_list_row(toggle, name, swatch, extra_text=pct_text))
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]]):

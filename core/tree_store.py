@@ -115,6 +115,7 @@ load_segmentation      ：　保存済みのtree_names/tree_assignmentsを復元
 apply_saved_colors     ：　保存済みのsource_colors/tree_colorsで初期割り当てを上書きする（プロジェクト読込用）
 set_source_color       ：　source_colors[source_id]を手動で変更する
 set_tree_color         ：　tree_colors[tree_id]を手動で変更する
+unclassified_percent   ：　各ソースの未分類点(tree_assignments==0)が占める割合(%)を返す
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_visibility_flag   ：　view_state["tree_visible"/"source_visible"]の1エントリを設定し、visible_indicesを再計算する
@@ -330,3 +331,14 @@ class TreeStore:
     def set_tree_color(self, tree_id: int, color: list[float]):
         """tree_colors[tree_id]を手動で変更する。"""
         self.tree_colors[tree_id] = list(color)
+
+    def unclassified_percent(self) -> dict[int, float]:
+        """各ソースについて、未分類点(tree_assignments==0)が全体に占める割合(%)を返す。"""
+        result = {}
+        for source_id, assignments in self.tree_assignments.items():
+            total = len(assignments)
+            if total == 0:
+                result[source_id] = 0.0
+            else:
+                result[source_id] = float(np.count_nonzero(assignments == 0)) / total * 100
+        return result
