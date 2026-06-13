@@ -2,6 +2,44 @@
   <img src="icon.png" width="200">
 </p>
 
+# セットアップ（Windows）
+
+## 1. 仮想環境(venv)を作成する
+
+プロジェクトのフォルダで以下を実行し、`.venv` という名前の仮想環境を作成します。
+
+```sh
+python -m venv .venv
+```
+
+## 2. 仮想環境を有効化する
+
+- PowerShellの場合
+  ```sh
+  .venv\Scripts\Activate.ps1
+  ```
+- コマンドプロンプトの場合
+  ```sh
+  .venv\Scripts\activate.bat
+  ```
+
+有効化に成功すると、プロンプトの先頭に `(.venv)` と表示されます。
+
+## 3. 必要なパッケージをインストールする
+
+仮想環境を有効化した状態で、以下を実行します。
+
+```sh
+pip install -r requirements.txt
+```
+
+インストールされる主なパッケージは以下の通りです。
+
+- PyQt5
+- vispy
+- numpy
+- laspy
+
 # ディレクトリ構造
 ```txt
 MIST/
