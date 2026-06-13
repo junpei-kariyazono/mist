@@ -22,6 +22,8 @@ sig_save_project        ：　プロジェクトを保存
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
 sig_export_trees        ：　個体ごとにLAS出力
+sig_source_color_changed：　ソースの色見本クリックで色を変更 (source_id, color)
+sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 SidePanel.update_sources          ：　ソースファイル一覧チェックボックス（+色見本）を再構築
@@ -36,21 +38,27 @@ SidePanel.reset_center_pick_button：　回転中心設定ボタンを通常表�
 SidePanel._on_polygon_clicked    ：　ポリゴン選択ボタン押下時の見た目変更＋シグナル発火
 SidePanel._on_center_pick_clicked：　回転中心設定ボタン押下時の見た目変更＋シグナル発火
 
-[モジュール関数（クラス外）]
+[モジュール関数・クラス（クラス外）]
 _make_separator  ：　区切り線(QFrame)を生成
-_make_color_swatch：　RGB(0-1)から色見本(QLabel)を生成
+_ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
+_show_palette_popup：　PALETTE_COLORSの10色から選ぶポップアップを表示する
 _make_list_row   ：　チェックボックス＋ラベル＋色見本を横並びにした行(QWidget)を生成
 _clear_layout    ：　レイアウト内の全ウィジェットを削除
 """
 
 from __future__ import annotations
 
+from typing import Callable
+
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QCheckBox, QScrollArea,
     QGroupBox, QFrame, QSlider,
+    QMenu, QWidgetAction, QGridLayout,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
+
+from core.tree_store import PALETTE_COLORS
 
 # 高さクリップスライダーの整数値変換係数（小数点2桁相当）
 HEIGHT_SLIDER_SCALE = 100
@@ -70,6 +78,8 @@ class SidePanel(QWidget):
     sig_hide_outside_selection = pyqtSignal()       # 選択範囲外を非表示
     sig_create_tree       = pyqtSignal()            # 選択範囲から個体を作成
     sig_tree_visibility   = pyqtSignal(int, bool)   # (tree_id, visible)
+    sig_source_color_changed = pyqtSignal(int, list)  # (source_id, color[r,g,b])
+    sig_tree_color_changed   = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
     sig_height_range_changed = pyqtSignal(float, float)  # 高さクリップを適用 (z_min, z_max)
     sig_height_range_reset   = pyqtSignal()              # 高さクリップを解除
@@ -294,7 +304,13 @@ class SidePanel(QWidget):
             cb.stateChanged.connect(
                 lambda state, sid=source_id: self.sig_source_visibility.emit(sid, state == Qt.Checked)
             )
-            self._source_layout.addWidget(_make_list_row(cb, name, source_colors[source_id]))
+            swatch = _ColorSwatch(source_colors[source_id])
+            swatch.clicked.connect(
+                lambda sid=source_id, sw=swatch: _show_palette_popup(
+                    sw, lambda c: self.sig_source_color_changed.emit(sid, c)
+                )
+            )
+            self._source_layout.addWidget(_make_list_row(cb, name, swatch))
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
@@ -305,7 +321,13 @@ class SidePanel(QWidget):
             cb.stateChanged.connect(
                 lambda state, tid=tree_id: self.sig_tree_visibility.emit(tid, state == Qt.Checked)
             )
-            self._tree_layout.addWidget(_make_list_row(cb, name, tree_colors[tree_id]))
+            swatch = _ColorSwatch(tree_colors[tree_id])
+            swatch.clicked.connect(
+                lambda tid=tree_id, sw=swatch: _show_palette_popup(
+                    sw, lambda c: self.sig_tree_color_changed.emit(tid, c)
+                )
+            )
+            self._tree_layout.addWidget(_make_list_row(cb, name, swatch))
         self._tree_layout.addStretch()
 
     def set_height_bounds(self, z_min: float, z_max: float):
@@ -372,24 +394,58 @@ def _make_separator() -> QFrame:
     return line
 
 
-def _make_color_swatch(color: list[float]) -> QLabel:
-    r, g, b = (int(c * 255) for c in color[:3])
-    swatch = QLabel()
-    swatch.setFixedSize(14, 14)
-    swatch.setStyleSheet(
-        f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555; border-radius: 2px;"
-    )
-    return swatch
+class _ColorSwatch(QLabel):
+    """クリックすると `clicked` を発火する色見本。"""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, color: list[float]):
+        super().__init__()
+        self.setFixedSize(14, 14)
+        self.setCursor(Qt.PointingHandCursor)
+        self.set_color(color)
+
+    def set_color(self, color: list[float]):
+        r, g, b = (int(c * 255) for c in color[:3])
+        self.setStyleSheet(
+            f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555; border-radius: 2px;"
+        )
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
 
 
-def _make_list_row(cb: QCheckBox, label_text: str, color: list[float]) -> QWidget:
+def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None]):
+    """PALETTE_COLORSの10色を選択肢としたポップアップをanchorの下に表示する。"""
+    menu = QMenu(anchor)
+
+    grid_widget = QWidget()
+    grid = QGridLayout(grid_widget)
+    grid.setContentsMargins(4, 4, 4, 4)
+    grid.setSpacing(4)
+    for i, color in enumerate(PALETTE_COLORS):
+        r, g, b = (int(c * 255) for c in color[:3])
+        btn = QPushButton()
+        btn.setFixedSize(20, 20)
+        btn.setStyleSheet(f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555;")
+        btn.clicked.connect(lambda _checked=False, c=color: (on_pick(c), menu.close()))
+        grid.addWidget(btn, i // 5, i % 5)
+
+    action = QWidgetAction(menu)
+    action.setDefaultWidget(grid_widget)
+    menu.addAction(action)
+    menu.exec_(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+
+def _make_list_row(cb: QCheckBox, label_text: str, swatch: QWidget) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addWidget(cb)
     layout.addWidget(QLabel(label_text))
     layout.addStretch()
-    layout.addWidget(_make_color_swatch(color))
+    layout.addWidget(swatch)
     return row
 
 

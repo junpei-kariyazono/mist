@@ -146,16 +146,22 @@ touching selection logic:
 
 ### Height clip
 
-The "高さクリップ" group in the side panel has Z min/Z max `QDoubleSpinBox`es plus "適用"
-(apply) and "解除" (reset) buttons.
+The "高さクリップ" group in the side panel has Z min/Z max `QSlider`s (each with a label
+showing the current value, internally scaled to integers via `HEIGHT_SLIDER_SCALE=100`) plus
+"適用" (apply) and "解除" (reset) buttons. The two sliders clamp each other — moving the min
+slider above the max slider's value (or vice versa) drags the other slider along to keep
+min <= max.
 
 - After project open/import, `MistApp` calls `SidePanel.set_height_bounds(z_min, z_max)` with
-  the combined Z range of all loaded sources, which sets each spin box's range and initial value
-  (does not emit `sig_height_range_changed`).
+  the combined Z range of all loaded sources, which stores `self._z_bounds = (z_min, z_max)`,
+  sets each slider's range to the full data range, sets both sliders to that full range, and
+  updates the value labels (does not emit `sig_height_range_changed`).
 - "適用" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
   `TreeStore.set_height_range((z_min, z_max))`, then clears `self._selected` and redraws.
-- "解除" → `sig_height_range_reset` → `MistApp._on_height_range_reset` →
-  `TreeStore.set_height_range(None)`, then clears `self._selected` and redraws.
+- "解除" → `SidePanel._on_height_reset_clicked` emits `sig_height_range_reset` →
+  `MistApp._on_height_range_reset` → `TreeStore.set_height_range(None)`, then clears
+  `self._selected` and redraws; it also calls `set_height_bounds(*self._z_bounds)` to reset
+  both sliders back to the full data range.
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
   respect the height clip with no extra wiring.

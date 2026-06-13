@@ -19,9 +19,11 @@ tree_assignments : dict[int, np.ndarray]
 
 source_colors : dict[int, list[float]]
     source_id -> RGB色（add_source時にPALETTE_COLORSから順番に割り当て）。
+    プロジェクト保存時にproject.jsonへ書き出され、apply_saved_colorsで復元される。
 
 tree_colors : dict[int, list[float]]
     tree_id -> RGB色（create_tree時にPALETTE_COLORSから順番に割り当て）。
+    プロジェクト保存時にproject.jsonへ書き出され、apply_saved_colorsで復元される。
 
 view_state:
     表示状態一式。clip_indices/tree_visible/source_visible を入力として
@@ -110,6 +112,9 @@ undo_clip              ：　直前のクリップ状態に戻す
 reset_clip             ：　全点を表示状態に戻す（clip_historyもクリア）
 create_tree            ：　選択範囲を新しい個体として登録する（tree_assignments/tree_names/view_state["tree_visible"]を更新）
 load_segmentation      ：　保存済みのtree_names/tree_assignmentsを復元する（プロジェクト読込用）
+apply_saved_colors     ：　保存済みのsource_colors/tree_colorsで初期割り当てを上書きする（プロジェクト読込用）
+set_source_color       ：　source_colors[source_id]を手動で変更する
+set_tree_color         ：　tree_colors[tree_id]を手動で変更する
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_visibility_flag   ：　view_state["tree_visible"/"source_visible"]の1エントリを設定し、visible_indicesを再計算する
@@ -289,7 +294,8 @@ class TreeStore:
     def load_segmentation(self, tree_names: dict[int, str], tree_assignments: dict[int, np.ndarray]):
         """保存済みのtree_names/tree_assignmentsを復元する。
 
-        tree_colors/view_state["tree_visible"]はtree_idから再構築する（色は保存しない）。
+        tree_colors/view_state["tree_visible"]はtree_idから初期割り当てを行う
+        （保存済みの色を復元する場合はapply_saved_colorsを別途呼ぶ）。
         """
         self.tree_names = dict(tree_names)
         self.tree_colors = {
@@ -304,3 +310,23 @@ class TreeStore:
                 self.tree_assignments[source_id] = assignments
 
         self._update_visible_indices()
+
+    def apply_saved_colors(self, source_colors: dict[int, list[float]], tree_colors: dict[int, list[float]]):
+        """保存済みのsource_colors/tree_colorsで初期割り当て（PALETTE_COLORSベース）を上書きする。
+
+        渡された辞書のうち、実在するsource_id/tree_idのものだけを反映する。
+        """
+        for source_id, color in source_colors.items():
+            if source_id in self.source_colors:
+                self.source_colors[source_id] = list(color)
+        for tree_id, color in tree_colors.items():
+            if tree_id in self.tree_colors:
+                self.tree_colors[tree_id] = list(color)
+
+    def set_source_color(self, source_id: int, color: list[float]):
+        """source_colors[source_id]を手動で変更する。"""
+        self.source_colors[source_id] = list(color)
+
+    def set_tree_color(self, tree_id: int, color: list[float]):
+        """tree_colors[tree_id]を手動で変更する。"""
+        self.tree_colors[tree_id] = list(color)

@@ -21,6 +21,8 @@ MistApp._on_hide_selected    ：　選択範囲を非表示にする
 MistApp._on_hide_outside_selection：　選択範囲外を非表示にする
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
+MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
+MistApp._on_tree_color_changed  ：　個体の色見本クリックによる色変更
 MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
@@ -133,6 +135,8 @@ class MistApp(QMainWindow):
         p.sig_hide_outside_selection.connect(self._on_hide_outside_selection)
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_tree_visibility.connect(self._on_tree_visibility)
+        p.sig_source_color_changed.connect(self._on_source_color_changed)
+        p.sig_tree_color_changed.connect(self._on_tree_color_changed)
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
@@ -152,7 +156,7 @@ class MistApp(QMainWindow):
         self.setWindowTitle("MIST - 読み込み中...")
         QApplication.processEvents()
 
-        source_names, tree_names = project_io.load_project_meta(folder)
+        source_names, tree_names, source_colors, tree_colors = project_io.load_project_meta(folder)
 
         self.store = TreeStore()
         tree_assignments: dict[int, np.ndarray] = {}
@@ -169,6 +173,7 @@ class MistApp(QMainWindow):
 
         if tree_names:
             self.store.load_segmentation(tree_names, tree_assignments)
+        self.store.apply_saved_colors(source_colors, tree_colors)
 
         self.project_folder = folder
         self._selected = {}
@@ -209,7 +214,10 @@ class MistApp(QMainWindow):
             QMessageBox.critical(self, "エラー", str(e))
             return
 
-        project_io.save_project_meta(self.project_folder, self.store.source_names, self.store.tree_names)
+        project_io.save_project_meta(
+            self.project_folder, self.store.source_names, self.store.tree_names,
+            self.store.source_colors, self.store.tree_colors,
+        )
 
         self._selected = {}
         self._redraw()
@@ -233,7 +241,10 @@ class MistApp(QMainWindow):
             QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
             return
 
-        project_io.save_project_meta(self.project_folder, self.store.source_names, self.store.tree_names)
+        project_io.save_project_meta(
+            self.project_folder, self.store.source_names, self.store.tree_names,
+            self.store.source_colors, self.store.tree_colors,
+        )
         for source_id, assignments in self.store.tree_assignments.items():
             project_io.save_tree_assignments(self.project_folder, source_id, assignments)
 
@@ -409,6 +420,16 @@ class MistApp(QMainWindow):
         # 表示中の選択範囲が見えなくなる組み合わせを避けるため選択をリセット
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
+        self._redraw()
+
+    def _on_source_color_changed(self, source_id: int, color: list):
+        self.store.set_source_color(source_id, color)
+        self.panel.update_sources(self.store.source_names, self.store.source_colors)
+        self._redraw()
+
+    def _on_tree_color_changed(self, tree_id: int, color: list):
+        self.store.set_tree_color(tree_id, color)
+        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self._redraw()
 
     def _on_height_range_changed(self, z_min: float, z_max: float):
