@@ -77,6 +77,11 @@ reads/writes this layout.
 - `TreeStore.view_state["source_visible"]: dict[str, bool]` — per-source-file show/hide,
   toggled from the "ソースファイル" checkboxes. Only affects unclassified points from that
   source (does not hide that source's already-segmented individual points).
+- `TreeStore.view_state["height_range"]: tuple[float, float] | None` — visible Z range
+  `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
+  `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
+  `_update_visible_indices`. Not part of `clip_history` (not undoable, same as
+  `tree_visible`/`source_visible`).
 - `TreeStore.view_state["clip_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
   that have **not been manually hidden**, regardless of classification (unclassified or
   belonging to an individual). `clip_by_indices_exclude` removes indices from here without
@@ -137,6 +142,22 @@ touching selection logic:
   (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` calls
   `TreeStore.set_tree_visible(tree_id, visible)` (updates `view_state["tree_visible"]` and recomputes
   `visible_indices`), resets `self._selected`, and refreshes the scene.
+
+### Height clip
+
+The "高さクリップ" group in the side panel has Z min/Z max `QDoubleSpinBox`es plus "適用"
+(apply) and "解除" (reset) buttons.
+
+- After project open/import, `MistApp` calls `SidePanel.set_height_bounds(z_min, z_max)` with
+  the combined Z range of all loaded sources, which sets each spin box's range and initial value
+  (does not emit `sig_height_range_changed`).
+- "適用" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
+  `TreeStore.set_height_range((z_min, z_max))`, then clears `self._selected` and redraws.
+- "解除" → `sig_height_range_reset` → `MistApp._on_height_range_reset` →
+  `TreeStore.set_height_range(None)`, then clears `self._selected` and redraws.
+- Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
+  selection, individual creation, and other `visible_indices`-driven features automatically
+  respect the height clip with no extra wiring.
 
 ### Scene layer convention
 
