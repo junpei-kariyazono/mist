@@ -34,8 +34,6 @@ PointCloudScene.cancel_polygon_selection：　ポリゴン選択をキャンセ�
 [内部メソッド（_prefix、vispy canvas.eventsに接続されたイベントハンドラ）]
 PointCloudScene._on_mouse_press       ：　マウス押下イベント（頂点追加/確定/中心ピック/回転開始）
 PointCloudScene._on_mouse_release     ：　マウス解放イベント（中心マーカー非表示）
-PointCloudScene._on_mouse_wheel       ：　ホイールイベント（中心マーカー一時表示）
-PointCloudScene._on_wheel_hide_timeout：　ホイール後の中心マーカー非表示タイマー
 PointCloudScene._on_mouse_move        ：　マウス移動イベント（ポリゴン線/中心マーカー更新）
 
 [内部メソッド（_prefix、ポリゴン選択状態の管理）]
@@ -43,10 +41,10 @@ PointCloudScene._reset_polygon_state：　ポリゴン選択の内部状態を�
 PointCloudScene._draw_polygon_line  ：　ポリゴン選択中のガイド線を描画
 PointCloudScene._clear_polygon_line ：　ポリゴンガイド線を削除
 
-[内部メソッド（_prefix、回転中心マーカーの表示管理）]
-PointCloudScene._update_center_marker：　回転中心マーカーの位置を更新
-PointCloudScene._show_center_marker  ：　回転中心マーカーを表示
-PointCloudScene._hide_center_marker  ：　回転中心マーカーを非表示
+[内部メソッド（_prefix、回転中心ギズモ（点・XYZ軸・円）の表示管理）]
+PointCloudScene._update_center_marker：　回転中心ギズモ（点・軸・円）の位置・サイズを更新
+PointCloudScene._show_center_marker  ：　回転中心ギズモを表示
+PointCloudScene._hide_center_marker  ：　回転中心ギズモを非表示
 
 [_PanRightCamera：vispy TurntableCameraのオーバーライド]
 _PanRightCamera.viewbox_mouse_event：　右ドラッグをパン操作として処理
@@ -54,6 +52,7 @@ _PanRightCamera._update_pan        ：　azimuth/elevationからパン移動量�
 """
 
 from __future__ import annotations
+import time
 import numpy as np
 from typing import Callable, Optional
 
@@ -68,6 +67,13 @@ from vispy.scene.visuals import Markers, Line
 SOURCE_COLOR   = [1.0, 1.0, 1.0]
 SELECTED_COLOR = [1.0, 0.2, 0.2]
 CENTER_MARKER_COLOR = [1.0, 1.0, 0.0]
+
+AXIS_COLORS = {
+    'x': [1.0, 0.2, 0.2],
+    'y': [0.2, 1.0, 0.2],
+    'z': [0.3, 0.5, 1.0],
+}
+CENTER_GIZMO_RADIUS_RATIO = 0.15  # camera.distance に対する軸長・円半径の比率
 
 
 class PointCloudScene:
@@ -95,14 +101,23 @@ class PointCloudScene:
 
         self._center_marker = Markers(parent=self.view.scene)
         self._center_marker.visible = False
-        self._wheel_hide_timer = Timer(
-            interval=0.4, connect=self._on_wheel_hide_timeout, iterations=1
-        )
+
+        self._center_axes = Line(parent=self.view.scene, method='gl', width=2, connect='segments')
+        self._center_axes.visible = False
+
+        self._center_circles = [Line(parent=self.view.scene, method='gl', width=2) for _ in range(3)]
+        for c in self._center_circles:
+            c.visible = False
+
+        self._center_anim_timer: Optional[Timer] = None
+        self._center_anim_start = np.zeros(3)
+        self._center_anim_target = np.zeros(3)
+        self._center_anim_t0 = 0.0
+        self._center_anim_duration = 0.3
 
         self.canvas.events.mouse_press.connect(self._on_mouse_press)
         self.canvas.events.mouse_release.connect(self._on_mouse_release)
         self.canvas.events.mouse_move.connect(self._on_mouse_move)
-        self.canvas.events.mouse_wheel.connect(self._on_mouse_wheel)
 
     # ──────────────────────────────────────
     # 点群レイヤー管理
@@ -151,7 +166,31 @@ class PointCloudScene:
             self.view.camera.reset()
 
     def set_camera_center(self, xyz: np.ndarray):
-        self.view.camera.center = (float(xyz[0]), float(xyz[1]), float(xyz[2]))
+        target = np.array([float(xyz[0]), float(xyz[1]), float(xyz[2])])
+        start = np.array(self.view.camera.center, dtype=float)
+        if np.allclose(start, target):
+            return
+
+        self._center_anim_start = start
+        self._center_anim_target = target
+        self._center_anim_t0 = time.perf_counter()
+
+        if self._center_anim_timer is None:
+            self._center_anim_timer = Timer(
+                interval=1 / 60, connect=self._on_center_anim_tick, iterations=-1
+            )
+        self._center_anim_timer.start()
+
+    def _on_center_anim_tick(self, event=None):
+        t = (time.perf_counter() - self._center_anim_t0) / self._center_anim_duration
+        if t >= 1.0:
+            self.view.camera.center = tuple(self._center_anim_target)
+            self._center_anim_timer.stop()
+            return
+
+        ease = t * t * (3.0 - 2.0 * t)
+        pos = self._center_anim_start + (self._center_anim_target - self._center_anim_start) * ease
+        self.view.camera.center = tuple(pos)
 
     # ──────────────────────────────────────
     # 回転中心ピック
@@ -219,22 +258,13 @@ class PointCloudScene:
                     self.on_polygon_selected(screen_pts)
             return
 
-        # 通常時: 回転・パン操作の開始 → 回転中心を表示
-        if event.button in (1, 2):
+        # 回転操作の開始時のみ回転中心マーカーを表示（パン中はカクカクするため非表示）
+        if event.button == 1:
             self._show_center_marker()
 
     def _on_mouse_release(self, event):
         if self._polygon_mode or self._center_pick_mode:
             return
-        self._hide_center_marker()
-
-    def _on_mouse_wheel(self, event):
-        if self._polygon_mode or self._center_pick_mode:
-            return
-        self._show_center_marker()
-        self._wheel_hide_timer.start()
-
-    def _on_wheel_hide_timeout(self, event=None):
         self._hide_center_marker()
 
     def _on_mouse_move(self, event):
@@ -244,22 +274,55 @@ class PointCloudScene:
             self._update_center_marker()
 
     # ──────────────────────────────────────
-    # 回転中心マーカー
+    # 回転中心ギズモ（点・XYZ軸・円）
     # ──────────────────────────────────────
 
     def _update_center_marker(self):
-        center = np.array([self.view.camera.center], dtype=np.float64)
+        center = np.array(self.view.camera.center, dtype=np.float64)
+        radius = max(float(self.view.camera.distance or 1.0) * CENTER_GIZMO_RADIUS_RATIO, 1e-6)
+
         self._center_marker.set_data(
-            center, face_color=CENTER_MARKER_COLOR + [1.0],
+            center[np.newaxis, :], face_color=CENTER_MARKER_COLOR + [1.0],
             edge_color=[0.0, 0.0, 0.0, 1.0], size=10,
         )
+
+        # XYZ軸線（center ± radius、connect='segments'で3本まとめて描画）
+        axes_pos = np.array([
+            center + [-radius, 0.0, 0.0], center + [radius, 0.0, 0.0],
+            center + [0.0, -radius, 0.0], center + [0.0, radius, 0.0],
+            center + [0.0, 0.0, -radius], center + [0.0, 0.0, radius],
+        ])
+        axes_colors = np.repeat(
+            [AXIS_COLORS['x'] + [1.0], AXIS_COLORS['y'] + [1.0], AXIS_COLORS['z'] + [1.0]],
+            2, axis=0,
+        )
+        self._center_axes.set_data(pos=axes_pos, color=axes_colors, connect='segments')
+
+        # 各軸に垂直な平面上の円（円の色は対応する軸と同色）
+        theta = np.linspace(0, 2 * np.pi, 64, endpoint=True)
+        cos_t, sin_t = np.cos(theta)[:, np.newaxis], np.sin(theta)[:, np.newaxis]
+        circle_planes = {
+            'x': (np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])),  # YZ平面
+            'y': (np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0])),  # XZ平面
+            'z': (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0])),  # XY平面
+        }
+        for line, axis in zip(self._center_circles, ('x', 'y', 'z')):
+            u, v = circle_planes[axis]
+            pts = center + radius * (cos_t * u + sin_t * v)
+            line.set_data(pos=pts, color=AXIS_COLORS[axis] + [1.0], connect='strip')
 
     def _show_center_marker(self):
         self._update_center_marker()
         self._center_marker.visible = True
+        self._center_axes.visible = True
+        for c in self._center_circles:
+            c.visible = True
 
     def _hide_center_marker(self):
         self._center_marker.visible = False
+        self._center_axes.visible = False
+        for c in self._center_circles:
+            c.visible = False
 
     def _draw_polygon_line(self, pts: list):
         if len(pts) < 2:
