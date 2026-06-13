@@ -35,11 +35,17 @@ core/
 ui/
   left_panel.py - LeftPanel: left sidebar (open project, import LAS, polygon/clip/create-tree/
              center-pick buttons, height clip group), communicates upward only via pyqtSignal
-  right_panel.py - RightPanel: right sidebar (source-file checkboxes, individual checkboxes,
-             export button); source/individual lists sit in a QSplitter for resizable vertical
+  right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
+             an _EyeToggle visibility button, a _ColorSwatch color picker, and a name —
+             source rows also show their unclassified-point percentage) plus a single
+             "点群をLAS出力" export button; lists sit in a QSplitter for resizable vertical
              allocation, communicates upward only via pyqtSignal
-  widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _make_list_row,
-             _clear_layout, _make_separator) used by both side panels
+  widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle,
+             _load_eye_icon, _make_list_row, _clear_layout, _make_separator) used by both
+             side panels
+  export_dialog.py - ExportSelectionDialog: modal dialog (shown from RightPanel's export
+             button) listing every source and individual with checkboxes + color swatches
+             and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot marker
 ```
@@ -47,63 +53,86 @@ ui/
 ### Project persistence
 
 A project folder holds `project.json` (`{"sources": {"1": "a.las", "2": "b.las"}, "tree_names":
-{"1": "tree_001"}}`, mapping `source_id -> original filename` and `tree_id -> 個体名`),
-`sources/<source_id>.npz` (each holding the source's `xyz` array under the key `xyz`), and
-`trees/<source_id>.npz` (each holding that source's `tree_assignments` array under the key
-`tree_assignments`, written only on explicit save). `core/project_io.py` is the only module that
-reads/writes this layout.
+{"1": "tree_001"}, "source_colors": {"1": [0.31, 0.76, 0.97]}, "tree_colors": {"1": [1.00, 0.55,
+0.26]}}`, mapping `source_id -> original filename`, `tree_id -> 個体名`, and
+`source_id`/`tree_id -> RGB color`), `sources/<source_id>.npz` (each holding the source's `xyz`
+array under the key `xyz`), and `trees/<source_id>.npz` (each holding that source's
+`tree_assignments` array under the key `tree_assignments`, written only on explicit save).
+`"source_colors"`/`"tree_colors"` are optional — if absent (or for ids not present in them),
+`TreeStore` uses its `PALETTE_COLORS`-based defaults. `core/project_io.py` is the only module
+that reads/writes this layout.
 
 - "プロジェクトを開く" → `MistApp._on_open_project` picks/creates a folder and calls
   `_open_project(folder)`: rebuilds `TreeStore` from scratch, loading each source's `xyz` from
-  `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids), then
+  `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids,
+  including default `source_colors` from `PALETTE_COLORS`), then
   `TreeStore.load_segmentation(tree_names, tree_assignments)` restores `tree_names`,
-  `tree_assignments`, and `tree_colors` (recomputed deterministically from `tree_id` via
-  `PALETTE_COLORS`, not stored). `view_state` (visibility/clip state) is **not** persisted — every
-  project open starts with everything visible and an empty clip history.
+  `tree_assignments`, and assigns default `tree_colors` from `PALETTE_COLORS` by `tree_id`.
+  Finally `TreeStore.apply_saved_colors(source_colors, tree_colors)` overwrites those defaults
+  with any colors saved in `project.json`. `view_state` (visibility/clip state) is **not**
+  persisted — every project open starts with everything visible and an empty clip history.
 - "LASをインポート" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
   otherwise), reads selected `.las`/`.laz` via `load_las`, calls `TreeStore.add_source` to get a
   new `source_id`, writes `sources/<id>.npz` via `project_io.save_source_xyz`, and rewrites
   `project.json` via `project_io.save_project_meta`.
-- "プロジェクトを保存" → `MistApp._on_save_project` writes `tree_names` to `project.json` via
-  `project_io.save_project_meta` and each source's `tree_assignments` to `trees/<id>.npz` via
-  `project_io.save_tree_assignments`. This is the only way segmentation results are persisted.
+- "プロジェクトを保存" → `MistApp._on_save_project` writes `tree_names`, `source_colors`, and
+  `tree_colors` to `project.json` via `project_io.save_project_meta` and each source's
+  `tree_assignments` to `trees/<id>.npz` via `project_io.save_tree_assignments`. This is the
+  only way segmentation results (and color customizations) are persisted.
 
 ### Data model
 
-- `TreeStore.sources: dict[str, np.ndarray]` — per-LAS-file `(N,3)` xyz arrays, the immutable
-  "raw material". Keyed by filename (e.g. `"a.las"`).
-- `TreeStore.tree_assignments: dict[str, np.ndarray]` — per-source `int32` array, same length as
-  `sources[name]`. `0` = unclassified, `n` = belongs to individual `n`. This is the single
-  source of truth for individual assignment; there is no nested `trees[name][source]=indices`
-  structure.
+All of `sources`, `source_names`, `tree_assignments`, `source_colors`, and the `view_state`
+dicts below are keyed by the **integer `source_id`** that `TreeStore.add_source` assigns
+(1, 2, 3, ... in the order sources were added/loaded) — not by filename. The string-keyed
+`{"1": "a.las", ...}` shown in the Project persistence section is just `project.json`'s JSON
+serialization (JSON object keys must be strings); in memory these are `int` keys.
+
+- `TreeStore.sources: dict[int, np.ndarray]` — `source_id -> (N,3)` xyz array, the immutable
+  "raw material" for that source.
+- `TreeStore.source_names: dict[int, str]` — `source_id -> original filename` (e.g. `"a.las"`),
+  used for display and as the export filename stem for unclassified points.
+- `TreeStore.tree_assignments: dict[int, np.ndarray]` — `source_id -> int32` array, same length
+  as `sources[source_id]`. `0` = unclassified, `n` = belongs to individual `n`. This is the
+  single source of truth for individual assignment; there is no nested
+  `trees[source][indices]` structure.
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
+- `TreeStore.source_colors: dict[int, list[float]]` / `TreeStore.tree_colors: dict[int,
+  list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
+  on `add_source`/`create_tree` and overridable via `set_source_color`/`set_tree_color` (see
+  "Color customization" below). Persisted to and restored from `project.json`.
 - `TreeStore.view_state["tree_visible"]: dict[int, bool]` — per-individual show/hide, toggled
-  from the "個体一覧" checkboxes in the right panel.
-- `TreeStore.view_state["source_visible"]: dict[str, bool]` — per-source-file show/hide,
-  toggled from the "ソースファイル" checkboxes in the right panel. Only affects unclassified
-  points from that source (does not hide that source's already-segmented individual points).
+  from the "個体一覧" rows in the right panel.
+- `TreeStore.view_state["source_visible"]: dict[int, bool]` — per-source show/hide, toggled
+  from the "ソースファイル" rows in the right panel. Only affects unclassified points from that
+  source (does not hide that source's already-segmented individual points).
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — visible Z range
   `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
   `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
   `_update_visible_indices`. Not part of `clip_history` (not undoable, same as
   `tree_visible`/`source_visible`).
-- `TreeStore.view_state["clip_indices"]: dict[str, np.ndarray]` — indices into `sources[name]`
-  that have **not been manually hidden**, regardless of classification (unclassified or
-  belonging to an individual). `clip_by_indices_exclude` removes indices from here without
-  touching `tree_assignments` — "hide selection" works the same whether the selection is unclassified
-  or already part of an individual.
+- `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — indices into
+  `sources[source_id]` that have **not been manually hidden**, regardless of classification
+  (unclassified or belonging to an individual). `clip_by_indices_exclude` (hide selection) and
+  `clip_by_indices_include` (hide everything *outside* the selection) both rewrite this dict
+  without touching `tree_assignments` — hiding works the same whether the selection is
+  unclassified or already part of an individual.
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — snapshots of `clip_indices` for
-  Undo, pushed by `clip_by_indices_exclude`. `create_tree()` clears this deque (you cannot Undo
-  past an individual-creation point — kept simple deliberately).
-- `TreeStore.view_state["visible_indices"]: dict[str, np.ndarray]` — the actual "currently
+  Undo, pushed by `clip_by_indices_exclude` and `clip_by_indices_include`. `create_tree()`
+  clears this deque (you cannot Undo past an individual-creation point — kept simple
+  deliberately).
+- `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — the actual "currently
   shown/selectable" point set. `_update_visible_indices()` recomputes and caches this from
   `clip_indices` filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
-  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`). Since
-  `tree_assignments[i]` is either `0` or exactly one `tree_id`, a point can never appear in both
-  buckets — no dedup needed. This recompute runs at the end of every mutator
-  (`add_source`, `set_source_visible`, `set_tree_visible`, `clip_by_indices_exclude`,
-  `undo_clip`, `reset_clip`, `create_tree`) — the view layer just reads `visible_indices`
-  directly, no read-time computation.
+  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`),
+  further AND-ed with `height_range` if set. Since `tree_assignments[i]` is either `0` or
+  exactly one `tree_id`, a point can never appear in both buckets — no dedup needed. This
+  recompute runs at the end of every mutator (`add_source`, `set_source_visible`,
+  `set_tree_visible`, `set_height_range`, `clip_by_indices_exclude`,
+  `clip_by_indices_include`, `undo_clip`, `reset_clip`, `create_tree`) — the view layer just
+  reads `visible_indices` directly, no read-time computation.
+- `TreeStore.unclassified_percent() -> dict[int, float]` — `source_id -> %` of that source's
+  points with `tree_assignments == 0`, shown next to each source row in `RightPanel`.
 
 ### Selection flow (polygon clip)
 
@@ -123,12 +152,19 @@ touching selection logic:
    - Runs `_points_in_polygon` (ray casting) in screen space and accumulates hits into
      `self._selected` via `np.union1d` (so multiple polygons add to the selection instead of
      replacing it).
-   - Calls `MistApp._redraw_with_selection(candidates)` to re-render.
-4. "選択範囲を非表示" → `TreeStore.clip_by_indices_exclude` removes selected indices from
-   `clip_indices` (snapshotting prior state for Undo, then recomputing `visible_indices`) →
-   `_refresh_scene()`. `tree_assignments` is never touched by this, so hiding part of an
-   already-segmented individual just hides those points without losing their assignment.
-5. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()`.
+   - Calls `MistApp._redraw()` to re-render.
+4. "選択範囲を非表示" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
+   removes selected indices from `clip_indices` (snapshotting prior state onto
+   `clip_history` for Undo, then recomputing `visible_indices`) → `_redraw()`.
+   `tree_assignments` is never touched by this, so hiding part of an already-segmented
+   individual just hides those points without losing their assignment.
+5. "選択範囲外を非表示" → `MistApp._on_hide_outside_selection` →
+   `TreeStore.clip_by_indices_include` is the inverse: it sets `clip_indices` to **only**
+   the selected indices (everything else in `clip_indices` becomes hidden), with the same
+   Undo-snapshot/`_update_visible_indices`/`_redraw()` sequence as step 4.
+6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — both
+   `clip_by_indices_exclude` and `clip_by_indices_include` push onto the same
+   `clip_history` deque, so Undo unwinds either operation.
 
 ### Individual (tree) creation flow
 
@@ -143,10 +179,24 @@ touching selection logic:
 - Re-selecting points that already belong to an individual and creating another individual
   overwrites their `tree_assignments` entry (last write wins) — this is the intended behavior for
   re-segmenting.
-- `RightPanel.update_tree_list(tree_names)` rebuilds the "個体一覧" checkbox list
-  (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` calls
-  `TreeStore.set_tree_visible(tree_id, visible)` (updates `view_state["tree_visible"]` and recomputes
-  `visible_indices`), resets `self._selected`, and refreshes the scene.
+- `RightPanel.update_tree_list(tree_names, tree_colors)` rebuilds the "個体一覧" row list
+  (`sig_tree_visibility(tree_id, visible)` from each row's `_EyeToggle`); `MistApp._on_tree_visibility`
+  calls `TreeStore.set_tree_visible(tree_id, visible)` (updates `view_state["tree_visible"]` and
+  recomputes `visible_indices`), resets `self._selected`, and refreshes the scene.
+
+### Color customization
+
+- Each row in `RightPanel`'s source/individual lists (built by `update_sources`/
+  `update_tree_list`) shows a `_ColorSwatch` for `source_colors[source_id]` /
+  `tree_colors[tree_id]` next to an `_EyeToggle` visibility button.
+- Clicking a swatch opens `_show_palette_popup` (a popup grid of the 10 `PALETTE_COLORS`).
+  Picking a color emits `sig_source_color_changed(source_id, color)` /
+  `sig_tree_color_changed(tree_id, color)` → `MistApp._on_source_color_changed` /
+  `_on_tree_color_changed` → `TreeStore.set_source_color` / `set_tree_color`, then
+  `RightPanel.update_sources` / `update_tree_list` (to refresh the swatch) and `_redraw()`
+  (to recolor the points in the scene).
+- Color changes only take effect in `project.json` when "プロジェクトを保存" is pressed (see
+  "Project persistence" above).
 
 ### Height clip
 
@@ -172,25 +222,35 @@ min <= max.
 
 ### Export
 
-"個体出力" button (in `RightPanel`) → `sig_export_trees` → `MistApp._on_export_trees`:
+"点群をLAS出力" button (in `RightPanel`) → `sig_export_points` → `MistApp._on_export_points`:
 
-- If `TreeStore.tree_names` is empty, warns and returns.
+- If both `TreeStore.source_names` and `TreeStore.tree_names` are empty, warns and returns.
+- Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
+  every source and every individual (each with its color swatch, checked by default) plus
+  "全選択"/"全解除" buttons, and returns `(selected_source_ids, selected_tree_ids)` or `None`
+  if the dialog is cancelled.
+- If both selected-id lists are empty, warns and returns.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
-- For each `(tree_id, name)` in `tree_names`, gathers that individual's points across all
-  sources (`tree_assignments[source_id] == tree_id`) — this is the full assignment, independent
-  of current `clip_indices`/`tree_visible`/`source_visible`/`height_range` — and writes them via
-  `core.las_io.save_las(folder / f"{name}.las", xyz)`. Individuals with no points are skipped.
+- For each selected `source_id`, gathers that source's **unclassified** points
+  (`tree_assignments[source_id] == 0`) — independent of current
+  `clip_indices`/`tree_visible`/`source_visible`/`height_range` — and writes them via
+  `core.las_io.save_las(folder / "sources" / f"{Path(source_names[source_id]).stem}.las", xyz)`.
+  Sources with zero unclassified points are skipped.
+- For each selected `(tree_id, name)`, gathers that individual's points across all sources
+  (`tree_assignments[source_id] == tree_id`) and writes them via
+  `core.las_io.save_las(folder / "trees" / f"{name}.las", xyz)`. Individuals with no points
+  are skipped.
 - Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
-  retains); filenames are the individual name as-is (no sanitization).
+  retains); tree filenames are the individual name as-is (no sanitization).
 
 ### Scene layer convention
 
-`MistApp._redraw_with_selection(candidates)` is the single place that turns
-`view_state["visible_indices"]` + `self._selected` into Vispy `Markers` layers, tracked in
-`PointCloudScene._markers` by string id:
-- `src:<filename>` — unclassified, non-selected points for a source (`SOURCE_COLOR`)
+`MistApp._redraw()` is the single place that turns `view_state["visible_indices"]` +
+`self._selected` into Vispy `Markers` layers, tracked in `PointCloudScene._markers` by string id:
+- `src:<source_id>` — unclassified, non-selected points for a source (color from
+  `TreeStore.source_colors[source_id]`)
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
-  all source files (color from `TREE_COLORS`, indexed by `tree_id`)
+  all sources (color from `TreeStore.tree_colors[tree_id]`)
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
