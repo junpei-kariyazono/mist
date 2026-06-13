@@ -14,13 +14,17 @@ panel.py
 SidePanel._setup_ui         ：　パネル全体のレイアウト構築
 SidePanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
 SidePanel._make_camera_group：　カメラ操作（回転中心設定）のグループ作成
+SidePanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
 
 [シグナル]
-sig_save_project：　プロジェクトを保存
+sig_save_project        ：　プロジェクトを保存
+sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
+sig_height_range_reset  ：　高さクリップを解除
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 SidePanel.update_sources          ：　ソースファイル一覧チェックボックス（+色見本）を再構築
 SidePanel.update_tree_list        ：　個体一覧チェックボックス（+色見本）を再構築
+SidePanel.set_height_bounds        ：　高さクリップのスピンボックスの範囲・初期値をデータのZ範囲に合わせる
 SidePanel.set_status              ：　ステータスラベルを更新
 SidePanel.set_hide_button_enabled ：　非表示/選択範囲外を非表示/個体作成ボタンの有効・無効を切替
 SidePanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
@@ -42,7 +46,7 @@ from __future__ import annotations
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QCheckBox, QScrollArea,
-    QGroupBox, QFrame,
+    QGroupBox, QFrame, QDoubleSpinBox,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
@@ -62,6 +66,8 @@ class SidePanel(QWidget):
     sig_create_tree       = pyqtSignal()            # 選択範囲から個体を作成
     sig_tree_visibility   = pyqtSignal(int, bool)   # (tree_id, visible)
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
+    sig_height_range_changed = pyqtSignal(float, float)  # 高さクリップを適用 (z_min, z_max)
+    sig_height_range_reset   = pyqtSignal()              # 高さクリップを解除
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -106,6 +112,11 @@ class SidePanel(QWidget):
 
         # ── カメラ操作 ──
         layout.addWidget(self._make_camera_group())
+
+        layout.addWidget(_make_separator())
+
+        # ── 高さクリップ ──
+        layout.addWidget(self._make_height_clip_group())
 
         layout.addWidget(_make_separator())
 
@@ -194,6 +205,36 @@ class SidePanel(QWidget):
 
         return group
 
+    def _make_height_clip_group(self) -> QGroupBox:
+        group = QGroupBox("高さクリップ")
+        layout = QVBoxLayout(group)
+        layout.setSpacing(6)
+
+        range_row = QHBoxLayout()
+        self._spin_z_min = QDoubleSpinBox()
+        self._spin_z_max = QDoubleSpinBox()
+        for spin in (self._spin_z_min, self._spin_z_max):
+            spin.setDecimals(2)
+            spin.setRange(-10000.0, 10000.0)
+        range_row.addWidget(QLabel("Z min"))
+        range_row.addWidget(self._spin_z_min)
+        range_row.addWidget(QLabel("Z max"))
+        range_row.addWidget(self._spin_z_max)
+        layout.addLayout(range_row)
+
+        btn_row = QHBoxLayout()
+        btn_apply = QPushButton("適用")
+        btn_apply.clicked.connect(
+            lambda: self.sig_height_range_changed.emit(self._spin_z_min.value(), self._spin_z_max.value())
+        )
+        btn_reset = QPushButton("解除")
+        btn_reset.clicked.connect(self.sig_height_range_reset.emit)
+        btn_row.addWidget(btn_apply)
+        btn_row.addWidget(btn_reset)
+        layout.addLayout(btn_row)
+
+        return group
+
     # ──────────────────────────────────────
     # ソース一覧の更新
     # ──────────────────────────────────────
@@ -219,6 +260,13 @@ class SidePanel(QWidget):
             )
             self._tree_layout.addWidget(_make_list_row(cb, tree_colors[tree_id]))
         self._tree_layout.addStretch()
+
+    def set_height_bounds(self, z_min: float, z_max: float):
+        """高さクリップのスピンボックスの範囲・初期値をデータのZ範囲に合わせる。"""
+        for spin in (self._spin_z_min, self._spin_z_max):
+            spin.setRange(z_min, z_max)
+        self._spin_z_min.setValue(z_min)
+        self._spin_z_max.setValue(z_max)
 
     def set_status(self, text: str):
         self._lbl_status.setText(text)

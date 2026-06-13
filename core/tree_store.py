@@ -43,6 +43,10 @@ view_state:
     source_visible  : dict[int, bool]
         source_id -> 表示/非表示。ソースファイルごとの表示トグル用
         （未分類プールのみに影響し、個体の表示には連動しない）。
+    height_range    : tuple[float, float] | None
+        表示するZ座標の区間 [z_min, z_max]（両端含む）。Noneなら高さによる絞り込み無し。
+        clip_indices/tree_visible/source_visibleとは独立した追加フィルタとして
+        visible_indices にAND条件で適用される。
 
 
 データ構造例:
@@ -88,6 +92,8 @@ view_state = {
     "tree_visible": {1: True},
 
     "source_visible": {1: True},
+
+    "height_range": None,
 }
 
 
@@ -97,6 +103,7 @@ view_state = {
 add_source             ：　ソースを追加（source_id発行、clip_indices/visible_indices/tree_assignmentsを初期化）
 set_source_visible     ：　ソースの表示/非表示を切り替え、visible_indicesを再計算
 set_tree_visible       ：　個体の表示/非表示を切り替え、visible_indicesを再計算
+set_height_range       ：　表示するZ座標の区間を設定（Noneで解除）し、visible_indicesを再計算
 clip_by_indices_exclude：　指定インデックスを非表示にする（Undo用スナップショットを記録）
 clip_by_indices_include：　指定インデックスのみを表示状態にする（Undo用スナップショットを記録）
 undo_clip              ：　直前のクリップ状態に戻す
@@ -107,7 +114,7 @@ load_segmentation      ：　保存済みのtree_names/tree_assignmentsを復元
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_visibility_flag   ：　view_state["tree_visible"/"source_visible"]の1エントリを設定し、visible_indicesを再計算する
 _set_clip_indices      ：　view_state["clip_indices"]を置き換え、visible_indicesを再計算する
-_update_visible_indices：　clip_indices を view_state["source_visible"]/view_state["tree_visible"]/tree_assignments で絞り込み、visible_indices を再計算する
+_update_visible_indices：　clip_indices を view_state["source_visible"]/view_state["tree_visible"]/tree_assignments/view_state["height_range"] で絞り込み、visible_indices を再計算する
 """
 
 from __future__ import annotations
@@ -145,6 +152,7 @@ class TreeStore:
             "clip_history": deque(maxlen=20),
             "tree_visible": {},      # tree_id -> 表示/非表示
             "source_visible": {},    # source_id -> 表示/非表示
+            "height_range": None,    # (z_min, z_max) | None
         }
 
     # ──────────────────────────────────────
@@ -168,6 +176,11 @@ class TreeStore:
     def set_tree_visible(self, tree_id: int, visible: bool):
         self._set_visibility_flag("tree_visible", tree_id, visible)
 
+    def set_height_range(self, height_range: tuple[float, float] | None):
+        """表示するZ座標の区間 [z_min, z_max] を設定する。Noneで解除。"""
+        self.view_state["height_range"] = height_range
+        self._update_visible_indices()
+
     # ──────────────────────────────────────
     # 表示状態の再計算
     # ──────────────────────────────────────
@@ -186,8 +199,9 @@ class TreeStore:
         self._update_visible_indices()
 
     def _update_visible_indices(self):
-        """clip_indices を view_state["source_visible"] / view_state["tree_visible"] / tree_assignments で
-        絞り込み、visible_indices を再計算する。"""
+        """clip_indices を view_state["source_visible"] / view_state["tree_visible"] / tree_assignments /
+        view_state["height_range"] で絞り込み、visible_indices を再計算する。"""
+        height_range = self.view_state.get("height_range")
         result = {}
         for source_id in self.sources:
             clip = self.view_state["clip_indices"].get(source_id)
@@ -200,6 +214,9 @@ class TreeStore:
             for tree_id in self.tree_names:
                 if self.view_state["tree_visible"].get(tree_id, True):
                     mask |= (ids == tree_id)
+            if height_range is not None:
+                z = self.sources[source_id][clip, 2]
+                mask &= (z >= height_range[0]) & (z <= height_range[1])
             if mask.any():
                 result[source_id] = clip[mask].astype(np.int32)
         self.view_state["visible_indices"] = result

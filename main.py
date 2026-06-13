@@ -22,6 +22,8 @@ MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
 MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
+MistApp._on_height_range_changed：　高さクリップを適用
+MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
@@ -131,6 +133,8 @@ class MistApp(QMainWindow):
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_tree_visibility.connect(self._on_tree_visibility)
         p.sig_center_pick.connect(self._on_start_center_pick)
+        p.sig_height_range_changed.connect(self._on_height_range_changed)
+        p.sig_height_range_reset.connect(self._on_height_range_reset)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -175,6 +179,7 @@ class MistApp(QMainWindow):
         if self.store.sources:
             all_xyz = np.vstack(list(self.store.sources.values()))
             self.scene.reset_camera(all_xyz)
+            self.panel.set_height_bounds(float(all_xyz[:, 2].min()), float(all_xyz[:, 2].max()))
 
         self.setWindowTitle(
             f"MIST — {folder.name}  ({len(source_names)} source(s), {n_pts:,} pts)"
@@ -212,6 +217,7 @@ class MistApp(QMainWindow):
 
         all_xyz = np.vstack(list(self.store.sources.values()))
         self.scene.reset_camera(all_xyz)
+        self.panel.set_height_bounds(float(all_xyz[:, 2].min()), float(all_xyz[:, 2].max()))
 
         n_pts = sum(len(v) for v in self.store.sources.values())
         self.setWindowTitle(
@@ -378,6 +384,22 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
+
+    def _on_height_range_changed(self, z_min: float, z_max: float):
+        self.store.set_height_range((z_min, z_max))
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._redraw()
+        n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
+        self.panel.set_status(f"高さクリップを適用: Z={z_min:.2f}〜{z_max:.2f} ({n:,} pts)")
+
+    def _on_height_range_reset(self):
+        self.store.set_height_range(None)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._redraw()
+        n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
+        self.panel.set_status(f"高さクリップを解除しました: {n:,} pts")
 
     def _on_clip_undo(self):
         ok = self.store.undo_clip()
