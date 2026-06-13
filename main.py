@@ -13,7 +13,7 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
 MistApp._on_save_project     ：　Tree情報をプロジェクトフォルダに保存
-MistApp._on_export_trees     ：　個体ごとの点群をLASファイルとして出力
+MistApp._on_export_trees     ：　選択した個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
@@ -58,6 +58,7 @@ from core.las_io import load_las, save_las
 from core import project_io
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
+from ui.export_dialog import TreeExportDialog
 from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
@@ -261,13 +262,23 @@ class MistApp(QMainWindow):
             QMessageBox.warning(self, "警告", "個体が作成されていません")
             return
 
+        selected_ids = TreeExportDialog.get_selected_tree_ids(
+            self, self.store.tree_names, self.store.tree_colors
+        )
+        if selected_ids is None:
+            return
+        if not selected_ids:
+            QMessageBox.warning(self, "警告", "個体が選択されていません")
+            return
+
         folder = QFileDialog.getExistingDirectory(self, "出力先フォルダを選択")
         if not folder:
             return
         folder = Path(folder)
 
         n_exported = 0
-        for tree_id, name in self.store.tree_names.items():
+        for tree_id in selected_ids:
+            name = self.store.tree_names[tree_id]
             parts = []
             for source_id, assignments in self.store.tree_assignments.items():
                 idx = np.where(assignments == tree_id)[0]
