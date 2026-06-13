@@ -15,11 +15,13 @@ SidePanel._setup_ui         ：　パネル全体のレイアウト構築
 SidePanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
 SidePanel._make_camera_group：　カメラ操作（回転中心設定）のグループ作成
 SidePanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
+SidePanel._make_export_group：　個体出力のグループ作成
 
 [シグナル]
 sig_save_project        ：　プロジェクトを保存
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
+sig_export_trees        ：　個体ごとにLAS出力
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 SidePanel.update_sources          ：　ソースファイル一覧チェックボックス（+色見本）を再構築
@@ -37,7 +39,7 @@ SidePanel._on_center_pick_clicked：　回転中心設定ボタン押下時の�
 [モジュール関数（クラス外）]
 _make_separator  ：　区切り線(QFrame)を生成
 _make_color_swatch：　RGB(0-1)から色見本(QLabel)を生成
-_make_list_row   ：　チェックボックス＋色見本を横並びにした行(QWidget)を生成
+_make_list_row   ：　チェックボックス＋ラベル＋色見本を横並びにした行(QWidget)を生成
 _clear_layout    ：　レイアウト内の全ウィジェットを削除
 """
 
@@ -68,6 +70,7 @@ class SidePanel(QWidget):
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
     sig_height_range_changed = pyqtSignal(float, float)  # 高さクリップを適用 (z_min, z_max)
     sig_height_range_reset   = pyqtSignal()              # 高さクリップを解除
+    sig_export_trees      = pyqtSignal()            # 個体ごとにLAS出力
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -145,6 +148,11 @@ class SidePanel(QWidget):
         self._tree_layout.setContentsMargins(2, 2, 2, 2)
         tree_scroll.setWidget(self._tree_container)
         layout.addWidget(tree_scroll)
+
+        layout.addWidget(_make_separator())
+
+        # ── 個体出力 ──
+        layout.addWidget(self._make_export_group())
 
         layout.addStretch()
 
@@ -235,6 +243,16 @@ class SidePanel(QWidget):
 
         return group
 
+    def _make_export_group(self) -> QGroupBox:
+        group = QGroupBox("個体出力")
+        layout = QVBoxLayout(group)
+
+        btn_export = QPushButton("個体ごとにLAS出力")
+        btn_export.clicked.connect(self.sig_export_trees.emit)
+        layout.addWidget(btn_export)
+
+        return group
+
     # ──────────────────────────────────────
     # ソース一覧の更新
     # ──────────────────────────────────────
@@ -242,23 +260,23 @@ class SidePanel(QWidget):
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]]):
         _clear_layout(self._source_layout)
         for source_id, name in source_names.items():
-            cb = QCheckBox(name)
+            cb = QCheckBox()
             cb.setChecked(True)
             cb.stateChanged.connect(
                 lambda state, sid=source_id: self.sig_source_visibility.emit(sid, state == Qt.Checked)
             )
-            self._source_layout.addWidget(_make_list_row(cb, source_colors[source_id]))
+            self._source_layout.addWidget(_make_list_row(cb, name, source_colors[source_id]))
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
         _clear_layout(self._tree_layout)
         for tree_id, name in tree_names.items():
-            cb = QCheckBox(name)
+            cb = QCheckBox()
             cb.setChecked(True)
             cb.stateChanged.connect(
                 lambda state, tid=tree_id: self.sig_tree_visibility.emit(tid, state == Qt.Checked)
             )
-            self._tree_layout.addWidget(_make_list_row(cb, tree_colors[tree_id]))
+            self._tree_layout.addWidget(_make_list_row(cb, name, tree_colors[tree_id]))
         self._tree_layout.addStretch()
 
     def set_height_bounds(self, z_min: float, z_max: float):
@@ -330,11 +348,12 @@ def _make_color_swatch(color: list[float]) -> QLabel:
     return swatch
 
 
-def _make_list_row(cb: QCheckBox, color: list[float]) -> QWidget:
+def _make_list_row(cb: QCheckBox, label_text: str, color: list[float]) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addWidget(cb)
+    layout.addWidget(QLabel(label_text))
     layout.addStretch()
     layout.addWidget(_make_color_swatch(color))
     return row

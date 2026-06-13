@@ -1,11 +1,12 @@
 """
 las_io.py
 =========
-LASファイルの読み込みのみ。エクスポートは別途追加予定。
+LASファイルの読み込み・書き出し。
 
 関数一覧：
 ──────────────────────────────────────
 load_las    :　単一lasファイル読み込み（x,y,zの３次元データとして返す）
+save_las    :　xyz配列(N,3)をLASファイルとして書き出す
 """
 
 from __future__ import annotations
@@ -44,3 +45,16 @@ def load_las(path: str | Path) -> tuple[np.ndarray, dict]:
             pass
 
     return xyz, attrs
+
+
+def save_las(path: str | Path, xyz: np.ndarray):
+    """xyz配列(N,3)をLASファイルとして書き出す（xyz以外の属性は持たない）。"""
+    header = laspy.LasHeader(point_format=3, version="1.2")
+    header.offsets = xyz.min(axis=0)
+    header.scales = [0.001, 0.001, 0.001]
+
+    las = laspy.LasData(header)
+    las.x = xyz[:, 0]
+    las.y = xyz[:, 1]
+    las.z = xyz[:, 2]
+    las.write(str(path))

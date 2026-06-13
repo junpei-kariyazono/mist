@@ -13,6 +13,7 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
 [SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
 MistApp._on_save_project     ：　Tree情報をプロジェクトフォルダに保存
+MistApp._on_export_trees     ：　個体ごとの点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
@@ -51,7 +52,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt
 
 from core.tree_store import TreeStore
-from core.las_io import load_las
+from core.las_io import load_las, save_las
 from core import project_io
 from ui.panel import SidePanel
 from ui.scene import PointCloudScene, SELECTED_COLOR
@@ -135,6 +136,7 @@ class MistApp(QMainWindow):
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
+        p.sig_export_trees.connect(self._on_export_trees)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -236,6 +238,30 @@ class MistApp(QMainWindow):
             project_io.save_tree_assignments(self.project_folder, source_id, assignments)
 
         self.panel.set_status(f"プロジェクトを保存しました（{len(self.store.tree_names)} 個体）")
+
+    def _on_export_trees(self):
+        if not self.store.tree_names:
+            QMessageBox.warning(self, "警告", "個体が作成されていません")
+            return
+
+        folder = QFileDialog.getExistingDirectory(self, "出力先フォルダを選択")
+        if not folder:
+            return
+        folder = Path(folder)
+
+        n_exported = 0
+        for tree_id, name in self.store.tree_names.items():
+            parts = []
+            for source_id, assignments in self.store.tree_assignments.items():
+                idx = np.where(assignments == tree_id)[0]
+                if len(idx) > 0:
+                    parts.append(self.store.sources[source_id][idx])
+            if not parts:
+                continue
+            save_las(folder / f"{name}.las", np.vstack(parts))
+            n_exported += 1
+
+        self.panel.set_status(f"{n_exported} 個体をLAS出力しました: {folder}")
 
     # ──────────────────────────────────────
     # シーン更新

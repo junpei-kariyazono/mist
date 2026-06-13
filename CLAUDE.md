@@ -27,6 +27,7 @@ main.py     - MistApp (QMainWindow): wires UI signals to TreeStore operations, o
               point-in-polygon selection logic and orchestrates scene refreshes.
 core/
   las_io.py     - load_las: reads a single .las/.laz into (xyz ndarray, attrs dict)
+                  save_las: writes an xyz-only (N,3) array to a LAS file
   project_io.py - load_project_meta / save_project_meta / load_source_xyz / save_source_xyz:
                   reads and writes a project folder (project.json + sources/<id>.npz)
   tree_store.py - TreeStore: holds point cloud data, per-point tree assignment, and
@@ -158,6 +159,19 @@ The "高さクリップ" group in the side panel has Z min/Z max `QDoubleSpinBox
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
   respect the height clip with no extra wiring.
+
+### Export
+
+"個体出力" button → `sig_export_trees` → `MistApp._on_export_trees`:
+
+- If `TreeStore.tree_names` is empty, warns and returns.
+- Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
+- For each `(tree_id, name)` in `tree_names`, gathers that individual's points across all
+  sources (`tree_assignments[source_id] == tree_id`) — this is the full assignment, independent
+  of current `clip_indices`/`tree_visible`/`source_visible`/`height_range` — and writes them via
+  `core.las_io.save_las(folder / f"{name}.las", xyz)`. Individuals with no points are skipped.
+- Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
+  retains); filenames are the individual name as-is (no sanitization).
 
 ### Scene layer convention
 
