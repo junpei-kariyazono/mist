@@ -12,6 +12,7 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
 
 [SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
+MistApp._on_save_project     ：　Tree情報をプロジェクトフォルダに保存
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
@@ -119,6 +120,7 @@ class MistApp(QMainWindow):
         # パネルの各ボタンに関数を設定する
         p = self.panel
         p.sig_open_project.connect(self._on_open_project)
+        p.sig_save_project.connect(self._on_save_project)
         p.sig_import_las.connect(self._on_import_las)
         p.sig_source_visibility.connect(self._on_source_visibility)
         p.sig_polygon_select.connect(self._on_start_polygon)
@@ -144,16 +146,23 @@ class MistApp(QMainWindow):
         self.setWindowTitle("MIST - 読み込み中...")
         QApplication.processEvents()
 
-        source_names = project_io.load_project_meta(folder)
+        source_names, tree_names = project_io.load_project_meta(folder)
 
         self.store = TreeStore()
+        tree_assignments: dict[int, np.ndarray] = {}
         try:
             for source_id in sorted(source_names):
                 xyz = project_io.load_source_xyz(folder, source_id)
                 self.store.add_source(source_names[source_id], xyz)
+                assignments = project_io.load_tree_assignments(folder, source_id)
+                if assignments is not None:
+                    tree_assignments[source_id] = assignments
         except Exception as e:
             QMessageBox.critical(self, "エラー", str(e))
             return
+
+        if tree_names:
+            self.store.load_segmentation(tree_names, tree_assignments)
 
         self.project_folder = folder
         self._selected = {}
@@ -193,7 +202,7 @@ class MistApp(QMainWindow):
             QMessageBox.critical(self, "エラー", str(e))
             return
 
-        project_io.save_project_meta(self.project_folder, self.store.source_names)
+        project_io.save_project_meta(self.project_folder, self.store.source_names, self.store.tree_names)
 
         self._selected = {}
         self._redraw()
@@ -210,6 +219,17 @@ class MistApp(QMainWindow):
             f"({len(self.store.source_names)} source(s), {n_pts:,} pts)"
         )
         self.panel.set_status(f"{len(paths)} ファイルをインポートしました")
+
+    def _on_save_project(self):
+        if self.project_folder is None:
+            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
+            return
+
+        project_io.save_project_meta(self.project_folder, self.store.source_names, self.store.tree_names)
+        for source_id, assignments in self.store.tree_assignments.items():
+            project_io.save_tree_assignments(self.project_folder, source_id, assignments)
+
+        self.panel.set_status(f"プロジェクトを保存しました（{len(self.store.tree_names)} 個体）")
 
     # ──────────────────────────────────────
     # シーン更新

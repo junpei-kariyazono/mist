@@ -102,6 +102,7 @@ clip_by_indices_include：　指定インデックスのみを表示状態にす
 undo_clip              ：　直前のクリップ状態に戻す
 reset_clip             ：　全点を表示状態に戻す（clip_historyもクリア）
 create_tree            ：　選択範囲を新しい個体として登録する（tree_assignments/tree_names/view_state["tree_visible"]を更新）
+load_segmentation      ：　保存済みのtree_names/tree_assignmentsを復元する（プロジェクト読込用）
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_visibility_flag   ：　view_state["tree_visible"/"source_visible"]の1エントリを設定し、visible_indicesを再計算する
@@ -262,4 +263,27 @@ class TreeStore:
             if len(idx) > 0:
                 self.tree_assignments[source_id][idx] = tree_id
         self.view_state["clip_history"].clear()
+        self._update_visible_indices()
+
+    # ──────────────────────────────────────
+    # プロジェクト読込
+    # ──────────────────────────────────────
+
+    def load_segmentation(self, tree_names: dict[int, str], tree_assignments: dict[int, np.ndarray]):
+        """保存済みのtree_names/tree_assignmentsを復元する。
+
+        tree_colors/view_state["tree_visible"]はtree_idから再構築する（色は保存しない）。
+        """
+        self.tree_names = dict(tree_names)
+        self.tree_colors = {
+            tree_id: list(PALETTE_COLORS[(tree_id - 1) % len(PALETTE_COLORS)])
+            for tree_id in tree_names
+        }
+        for tree_id in tree_names:
+            self.view_state["tree_visible"][tree_id] = True
+
+        for source_id, assignments in tree_assignments.items():
+            if source_id in self.tree_assignments:
+                self.tree_assignments[source_id] = assignments
+
         self._update_visible_indices()

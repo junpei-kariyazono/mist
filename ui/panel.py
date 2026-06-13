@@ -15,6 +15,9 @@ SidePanel._setup_ui         ：　パネル全体のレイアウト構築
 SidePanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
 SidePanel._make_camera_group：　カメラ操作（回転中心設定）のグループ作成
 
+[シグナル]
+sig_save_project：　プロジェクトを保存
+
 [公開API（MistAppから呼ばれる、状態更新用）]
 SidePanel.update_sources          ：　ソースファイル一覧チェックボックス（+色見本）を再構築
 SidePanel.update_tree_list        ：　個体一覧チェックボックス（+色見本）を再構築
@@ -48,6 +51,7 @@ class SidePanel(QWidget):
 
     # シグナル
     sig_open_project      = pyqtSignal()            # プロジェクトを開く
+    sig_save_project      = pyqtSignal()            # プロジェクトを保存
     sig_import_las        = pyqtSignal()            # LASをインポート
     sig_source_visibility = pyqtSignal(int, bool)   # (source_id, visible)
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
@@ -84,6 +88,10 @@ class SidePanel(QWidget):
         btn_open = QPushButton("プロジェクトを開く")
         btn_open.clicked.connect(self.sig_open_project.emit)
         layout.addWidget(btn_open)
+
+        btn_save = QPushButton("プロジェクトを保存")
+        btn_save.clicked.connect(self.sig_save_project.emit)
+        layout.addWidget(btn_save)
 
         btn_import = QPushButton("LASをインポート")
         btn_import.clicked.connect(self.sig_import_las.emit)

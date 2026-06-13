@@ -41,20 +41,27 @@ ui/
 
 ### Project persistence
 
-A project folder holds `project.json` (`{"sources": {"1": "a.las", "2": "b.las"}}`, mapping
-`source_id -> original filename`) and `sources/<source_id>.npz` (each holding the source's `xyz`
-array under the key `xyz`). `core/project_io.py` is the only module that reads/writes this
-layout.
+A project folder holds `project.json` (`{"sources": {"1": "a.las", "2": "b.las"}, "tree_names":
+{"1": "tree_001"}}`, mapping `source_id -> original filename` and `tree_id -> 個体名`),
+`sources/<source_id>.npz` (each holding the source's `xyz` array under the key `xyz`), and
+`trees/<source_id>.npz` (each holding that source's `tree_assignments` array under the key
+`tree_assignments`, written only on explicit save). `core/project_io.py` is the only module that
+reads/writes this layout.
 
 - "プロジェクトを開く" → `MistApp._on_open_project` picks/creates a folder and calls
   `_open_project(folder)`: rebuilds `TreeStore` from scratch, loading each source's `xyz` from
-  `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids).
-  Segmentation state (`tree_assignments`, `tree_names`, `view_state`) is **not** persisted —
-  every project open starts from an unsegmented point cloud.
+  `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids), then
+  `TreeStore.load_segmentation(tree_names, tree_assignments)` restores `tree_names`,
+  `tree_assignments`, and `tree_colors` (recomputed deterministically from `tree_id` via
+  `PALETTE_COLORS`, not stored). `view_state` (visibility/clip state) is **not** persisted — every
+  project open starts with everything visible and an empty clip history.
 - "LASをインポート" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
   otherwise), reads selected `.las`/`.laz` via `load_las`, calls `TreeStore.add_source` to get a
   new `source_id`, writes `sources/<id>.npz` via `project_io.save_source_xyz`, and rewrites
   `project.json` via `project_io.save_project_meta`.
+- "プロジェクトを保存" → `MistApp._on_save_project` writes `tree_names` to `project.json` via
+  `project_io.save_project_meta` and each source's `tree_assignments` to `trees/<id>.npz` via
+  `project_io.save_tree_assignments`. This is the only way segmentation results are persisted.
 
 ### Data model
 
