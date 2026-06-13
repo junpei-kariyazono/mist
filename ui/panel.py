@@ -26,7 +26,7 @@ sig_export_trees        ：　個体ごとにLAS出力
 [公開API（MistAppから呼ばれる、状態更新用）]
 SidePanel.update_sources          ：　ソースファイル一覧チェックボックス（+色見本）を再構築
 SidePanel.update_tree_list        ：　個体一覧チェックボックス（+色見本）を再構築
-SidePanel.set_height_bounds        ：　高さクリップのスピンボックスの範囲・初期値をデータのZ範囲に合わせる
+SidePanel.set_height_bounds        ：　高さクリップのスライダーの範囲・初期値をデータのZ範囲に合わせる
 SidePanel.set_status              ：　ステータスラベルを更新
 SidePanel.set_hide_button_enabled ：　非表示/選択範囲外を非表示/個体作成ボタンの有効・無効を切替
 SidePanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
@@ -48,9 +48,12 @@ from __future__ import annotations
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QCheckBox, QScrollArea,
-    QGroupBox, QFrame, QDoubleSpinBox,
+    QGroupBox, QFrame, QSlider,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
+
+# 高さクリップスライダーの整数値変換係数（小数点2桁相当）
+HEIGHT_SLIDER_SCALE = 100
 
 
 class SidePanel(QWidget):
@@ -218,30 +221,56 @@ class SidePanel(QWidget):
         layout = QVBoxLayout(group)
         layout.setSpacing(6)
 
-        range_row = QHBoxLayout()
-        self._spin_z_min = QDoubleSpinBox()
-        self._spin_z_max = QDoubleSpinBox()
-        for spin in (self._spin_z_min, self._spin_z_max):
-            spin.setDecimals(2)
-            spin.setRange(-10000.0, 10000.0)
-        range_row.addWidget(QLabel("Z min"))
-        range_row.addWidget(self._spin_z_min)
-        range_row.addWidget(QLabel("Z max"))
-        range_row.addWidget(self._spin_z_max)
-        layout.addLayout(range_row)
+        self._z_bounds = (0.0, 0.0)
+
+        self._lbl_z_min = QLabel("Z min: -")
+        self._slider_z_min = QSlider(Qt.Horizontal)
+        layout.addWidget(self._lbl_z_min)
+        layout.addWidget(self._slider_z_min)
+
+        self._lbl_z_max = QLabel("Z max: -")
+        self._slider_z_max = QSlider(Qt.Horizontal)
+        layout.addWidget(self._lbl_z_max)
+        layout.addWidget(self._slider_z_max)
+
+        self._slider_z_min.valueChanged.connect(self._on_z_min_slider_changed)
+        self._slider_z_max.valueChanged.connect(self._on_z_max_slider_changed)
 
         btn_row = QHBoxLayout()
         btn_apply = QPushButton("適用")
         btn_apply.clicked.connect(
-            lambda: self.sig_height_range_changed.emit(self._spin_z_min.value(), self._spin_z_max.value())
+            lambda: self.sig_height_range_changed.emit(
+                self._slider_z_min.value() / HEIGHT_SLIDER_SCALE,
+                self._slider_z_max.value() / HEIGHT_SLIDER_SCALE,
+            )
         )
         btn_reset = QPushButton("解除")
-        btn_reset.clicked.connect(self.sig_height_range_reset.emit)
+        btn_reset.clicked.connect(self._on_height_reset_clicked)
         btn_row.addWidget(btn_apply)
         btn_row.addWidget(btn_reset)
         layout.addLayout(btn_row)
 
         return group
+
+    def _on_z_min_slider_changed(self, value: int):
+        if value > self._slider_z_max.value():
+            self._slider_z_max.blockSignals(True)
+            self._slider_z_max.setValue(value)
+            self._slider_z_max.blockSignals(False)
+            self._lbl_z_max.setText(f"Z max: {value / HEIGHT_SLIDER_SCALE:.2f}")
+        self._lbl_z_min.setText(f"Z min: {value / HEIGHT_SLIDER_SCALE:.2f}")
+
+    def _on_z_max_slider_changed(self, value: int):
+        if value < self._slider_z_min.value():
+            self._slider_z_min.blockSignals(True)
+            self._slider_z_min.setValue(value)
+            self._slider_z_min.blockSignals(False)
+            self._lbl_z_min.setText(f"Z min: {value / HEIGHT_SLIDER_SCALE:.2f}")
+        self._lbl_z_max.setText(f"Z max: {value / HEIGHT_SLIDER_SCALE:.2f}")
+
+    def _on_height_reset_clicked(self):
+        self.sig_height_range_reset.emit()
+        self.set_height_bounds(*self._z_bounds)
 
     def _make_export_group(self) -> QGroupBox:
         group = QGroupBox("個体出力")
@@ -280,11 +309,16 @@ class SidePanel(QWidget):
         self._tree_layout.addStretch()
 
     def set_height_bounds(self, z_min: float, z_max: float):
-        """高さクリップのスピンボックスの範囲・初期値をデータのZ範囲に合わせる。"""
-        for spin in (self._spin_z_min, self._spin_z_max):
-            spin.setRange(z_min, z_max)
-        self._spin_z_min.setValue(z_min)
-        self._spin_z_max.setValue(z_max)
+        """高さクリップのスライダーの範囲・初期値をデータのZ範囲に合わせる。"""
+        self._z_bounds = (z_min, z_max)
+        lo = round(z_min * HEIGHT_SLIDER_SCALE)
+        hi = round(z_max * HEIGHT_SLIDER_SCALE)
+        for slider in (self._slider_z_min, self._slider_z_max):
+            slider.setRange(lo, hi)
+        self._slider_z_min.setValue(lo)
+        self._slider_z_max.setValue(hi)
+        self._lbl_z_min.setText(f"Z min: {z_min:.2f}")
+        self._lbl_z_max.setText(f"Z max: {z_max:.2f}")
 
     def set_status(self, text: str):
         self._lbl_status.setText(text)
