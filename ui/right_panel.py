@@ -1,0 +1,152 @@
+"""
+right_panel.py
+===============
+右サイドパネル（最小構成）。
+- ソースファイル一覧（表示/非表示・色変更）
+- 個体一覧（表示/非表示・色変更）
+- 個体出力
+
+ソースファイル一覧と個体一覧はQSplitterで区切られており、ドラッグで縦スペースの
+配分を調整できる。
+
+関数一覧：
+──────────────────────────────────────
+[内部処理：UI構築（RightPanel内部）]
+RightPanel._setup_ui          ：　パネル全体のレイアウト構築
+RightPanel._make_source_section：　ソースファイル一覧セクションの作成
+RightPanel._make_tree_section ：　個体一覧セクションの作成
+RightPanel._make_export_group ：　個体出力のグループ作成
+
+[シグナル]
+sig_source_visibility   ：　ソースの表示/非表示切り替え (source_id, visible)
+sig_source_color_changed：　ソースの色見本クリックで色を変更 (source_id, color)
+sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, visible)
+sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
+sig_export_trees        ：　個体ごとにLAS出力
+
+[公開API（MistAppから呼ばれる、状態更新用）]
+RightPanel.update_sources  ：　ソースファイル一覧の表示/非表示トグル（+色見本）を再構築
+RightPanel.update_tree_list：　個体一覧の表示/非表示トグル（+色見本）を再構築
+"""
+
+from __future__ import annotations
+
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QLabel,
+    QPushButton, QScrollArea,
+    QGroupBox, QSplitter,
+)
+from PyQt5.QtCore import Qt, pyqtSignal
+
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle
+
+
+class RightPanel(QWidget):
+
+    # シグナル
+    sig_source_visibility    = pyqtSignal(int, bool)   # (source_id, visible)
+    sig_source_color_changed = pyqtSignal(int, list)   # (source_id, color[r,g,b])
+    sig_tree_visibility       = pyqtSignal(int, bool)  # (tree_id, visible)
+    sig_tree_color_changed    = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
+    sig_export_trees          = pyqtSignal()           # 個体ごとにLAS出力
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(220)
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(6)
+        layout.setContentsMargins(8, 8, 8, 8)
+
+        splitter = QSplitter(Qt.Vertical)
+        splitter.addWidget(self._make_source_section())
+        splitter.addWidget(self._make_tree_section())
+        splitter.setSizes([400, 400])
+        layout.addWidget(splitter, stretch=1)
+
+        layout.addWidget(_make_separator())
+
+        # ── 個体出力 ──
+        layout.addWidget(self._make_export_group())
+
+    def _make_source_section(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(QLabel("ソースファイル"))
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self._source_container = QWidget()
+        self._source_layout = QVBoxLayout(self._source_container)
+        self._source_layout.setSpacing(2)
+        self._source_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._source_container)
+        v.addWidget(scroll)
+
+        return container
+
+    def _make_tree_section(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(QLabel("個体一覧"))
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self._tree_container = QWidget()
+        self._tree_layout = QVBoxLayout(self._tree_container)
+        self._tree_layout.setSpacing(2)
+        self._tree_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._tree_container)
+        v.addWidget(scroll)
+
+        return container
+
+    def _make_export_group(self) -> QGroupBox:
+        group = QGroupBox("個体出力")
+        layout = QVBoxLayout(group)
+
+        btn_export = QPushButton("個体ごとにLAS出力")
+        btn_export.clicked.connect(self.sig_export_trees.emit)
+        layout.addWidget(btn_export)
+
+        return group
+
+    # ──────────────────────────────────────
+    # 一覧の更新
+    # ──────────────────────────────────────
+
+    def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]]):
+        _clear_layout(self._source_layout)
+        for source_id, name in source_names.items():
+            toggle = _EyeToggle()
+            toggle.toggled.connect(
+                lambda checked, sid=source_id: self.sig_source_visibility.emit(sid, checked)
+            )
+            swatch = _ColorSwatch(source_colors[source_id])
+            swatch.clicked.connect(
+                lambda sid=source_id, sw=swatch: _show_palette_popup(
+                    sw, lambda c: self.sig_source_color_changed.emit(sid, c)
+                )
+            )
+            self._source_layout.addWidget(_make_list_row(toggle, name, swatch))
+        self._source_layout.addStretch()
+
+    def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
+        _clear_layout(self._tree_layout)
+        for tree_id, name in tree_names.items():
+            toggle = _EyeToggle()
+            toggle.toggled.connect(
+                lambda checked, tid=tree_id: self.sig_tree_visibility.emit(tid, checked)
+            )
+            swatch = _ColorSwatch(tree_colors[tree_id])
+            swatch.clicked.connect(
+                lambda tid=tree_id, sw=swatch: _show_palette_popup(
+                    sw, lambda c: self.sig_tree_color_changed.emit(tid, c)
+                )
+            )
+            self._tree_layout.addWidget(_make_list_row(toggle, name, swatch))
+        self._tree_layout.addStretch()

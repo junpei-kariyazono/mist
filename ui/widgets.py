@@ -1,0 +1,141 @@
+"""
+widgets.py
+==========
+左右サイドパネル共通のUIヘルパー。
+
+関数一覧：
+──────────────────────────────────────
+_make_separator  ：　区切り線(QFrame)を生成
+_ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
+_show_palette_popup：　PALETTE_COLORSの10色から選ぶポップアップを表示する
+_load_eye_icon   ：　assets/配下の目アイコンPNGを読み込み、UIに合う色へ着色する
+_EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
+_make_list_row   ：　トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
+_clear_layout    ：　レイアウト内の全ウィジェットを削除
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
+
+from PyQt5.QtWidgets import (
+    QWidget, QHBoxLayout, QLabel,
+    QPushButton, QFrame,
+    QMenu, QWidgetAction, QGridLayout,
+)
+from PyQt5.QtCore import Qt, QSize, pyqtSignal
+from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor
+
+from core.tree_store import PALETTE_COLORS
+
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
+
+def _make_separator() -> QFrame:
+    line = QFrame()
+    line.setFrameShape(QFrame.HLine)
+    line.setStyleSheet("color: #444;")
+    return line
+
+
+class _ColorSwatch(QLabel):
+    """クリックすると `clicked` を発火する色見本。"""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, color: list[float]):
+        super().__init__()
+        self.setFixedSize(14, 14)
+        self.setCursor(Qt.PointingHandCursor)
+        self.set_color(color)
+
+    def set_color(self, color: list[float]):
+        r, g, b = (int(c * 255) for c in color[:3])
+        self.setStyleSheet(
+            f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555; border-radius: 2px;"
+        )
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+
+def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None]):
+    """PALETTE_COLORSの10色を選択肢としたポップアップをanchorの下に表示する。"""
+    menu = QMenu(anchor)
+
+    grid_widget = QWidget()
+    grid = QGridLayout(grid_widget)
+    grid.setContentsMargins(4, 4, 4, 4)
+    grid.setSpacing(4)
+    for i, color in enumerate(PALETTE_COLORS):
+        r, g, b = (int(c * 255) for c in color[:3])
+        btn = QPushButton()
+        btn.setFixedSize(20, 20)
+        btn.setStyleSheet(f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555;")
+        btn.clicked.connect(lambda _checked=False, c=color: (on_pick(c), menu.close()))
+        grid.addWidget(btn, i // 5, i % 5)
+
+    action = QWidgetAction(menu)
+    action.setDefaultWidget(grid_widget)
+    menu.addAction(action)
+    menu.exec_(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+
+def _load_eye_icon(filename: str, color: QColor) -> QIcon:
+    """assets/<filename>を読み込み、不透明部分をcolorで塗り替えたQIconを返す。"""
+    src = QPixmap(str(_ASSETS_DIR / filename))
+    colored = QPixmap(src.size())
+    colored.fill(Qt.transparent)
+
+    painter = QPainter(colored)
+    painter.drawPixmap(0, 0, src)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    painter.fillRect(colored.rect(), color)
+    painter.end()
+
+    return QIcon(colored)
+
+
+class _EyeToggle(QPushButton):
+    """目アイコンの色で表示・非表示を切り替えるトグルボタン（表示中=白、非表示=グレー）。"""
+
+    _ICON_VISIBLE: QIcon | None = None
+    _ICON_HIDDEN: QIcon | None = None
+
+    def __init__(self, checked: bool = True):
+        super().__init__()
+        if _EyeToggle._ICON_VISIBLE is None:
+            _EyeToggle._ICON_VISIBLE = _load_eye_icon("eye.png", QColor("#eee"))
+            _EyeToggle._ICON_HIDDEN = _load_eye_icon("eye.png", QColor("#666"))
+
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFlat(True)
+        self.setFixedSize(20, 20)
+        self.setIconSize(QSize(16, 16))
+        self.setCursor(Qt.PointingHandCursor)
+        self.toggled.connect(self._update_icon)
+        self._update_icon(checked)
+
+    def _update_icon(self, checked: bool):
+        self.setIcon(self._ICON_VISIBLE if checked else self._ICON_HIDDEN)
+
+
+def _make_list_row(toggle: QWidget, label_text: str, swatch: QWidget) -> QWidget:
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(toggle)
+    layout.addWidget(QLabel(label_text))
+    layout.addStretch()
+    layout.addWidget(swatch)
+    return row
+
+
+def _clear_layout(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget():
+            item.widget().deleteLater()

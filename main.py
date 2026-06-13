@@ -10,7 +10,7 @@ MistApp._setup_ui             ：　UI構築・シグナル接続
 MistApp._open_project         ：　プロジェクトフォルダを読み込みTreeStoreを再構築
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
 
-[SidePanelのpyqtSignalスロット（panel.sig_*に接続）]
+[LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
 MistApp._on_save_project     ：　Tree情報をプロジェクトフォルダに保存
 MistApp._on_export_trees     ：　個体ごとの点群をLASファイルとして出力
@@ -56,7 +56,8 @@ from PyQt5.QtCore import Qt
 from core.tree_store import TreeStore
 from core.las_io import load_las, save_las
 from core import project_io
-from ui.panel import SidePanel
+from ui.left_panel import LeftPanel
+from ui.right_panel import RightPanel
 from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
@@ -87,7 +88,7 @@ class MistApp(QMainWindow):
         layout.setSpacing(0)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.panel = SidePanel()
+        self.panel = LeftPanel()
         layout.addWidget(self.panel)
 
         self.scene = PointCloudScene(
@@ -96,6 +97,9 @@ class MistApp(QMainWindow):
             on_center_pick=self._on_center_pick,
         )
         layout.addWidget(self.scene.canvas.native, stretch=1)
+
+        self.right_panel = RightPanel()
+        layout.addWidget(self.right_panel)
 
         self.setStyleSheet("""
             QMainWindow, QWidget {
@@ -127,20 +131,22 @@ class MistApp(QMainWindow):
         p.sig_open_project.connect(self._on_open_project)
         p.sig_save_project.connect(self._on_save_project)
         p.sig_import_las.connect(self._on_import_las)
-        p.sig_source_visibility.connect(self._on_source_visibility)
         p.sig_polygon_select.connect(self._on_start_polygon)
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
         p.sig_hide_selected.connect(self._on_hide_selected)
         p.sig_hide_outside_selection.connect(self._on_hide_outside_selection)
         p.sig_create_tree.connect(self._on_create_tree)
-        p.sig_tree_visibility.connect(self._on_tree_visibility)
-        p.sig_source_color_changed.connect(self._on_source_color_changed)
-        p.sig_tree_color_changed.connect(self._on_tree_color_changed)
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
-        p.sig_export_trees.connect(self._on_export_trees)
+
+        rp = self.right_panel
+        rp.sig_source_visibility.connect(self._on_source_visibility)
+        rp.sig_source_color_changed.connect(self._on_source_color_changed)
+        rp.sig_tree_visibility.connect(self._on_tree_visibility)
+        rp.sig_tree_color_changed.connect(self._on_tree_color_changed)
+        rp.sig_export_trees.connect(self._on_export_trees)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -178,8 +184,8 @@ class MistApp(QMainWindow):
         self.project_folder = folder
         self._selected = {}
         self._redraw()
-        self.panel.update_sources(self.store.source_names, self.store.source_colors)
-        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_hide_button_enabled(False)
 
         n_pts = sum(len(v) for v in self.store.sources.values())
@@ -221,8 +227,8 @@ class MistApp(QMainWindow):
 
         self._selected = {}
         self._redraw()
-        self.panel.update_sources(self.store.source_names, self.store.source_colors)
-        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
@@ -412,7 +418,7 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
-        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):
@@ -424,12 +430,12 @@ class MistApp(QMainWindow):
 
     def _on_source_color_changed(self, source_id: int, color: list):
         self.store.set_source_color(source_id, color)
-        self.panel.update_sources(self.store.source_names, self.store.source_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors)
         self._redraw()
 
     def _on_tree_color_changed(self, tree_id: int, color: list):
         self.store.set_tree_color(tree_id, color)
-        self.panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
         self._redraw()
 
     def _on_height_range_changed(self, z_min: float, z_max: float):

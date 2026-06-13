@@ -33,9 +33,13 @@ core/
   tree_store.py - TreeStore: holds point cloud data, per-point tree assignment, and
                   visibility/clip state
 ui/
-  panel.py - SidePanel: left sidebar (open project, import LAS, source checkboxes, individual
-             checkboxes, polygon/clip/create-tree/center-pick buttons), communicates upward only via
-             pyqtSignal
+  left_panel.py - LeftPanel: left sidebar (open project, import LAS, polygon/clip/create-tree/
+             center-pick buttons, height clip group), communicates upward only via pyqtSignal
+  right_panel.py - RightPanel: right sidebar (source-file checkboxes, individual checkboxes,
+             export button); source/individual lists sit in a QSplitter for resizable vertical
+             allocation, communicates upward only via pyqtSignal
+  widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _make_list_row,
+             _clear_layout, _make_separator) used by both side panels
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot marker
 ```
@@ -74,10 +78,10 @@ reads/writes this layout.
   structure.
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
 - `TreeStore.view_state["tree_visible"]: dict[int, bool]` — per-individual show/hide, toggled
-  from the "個体一覧" checkboxes in the side panel.
+  from the "個体一覧" checkboxes in the right panel.
 - `TreeStore.view_state["source_visible"]: dict[str, bool]` — per-source-file show/hide,
-  toggled from the "ソースファイル" checkboxes. Only affects unclassified points from that
-  source (does not hide that source's already-segmented individual points).
+  toggled from the "ソースファイル" checkboxes in the right panel. Only affects unclassified
+  points from that source (does not hide that source's already-segmented individual points).
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — visible Z range
   `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
   `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
@@ -106,7 +110,7 @@ reads/writes this layout.
 This is the core interaction and spans all three layers — read all of them together when
 touching selection logic:
 
-1. `SidePanel` emits `sig_polygon_select` → `MistApp._on_start_polygon` →
+1. `LeftPanel` emits `sig_polygon_select` → `MistApp._on_start_polygon` →
    `PointCloudScene.start_polygon_selection()` (disables camera interaction, enters polygon mode).
 2. `PointCloudScene` collects screen-space vertices on left-click, draws a yellow guide line,
    and on right-click (≥3 points) calls `on_polygon_selected(screen_pts)`.
@@ -139,7 +143,7 @@ touching selection logic:
 - Re-selecting points that already belong to an individual and creating another individual
   overwrites their `tree_assignments` entry (last write wins) — this is the intended behavior for
   re-segmenting.
-- `SidePanel.update_tree_list(tree_names)` rebuilds the "個体一覧" checkbox list
+- `RightPanel.update_tree_list(tree_names)` rebuilds the "個体一覧" checkbox list
   (`sig_tree_visibility(tree_id, visible)`); `MistApp._on_tree_visibility` calls
   `TreeStore.set_tree_visible(tree_id, visible)` (updates `view_state["tree_visible"]` and recomputes
   `visible_indices`), resets `self._selected`, and refreshes the scene.
@@ -152,13 +156,13 @@ showing the current value, internally scaled to integers via `HEIGHT_SLIDER_SCAL
 slider above the max slider's value (or vice versa) drags the other slider along to keep
 min <= max.
 
-- After project open/import, `MistApp` calls `SidePanel.set_height_bounds(z_min, z_max)` with
+- After project open/import, `MistApp` calls `LeftPanel.set_height_bounds(z_min, z_max)` with
   the combined Z range of all loaded sources, which stores `self._z_bounds = (z_min, z_max)`,
   sets each slider's range to the full data range, sets both sliders to that full range, and
   updates the value labels (does not emit `sig_height_range_changed`).
 - "適用" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
   `TreeStore.set_height_range((z_min, z_max))`, then clears `self._selected` and redraws.
-- "解除" → `SidePanel._on_height_reset_clicked` emits `sig_height_range_reset` →
+- "解除" → `LeftPanel._on_height_reset_clicked` emits `sig_height_range_reset` →
   `MistApp._on_height_range_reset` → `TreeStore.set_height_range(None)`, then clears
   `self._selected` and redraws; it also calls `set_height_bounds(*self._z_bounds)` to reset
   both sliders back to the full data range.
@@ -168,7 +172,7 @@ min <= max.
 
 ### Export
 
-"個体出力" button → `sig_export_trees` → `MistApp._on_export_trees`:
+"個体出力" button (in `RightPanel`) → `sig_export_trees` → `MistApp._on_export_trees`:
 
 - If `TreeStore.tree_names` is empty, warns and returns.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
