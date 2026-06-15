@@ -187,6 +187,7 @@ class MistApp(QMainWindow):
                 if assignments is not None:
                     tree_assignments[source_id] = assignments
             progress.setValue(len(source_names))
+            progress.close()
         except Exception as e:
             progress.close()
             QMessageBox.critical(self, "エラー", str(e))
