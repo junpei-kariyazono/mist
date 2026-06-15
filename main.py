@@ -148,8 +148,10 @@ class MistApp(QMainWindow):
         rp = self.right_panel
         rp.sig_source_visibility.connect(self._on_source_visibility)
         rp.sig_source_color_changed.connect(self._on_source_color_changed)
+        rp.sig_source_lock_changed.connect(self._on_source_lock_changed)
         rp.sig_tree_visibility.connect(self._on_tree_visibility)
         rp.sig_tree_color_changed.connect(self._on_tree_color_changed)
+        rp.sig_tree_lock_changed.connect(self._on_tree_lock_changed)
         rp.sig_export_points.connect(self._on_export_points)
 
     # ──────────────────────────────────────
@@ -188,8 +190,8 @@ class MistApp(QMainWindow):
         self.project_folder = folder
         self._selected = {}
         self._redraw()
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
-        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
         self.panel.set_hide_button_enabled(False)
 
         n_pts = sum(len(v) for v in self.store.sources.values())
@@ -235,8 +237,8 @@ class MistApp(QMainWindow):
 
         self._selected = {}
         self._redraw()
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
-        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
         self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
@@ -392,7 +394,7 @@ class MistApp(QMainWindow):
         """
         self.panel.reset_polygon_button()
 
-        candidates = self.store.view_state["visible_indices"]
+        candidates = self.store.view_state["selectable_indices"]
 
         for source_id, indices in candidates.items():
             if len(indices) == 0:
@@ -457,8 +459,8 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
-        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):
@@ -470,13 +472,19 @@ class MistApp(QMainWindow):
 
     def _on_source_color_changed(self, source_id: int, color: list):
         self.store.set_source_color(source_id, color)
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent())
+        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self._redraw()
 
     def _on_tree_color_changed(self, tree_id: int, color: list):
         self.store.set_tree_color(tree_id, color)
-        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors)
+        self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
         self._redraw()
+
+    def _on_source_lock_changed(self, source_id: int, locked: bool):
+        self.store.set_source_locked(source_id, locked)
+
+    def _on_tree_lock_changed(self, tree_id: int, locked: bool):
+        self.store.set_tree_locked(tree_id, locked)
 
     def _on_height_range_changed(self, z_min: float, z_max: float):
         self.store.set_height_range((z_min, z_max))

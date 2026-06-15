@@ -20,13 +20,15 @@ RightPanel._make_export_group ：　出力グループの作成
 [シグナル]
 sig_source_visibility   ：　ソースの表示/非表示切り替え (source_id, visible)
 sig_source_color_changed：　ソースの色見本クリックで色を変更 (source_id, color)
+sig_source_lock_changed ：　ソースのロック状態切り替え (source_id, locked)
 sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, visible)
 sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
+sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
 sig_export_points       ：　ソース(未分類点ID=0)・個体の点群をLAS出力
 
 [公開API（MistAppから呼ばれる、状態更新用）]
-RightPanel.update_sources  ：　ソースファイル一覧の表示/非表示トグル（+色見本+未分類割合）を再構築
-RightPanel.update_tree_list：　個体一覧の表示/非表示トグル（+色見本）を再構築
+RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
+RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle
 
 
 class RightPanel(QWidget):
@@ -46,8 +48,10 @@ class RightPanel(QWidget):
     # シグナル
     sig_source_visibility    = pyqtSignal(int, bool)   # (source_id, visible)
     sig_source_color_changed = pyqtSignal(int, list)   # (source_id, color[r,g,b])
+    sig_source_lock_changed   = pyqtSignal(int, bool)  # (source_id, locked)
     sig_tree_visibility       = pyqtSignal(int, bool)  # (tree_id, visible)
     sig_tree_color_changed    = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
+    sig_tree_lock_changed     = pyqtSignal(int, bool)  # (tree_id, locked)
     sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
 
     def __init__(self, parent=None):
@@ -120,9 +124,13 @@ class RightPanel(QWidget):
     # ──────────────────────────────────────
 
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
-                        unclassified_pct: dict[int, float]):
+                        unclassified_pct: dict[int, float], source_locked: dict[int, bool]):
         _clear_layout(self._source_layout)
         for source_id, name in source_names.items():
+            lock = _LockToggle(checked=source_locked.get(source_id, False))
+            lock.toggled.connect(
+                lambda checked, sid=source_id: self.sig_source_lock_changed.emit(sid, checked)
+            )
             toggle = _EyeToggle()
             toggle.toggled.connect(
                 lambda checked, sid=source_id: self.sig_source_visibility.emit(sid, checked)
@@ -134,12 +142,17 @@ class RightPanel(QWidget):
                 )
             )
             pct_text = f"{unclassified_pct.get(source_id, 0):.0f}%"
-            self._source_layout.addWidget(_make_list_row(toggle, name, swatch, extra_text=pct_text))
+            self._source_layout.addWidget(_make_list_row(lock, toggle, name, swatch, extra_text=pct_text))
         self._source_layout.addStretch()
 
-    def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
+    def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
+                          tree_locked: dict[int, bool]):
         _clear_layout(self._tree_layout)
         for tree_id, name in tree_names.items():
+            lock = _LockToggle(checked=tree_locked.get(tree_id, False))
+            lock.toggled.connect(
+                lambda checked, tid=tree_id: self.sig_tree_lock_changed.emit(tid, checked)
+            )
             toggle = _EyeToggle()
             toggle.toggled.connect(
                 lambda checked, tid=tree_id: self.sig_tree_visibility.emit(tid, checked)
@@ -150,5 +163,5 @@ class RightPanel(QWidget):
                     sw, lambda c: self.sig_tree_color_changed.emit(tid, c)
                 )
             )
-            self._tree_layout.addWidget(_make_list_row(toggle, name, swatch))
+            self._tree_layout.addWidget(_make_list_row(lock, toggle, name, swatch))
         self._tree_layout.addStretch()

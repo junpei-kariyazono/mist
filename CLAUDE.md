@@ -36,12 +36,12 @@ ui/
   left_panel.py - LeftPanel: left sidebar (open project, import LAS, polygon/clip/create-tree/
              center-pick buttons, height clip group), communicates upward only via pyqtSignal
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
-             an _EyeToggle visibility button, a _ColorSwatch color picker, and a name —
-             source rows also show their unclassified-point percentage) plus a single
-             "点群をLAS出力" export button; lists sit in a QSplitter for resizable vertical
-             allocation, communicates upward only via pyqtSignal
-  widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle,
-             _load_eye_icon, _make_list_row, _clear_layout, _make_separator) used by both
+             a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
+             picker, and a name — source rows also show their unclassified-point percentage)
+             plus a single "点群をLAS出力" export button; lists sit in a QSplitter for resizable
+             vertical allocation, communicates upward only via pyqtSignal
+  widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
+             _load_icon, _make_list_row, _clear_layout, _make_separator) used by both
              side panels
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from RightPanel's export
              button) listing every source and individual with checkboxes + color swatches
@@ -106,6 +106,14 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
 - `TreeStore.view_state["source_visible"]: dict[int, bool]` — per-source show/hide, toggled
   from the "ソースファイル" rows in the right panel. Only affects unclassified points from that
   source (does not hide that source's already-segmented individual points).
+- `TreeStore.view_state["tree_locked"]: dict[int, bool]` / `TreeStore.view_state["source_locked"]:
+  dict[int, bool]` — per-individual/per-source lock flags, toggled via the `_LockToggle` button
+  in the right panel (left of the `_EyeToggle`). Locking does not affect `visible_indices` (the
+  point stays visible/rendered); it only removes the point from `selectable_indices`, so it
+  cannot be picked up by polygon selection. `source_locked` only affects unclassified points
+  from that source, mirroring `source_visible`. Initialized to `False` in `add_source`,
+  `create_tree`, and `load_segmentation` — never persisted, so every project open/import starts
+  fully unlocked.
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — visible Z range
   `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
   `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
@@ -128,9 +136,16 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   further AND-ed with `height_range` if set. Since `tree_assignments[i]` is either `0` or
   exactly one `tree_id`, a point can never appear in both buckets — no dedup needed. This
   recompute runs at the end of every mutator (`add_source`, `set_source_visible`,
-  `set_tree_visible`, `set_height_range`, `clip_by_indices_exclude`,
-  `clip_by_indices_include`, `undo_clip`, `reset_clip`, `create_tree`) — the view layer just
-  reads `visible_indices` directly, no read-time computation.
+  `set_tree_visible`, `set_source_locked`, `set_tree_locked`, `set_height_range`,
+  `clip_by_indices_exclude`, `clip_by_indices_include`, `undo_clip`, `reset_clip`,
+  `create_tree`) — the view layer just reads `visible_indices` directly, no read-time
+  computation.
+- `TreeStore.view_state["selectable_indices"]: dict[int, np.ndarray]` — `visible_indices`
+  further filtered to drop points from a locked source (`source_locked`, unclassified points
+  only) or a locked individual (`tree_locked`). Recomputed alongside `visible_indices` in the
+  same `_update_visible_indices()` pass. This is the set `MistApp._on_polygon_selected` uses as
+  its candidate pool, so locked points/individuals cannot be selected even though they remain
+  visible.
 - `TreeStore.unclassified_percent() -> dict[int, float]` — `source_id -> %` of that source's
   points with `tree_assignments == 0`, shown next to each source row in `RightPanel`.
 
@@ -144,8 +159,9 @@ touching selection logic:
 2. `PointCloudScene` collects screen-space vertices on left-click, draws a yellow guide line,
    and on right-click (≥3 points) calls `on_polygon_selected(screen_pts)`.
 3. `MistApp._on_polygon_selected`:
-   - Reads `TreeStore.view_state["visible_indices"]` to get the current candidate point set
-     (unclassified points from visible sources + points belonging to visible individuals).
+   - Reads `TreeStore.view_state["selectable_indices"]` to get the current candidate point set
+     (unclassified points from visible, unlocked sources + points belonging to visible, unlocked
+     individuals).
    - Projects each source's candidate xyz to screen space via `PointCloudScene.world_to_screen`
      (uses Vispy's actual `node_transform`, not a hand-rolled MVP matrix — this was a deliberate
      fix for selection drift caused by camera angle/FOV math).
@@ -179,22 +195,28 @@ touching selection logic:
 - Re-selecting points that already belong to an individual and creating another individual
   overwrites their `tree_assignments` entry (last write wins) — this is the intended behavior for
   re-segmenting.
-- `RightPanel.update_tree_list(tree_names, tree_colors)` rebuilds the "個体一覧" row list
-  (`sig_tree_visibility(tree_id, visible)` from each row's `_EyeToggle`); `MistApp._on_tree_visibility`
-  calls `TreeStore.set_tree_visible(tree_id, visible)` (updates `view_state["tree_visible"]` and
-  recomputes `visible_indices`), resets `self._selected`, and refreshes the scene.
+- `RightPanel.update_tree_list(tree_names, tree_colors, tree_locked)` rebuilds the "個体一覧" row
+  list (`sig_tree_visibility(tree_id, visible)` from each row's `_EyeToggle`);
+  `MistApp._on_tree_visibility` calls `TreeStore.set_tree_visible(tree_id, visible)` (updates
+  `view_state["tree_visible"]` and recomputes `visible_indices`/`selectable_indices`), resets
+  `self._selected`, and refreshes the scene.
 
 ### Color customization
 
 - Each row in `RightPanel`'s source/individual lists (built by `update_sources`/
-  `update_tree_list`) shows a `_ColorSwatch` for `source_colors[source_id]` /
-  `tree_colors[tree_id]` next to an `_EyeToggle` visibility button.
+  `update_tree_list`) shows a `_LockToggle` lock button, an `_EyeToggle` visibility button, and a
+  `_ColorSwatch` for `source_colors[source_id]` / `tree_colors[tree_id]`.
 - Clicking a swatch opens `_show_palette_popup` (a popup grid of the 10 `PALETTE_COLORS`).
   Picking a color emits `sig_source_color_changed(source_id, color)` /
   `sig_tree_color_changed(tree_id, color)` → `MistApp._on_source_color_changed` /
   `_on_tree_color_changed` → `TreeStore.set_source_color` / `set_tree_color`, then
   `RightPanel.update_sources` / `update_tree_list` (to refresh the swatch) and `_redraw()`
   (to recolor the points in the scene).
+- Toggling a `_LockToggle` emits `sig_source_lock_changed(source_id, locked)` /
+  `sig_tree_lock_changed(tree_id, locked)` → `MistApp._on_source_lock_changed` /
+  `_on_tree_lock_changed` → `TreeStore.set_source_locked` / `set_tree_locked` (updates
+  `view_state["source_locked"]`/`view_state["tree_locked"]` and recomputes
+  `selectable_indices`). No redraw is needed since `visible_indices` is unchanged.
 - Color changes only take effect in `project.json` when "プロジェクトを保存" is pressed (see
   "Project persistence" above).
 

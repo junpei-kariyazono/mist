@@ -8,9 +8,10 @@ widgets.py
 _make_separator  ：　区切り線(QFrame)を生成
 _ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
 _show_palette_popup：　PALETTE_COLORSの10色から選ぶポップアップを表示する
-_load_eye_icon   ：　assets/配下の目アイコンPNGを読み込み、UIに合う色へ着色する
+_load_icon       ：　assets/配下のPNGアイコンを読み込み、UIに合う色へ着色する
 _EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
-_make_list_row   ：　トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
+_LockToggle      ：　鍵アイコンでロック状態を切り替えるトグルボタン(QPushButton)
+_make_list_row   ：　ロックトグル＋表示トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
 _clear_layout    ：　レイアウト内の全ウィジェットを削除
 """
 
@@ -83,7 +84,7 @@ def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None])
     menu.exec_(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
 
-def _load_eye_icon(filename: str, color: QColor) -> QIcon:
+def _load_icon(filename: str, color: QColor) -> QIcon:
     """assets/<filename>を読み込み、不透明部分をcolorで塗り替えたQIconを返す。"""
     src = QPixmap(str(_ASSETS_DIR / filename))
     colored = QPixmap(src.size())
@@ -107,8 +108,8 @@ class _EyeToggle(QPushButton):
     def __init__(self, checked: bool = True):
         super().__init__()
         if _EyeToggle._ICON_VISIBLE is None:
-            _EyeToggle._ICON_VISIBLE = _load_eye_icon("eye.png", QColor("#eee"))
-            _EyeToggle._ICON_HIDDEN = _load_eye_icon("eye.png", QColor("#666"))
+            _EyeToggle._ICON_VISIBLE = _load_icon("eye.png", QColor("#eee"))
+            _EyeToggle._ICON_HIDDEN = _load_icon("eye.png", QColor("#666"))
 
         self.setCheckable(True)
         self.setChecked(checked)
@@ -123,10 +124,36 @@ class _EyeToggle(QPushButton):
         self.setIcon(self._ICON_VISIBLE if checked else self._ICON_HIDDEN)
 
 
-def _make_list_row(toggle: QWidget, label_text: str, swatch: QWidget, extra_text: str | None = None) -> QWidget:
+class _LockToggle(QPushButton):
+    """鍵アイコンの色でロック状態を切り替えるトグルボタン（ロック中=白、未ロック=グレー）。"""
+
+    _ICON_LOCKED: QIcon | None = None
+    _ICON_UNLOCKED: QIcon | None = None
+
+    def __init__(self, checked: bool = False):
+        super().__init__()
+        if _LockToggle._ICON_LOCKED is None:
+            _LockToggle._ICON_LOCKED = _load_icon("lock.png", QColor("#eee"))
+            _LockToggle._ICON_UNLOCKED = _load_icon("lock.png", QColor("#666"))
+
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFlat(True)
+        self.setFixedSize(20, 20)
+        self.setIconSize(QSize(16, 16))
+        self.setCursor(Qt.PointingHandCursor)
+        self.toggled.connect(self._update_icon)
+        self._update_icon(checked)
+
+    def _update_icon(self, checked: bool):
+        self.setIcon(self._ICON_LOCKED if checked else self._ICON_UNLOCKED)
+
+
+def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget, extra_text: str | None = None) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(lock_toggle)
     layout.addWidget(toggle)
     layout.addWidget(swatch)
     layout.addWidget(QLabel(label_text))

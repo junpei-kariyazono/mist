@@ -34,10 +34,14 @@ view_state:
         source_id -> インデックス配列。
         ポリゴンクリップのUndo/リセットはこの集合を直接操作する。
     visible_indices : dict[int, np.ndarray]
-        実際に表示・選択可能な点のインデックス。clip_indices を
+        実際に表示される点のインデックス。clip_indices を
         source_visible / tree_visible / tree_assignments でさらに絞り込んだ結果で、
         _update_visible_indices() により書き込み時に再計算・キャッシュされる。
         ビュー側はこれを読むだけでよい。
+    selectable_indices : dict[int, np.ndarray]
+        ポリゴン選択の対象にできる点のインデックス。visible_indices を
+        source_locked / tree_locked でさらに絞り込んだ結果で、
+        _update_visible_indices() により同時に再計算・キャッシュされる。
     clip_history    : deque(maxlen=20)        クリップ前の clip_indices を
                                                 積んだスタック（Undo用）
     tree_visible    : dict[int, bool]
@@ -45,6 +49,12 @@ view_state:
     source_visible  : dict[int, bool]
         source_id -> 表示/非表示。ソースファイルごとの表示トグル用
         （未分類プールのみに影響し、個体の表示には連動しない）。
+    tree_locked     : dict[int, bool]
+        tree_id -> ロック中か。ロック中の個体の点はselectable_indicesから除外される
+        （表示は変わらず、ポリゴン選択の対象外になるだけ）。
+    source_locked   : dict[int, bool]
+        source_id -> ロック中か。ロック中のソースの未分類点はselectable_indicesから
+        除外される（source_visibleと同様、未分類プールのみに影響）。
     height_range    : tuple[float, float] | None
         表示するZ座標の区間 [z_min, z_max]（両端含む）。Noneなら高さによる絞り込み無し。
         clip_indices/tree_visible/source_visibleとは独立した追加フィルタとして
@@ -84,6 +94,11 @@ view_state = {
         2: np.array([0], dtype=np.int32),  # source 2は非表示中
     },
 
+    "selectable_indices": {
+        1: np.array([2], dtype=np.int32),  # 個体1がロック中のため0番目は選択不可
+        2: np.array([0], dtype=np.int32),
+    },
+
     "clip_history": deque([
         {1: np.array([0, 1, 2], dtype=np.int32),
          2: np.array([0, 1], dtype=np.int32)},
@@ -95,6 +110,10 @@ view_state = {
 
     "source_visible": {1: True},
 
+    "tree_locked": {1: False},
+
+    "source_locked": {1: False, 2: False},
+
     "height_range": None,
 }
 
@@ -105,6 +124,8 @@ view_state = {
 add_source             ：　ソースを追加（source_id発行、clip_indices/visible_indices/tree_assignmentsを初期化）
 set_source_visible     ：　ソースの表示/非表示を切り替え、visible_indicesを再計算
 set_tree_visible       ：　個体の表示/非表示を切り替え、visible_indicesを再計算
+set_source_locked      ：　ソースのロック状態を切り替え、selectable_indicesを再計算
+set_tree_locked        ：　個体のロック状態を切り替え、selectable_indicesを再計算
 set_height_range       ：　表示するZ座標の区間を設定（Noneで解除）し、visible_indicesを再計算
 clip_by_indices_exclude：　指定インデックスを非表示にする（Undo用スナップショットを記録）
 clip_by_indices_include：　指定インデックスのみを表示状態にする（Undo用スナップショットを記録）
@@ -118,9 +139,9 @@ set_tree_color         ：　tree_colors[tree_id]を手動で変更する
 unclassified_percent   ：　各ソースの未分類点(tree_assignments==0)が占める割合(%)を返す
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
-_set_visibility_flag   ：　view_state["tree_visible"/"source_visible"]の1エントリを設定し、visible_indicesを再計算する
+_set_view_flag         ：　view_state["tree_visible"/"source_visible"/"tree_locked"/"source_locked"]の1エントリを設定し、visible_indices/selectable_indicesを再計算する
 _set_clip_indices      ：　view_state["clip_indices"]を置き換え、visible_indicesを再計算する
-_update_visible_indices：　clip_indices を view_state["source_visible"]/view_state["tree_visible"]/tree_assignments/view_state["height_range"] で絞り込み、visible_indices を再計算する
+_update_visible_indices：　clip_indices を view_state["source_visible"]/view_state["tree_visible"]/tree_assignments/view_state["height_range"] で絞り込み visible_indices を再計算し、さらに view_state["source_locked"]/view_state["tree_locked"] で絞り込み selectable_indices を再計算する
 """
 
 from __future__ import annotations
@@ -154,10 +175,13 @@ class TreeStore:
 
         self.view_state: dict = {
             "visible_indices": {},  # clip_indices, tree_visible, source_visibleの統合結果（都度更新される）
+            "selectable_indices": {},  # visible_indicesをsource_locked/tree_lockedでさらに絞り込んだ結果（都度更新される）
             "clip_indices": {},
             "clip_history": deque(maxlen=20),
             "tree_visible": {},      # tree_id -> 表示/非表示
             "source_visible": {},    # source_id -> 表示/非表示
+            "tree_locked": {},       # tree_id -> ロック中か
+            "source_locked": {},     # source_id -> ロック中か
             "height_range": None,    # (z_min, z_max) | None
         }
 
@@ -172,15 +196,22 @@ class TreeStore:
         self.tree_assignments[source_id] = np.zeros(len(xyz), dtype=np.int32)
         self.source_colors[source_id] = list(PALETTE_COLORS[(source_id - 1) % len(PALETTE_COLORS)])
         self.view_state["source_visible"][source_id] = True
+        self.view_state["source_locked"][source_id] = False
         self.view_state["clip_indices"][source_id] = np.arange(len(xyz), dtype=np.int32)
         self._update_visible_indices()
         return source_id
 
     def set_source_visible(self, source_id: int, visible: bool):
-        self._set_visibility_flag("source_visible", source_id, visible)
+        self._set_view_flag("source_visible", source_id, visible)
 
     def set_tree_visible(self, tree_id: int, visible: bool):
-        self._set_visibility_flag("tree_visible", tree_id, visible)
+        self._set_view_flag("tree_visible", tree_id, visible)
+
+    def set_source_locked(self, source_id: int, locked: bool):
+        self._set_view_flag("source_locked", source_id, locked)
+
+    def set_tree_locked(self, tree_id: int, locked: bool):
+        self._set_view_flag("tree_locked", tree_id, locked)
 
     def set_height_range(self, height_range: tuple[float, float] | None):
         """表示するZ座標の区間 [z_min, z_max] を設定する。Noneで解除。"""
@@ -191,11 +222,11 @@ class TreeStore:
     # 表示状態の再計算
     # ──────────────────────────────────────
 
-    def _set_visibility_flag(self, category: str, key, visible: bool):
-        """view_state[category][key] = visible を設定し、visible_indices を再計算する。
-        category は "tree_visible" または "source_visible"。
-        この関数を経由しない直接書き込みは禁止（visible_indicesとの不整合を防ぐ）。"""
-        self.view_state[category][key] = visible
+    def _set_view_flag(self, category: str, key, value: bool):
+        """view_state[category][key] = value を設定し、visible_indices/selectable_indices を再計算する。
+        category は "tree_visible"/"source_visible"/"tree_locked"/"source_locked" のいずれか。
+        この関数を経由しない直接書き込みは禁止（visible_indices/selectable_indicesとの不整合を防ぐ）。"""
+        self.view_state[category][key] = value
         self._update_visible_indices()
 
     def _set_clip_indices(self, new_clip_indices: dict[int, np.ndarray]):
@@ -206,9 +237,11 @@ class TreeStore:
 
     def _update_visible_indices(self):
         """clip_indices を view_state["source_visible"] / view_state["tree_visible"] / tree_assignments /
-        view_state["height_range"] で絞り込み、visible_indices を再計算する。"""
+        view_state["height_range"] で絞り込み、visible_indices を再計算する。さらに
+        view_state["source_locked"] / view_state["tree_locked"] で絞り込み、selectable_indices を再計算する。"""
         height_range = self.view_state.get("height_range")
         result = {}
+        selectable = {}
         for source_id in self.sources:
             clip = self.view_state["clip_indices"].get(source_id)
             if clip is None or len(clip) == 0:
@@ -225,7 +258,17 @@ class TreeStore:
                 mask &= (z >= height_range[0]) & (z <= height_range[1])
             if mask.any():
                 result[source_id] = clip[mask].astype(np.int32)
+
+                lock_mask = mask.copy()
+                if self.view_state["source_locked"].get(source_id, False):
+                    lock_mask &= (ids != 0)
+                for tree_id in self.tree_names:
+                    if self.view_state["tree_locked"].get(tree_id, False):
+                        lock_mask &= (ids != tree_id)
+                if lock_mask.any():
+                    selectable[source_id] = clip[lock_mask].astype(np.int32)
         self.view_state["visible_indices"] = result
+        self.view_state["selectable_indices"] = selectable
 
     # ──────────────────────────────────────
     # クリップ操作
@@ -282,6 +325,7 @@ class TreeStore:
         self.tree_names[tree_id] = name
         self.tree_colors[tree_id] = list(PALETTE_COLORS[(tree_id - 1) % len(PALETTE_COLORS)])
         self.view_state["tree_visible"][tree_id] = True
+        self.view_state["tree_locked"][tree_id] = False
         for source_id, idx in selected.items():
             if len(idx) > 0:
                 self.tree_assignments[source_id][idx] = tree_id
@@ -305,6 +349,7 @@ class TreeStore:
         }
         for tree_id in tree_names:
             self.view_state["tree_visible"][tree_id] = True
+            self.view_state["tree_locked"][tree_id] = False
 
         for source_id, assignments in tree_assignments.items():
             if source_id in self.tree_assignments:
