@@ -16,9 +16,9 @@ vispyを使った3D点群ビューア。
 関数一覧：
 ──────────────────────────────────────
 [公開API：点群レイヤー管理（main.pyから呼ばれる）]
-PointCloudScene.set_layer       ：　点群レイヤーを追加・更新
+PointCloudScene.set_layer       ：　点群レイヤーを追加・更新（前回と同じxyz/色/サイズなら再送信をスキップ）
 PointCloudScene.remove_layer    ：　指定レイヤーを削除
-PointCloudScene.clear_all_layers：　全レイヤーを削除
+PointCloudScene.clear_all_layers：　全レイヤーを非表示にする（再利用のためインスタンスは保持）
 
 [公開API：高さクリップ プレビュー平面（main.pyから呼ばれる）]
 PointCloudScene.set_height_clip_preview ：　Z min/max平面を表示・更新
@@ -103,6 +103,7 @@ class PointCloudScene:
         self.view.camera = _PanRightCamera(fov=45, distance=50, elevation=30, azimuth=45)
 
         self._markers: dict[str, Markers] = {}
+        self._layer_cache: dict[str, tuple[np.ndarray, list, float]] = {}
         self._height_planes: dict[str, Plane] = {}
         self._polygon_mode = False
         self._polygon_pts: list[list[float]] = []
@@ -148,9 +149,16 @@ class PointCloudScene:
 
         if len(xyz) == 0:
             m.visible = False
+            self._layer_cache.pop(layer_id, None)
         else:
-            m.set_data(xyz, face_color=rgba, edge_color=rgba, size=point_size)
-            m.visible = True
+            cached = self._layer_cache.get(layer_id)
+            if (cached is not None and cached[1] == rgba and cached[2] == point_size
+                    and np.array_equal(cached[0], xyz)):
+                m.visible = True
+            else:
+                m.set_data(xyz, face_color=rgba, edge_color=rgba, size=point_size)
+                m.visible = True
+                self._layer_cache[layer_id] = (xyz, rgba, point_size)
 
     def remove_layer(self, layer_id: str):
         if layer_id in self._markers:
@@ -158,9 +166,8 @@ class PointCloudScene:
             del self._markers[layer_id]
 
     def clear_all_layers(self):
-        for lid in list(self._markers.keys()):
-            self._markers[lid].visible = False
-        self._markers.clear()
+        for m in self._markers.values():
+            m.visible = False
 
     # ──────────────────────────────────────
     # 高さクリップ プレビュー平面

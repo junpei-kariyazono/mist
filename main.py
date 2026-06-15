@@ -359,7 +359,7 @@ class MistApp(QMainWindow):
 
         for source_id, indices in candidates.items():
             sel = self._selected.get(source_id, np.array([], dtype=np.int32))
-            non_sel = np.setdiff1d(indices, sel)
+            non_sel = np.setdiff1d(indices, sel, assume_unique=True)
             ids = self.store.tree_assignments[source_id]
             non_sel_ids = ids[non_sel]
 
@@ -368,11 +368,10 @@ class MistApp(QMainWindow):
                 self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified],
                                       self.store.source_colors[source_id], point_size=1.5)
 
-            for tree_id in np.unique(non_sel_ids):
-                if tree_id == 0:
-                    continue
+            for tree_id in self.store.tree_names:
                 idx = non_sel[non_sel_ids == tree_id]
-                tree_parts.setdefault(int(tree_id), []).append(self.store.sources[source_id][idx])
+                if len(idx) > 0:
+                    tree_parts.setdefault(tree_id, []).append(self.store.sources[source_id][idx])
 
             if len(sel) > 0:
                 sel_parts.append(self.store.sources[source_id][sel])
