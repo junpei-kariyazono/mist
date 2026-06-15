@@ -103,13 +103,13 @@ class LeftPanel(QWidget):
 
         layout.addWidget(_make_separator())
 
-        # ── ポリゴン選択・クリップ ──
-        layout.addWidget(self._make_clip_group())
+        # ── カメラ操作 ──
+        layout.addWidget(self._make_camera_group())
 
         layout.addWidget(_make_separator())
 
-        # ── カメラ操作 ──
-        layout.addWidget(self._make_camera_group())
+        # ── ポリゴン選択・クリップ ──
+        layout.addWidget(self._make_clip_group())
 
         layout.addWidget(_make_separator())
 
