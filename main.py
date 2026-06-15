@@ -50,7 +50,7 @@ import numpy as np
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget,
-    QHBoxLayout, QFileDialog, QMessageBox, QInputDialog,
+    QHBoxLayout, QFileDialog, QMessageBox, QInputDialog, QProgressDialog,
 )
 from PyQt5.QtCore import Qt
 
@@ -165,21 +165,30 @@ class MistApp(QMainWindow):
             self._open_project(Path(folder))
 
     def _open_project(self, folder: Path):
-        self.setWindowTitle("MIST - 読み込み中...")
-        QApplication.processEvents()
-
         source_names, tree_names, source_colors, tree_colors = project_io.load_project_meta(folder)
 
         self.store = TreeStore()
         tree_assignments: dict[int, np.ndarray] = {}
+
+        progress = QProgressDialog("プロジェクトを読み込み中...", None, 0, len(source_names), self)
+        progress.setWindowTitle("読み込み中")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setCancelButton(None)
+
         try:
-            for source_id in sorted(source_names):
+            for i, source_id in enumerate(sorted(source_names)):
+                progress.setLabelText(f"読み込み中: {source_names[source_id]}")
+                progress.setValue(i)
+                QApplication.processEvents()
                 xyz = project_io.load_source_xyz(folder, source_id)
                 self.store.add_source(source_names[source_id], xyz)
                 assignments = project_io.load_tree_assignments(folder, source_id)
                 if assignments is not None:
                     tree_assignments[source_id] = assignments
+            progress.setValue(len(source_names))
         except Exception as e:
+            progress.close()
             QMessageBox.critical(self, "エラー", str(e))
             return
 
@@ -220,13 +229,24 @@ class MistApp(QMainWindow):
         if not paths:
             return
 
+        progress = QProgressDialog("LASファイルを読み込み中...", None, 0, len(paths), self)
+        progress.setWindowTitle("読み込み中")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setCancelButton(None)
+
         try:
-            for p in paths:
+            for i, p in enumerate(paths):
                 path = Path(p)
+                progress.setLabelText(f"読み込み中: {path.name}")
+                progress.setValue(i)
+                QApplication.processEvents()
                 xyz, _attrs = load_las(path)
                 source_id = self.store.add_source(path.name, xyz)
                 project_io.save_source_xyz(self.project_folder, source_id, xyz)
+            progress.setValue(len(paths))
         except Exception as e:
+            progress.close()
             QMessageBox.critical(self, "エラー", str(e))
             return
 
