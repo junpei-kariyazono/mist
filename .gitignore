@@ -1,3 +1,4 @@
 # Project exclude paths
 /test_data/
 .idea/
+__pycache__/
