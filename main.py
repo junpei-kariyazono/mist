@@ -140,6 +140,7 @@ class MistApp(QMainWindow):
         p.sig_hide_selected.connect(self._on_hide_selected)
         p.sig_hide_outside_selection.connect(self._on_hide_outside_selection)
         p.sig_create_tree.connect(self._on_create_tree)
+        p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
@@ -482,6 +483,14 @@ class MistApp(QMainWindow):
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
         self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
+
+    def _on_clear_selection(self):
+        if not self._selected:
+            return
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self._redraw()
+        self.panel.set_status("選択を解除しました")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):
         self.store.set_tree_visible(tree_id, visible)
