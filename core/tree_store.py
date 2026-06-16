@@ -26,39 +26,38 @@ tree_colors : dict[int, list[float]]
     プロジェクト保存時にproject.jsonへ書き出され、apply_saved_colorsで復元される。
 
 view_state:
-    表示状態一式。clip_indices/tree_visible/source_visible を入力として
-    visible_indices を導出する、という依存関係をひとまとめにしている。
+    表示状態一式。パイプライン順（一次出力 → その入力群 → 二次出力 → その追加入力）で定義する。
 
-    clip_indices    : dict[int, np.ndarray]
+    visible_indices : dict[int, np.ndarray]          ★ 一次アウトプット
+        実際に表示される点のインデックス。clip_indices を
+        source_visible / tree_visible / height_range でさらに絞り込んだ結果で、
+        _update_visible_indices() により書き込み時に再計算・キャッシュされる。
+        ビュー側はこれを読むだけでよい。
+    clip_indices    : dict[int, np.ndarray]            └─ feeds visible_indices
         手動で非表示にしていない点のインデックス（未分類/個体所属を問わず全点が対象）。
         source_id -> インデックス配列。
         ポリゴンクリップのUndo/リセットはこの集合を直接操作する。
-    visible_indices : dict[int, np.ndarray]
-        実際に表示される点のインデックス。clip_indices を
-        source_visible / tree_visible / tree_assignments でさらに絞り込んだ結果で、
-        _update_visible_indices() により書き込み時に再計算・キャッシュされる。
-        ビュー側はこれを読むだけでよい。
-    selectable_indices : dict[int, np.ndarray]
-        ポリゴン選択の対象にできる点のインデックス。visible_indices を
-        source_locked / tree_locked でさらに絞り込んだ結果で、
-        _update_visible_indices() により同時に再計算・キャッシュされる。
-    clip_history    : deque(maxlen=20)        クリップ前の clip_indices を
-                                                積んだスタック（Undo用）
-    tree_visible    : dict[int, bool]
-        tree_id -> 表示/非表示。個体ごとの表示トグル用。
-    source_visible  : dict[int, bool]
+    clip_history    : deque(maxlen=20)                 └─ feeds visible_indices (Undo用)
+        クリップ前の clip_indices を積んだスタック（Undo用）。
+    source_visible  : dict[int, bool]                  └─ feeds visible_indices
         source_id -> 表示/非表示。ソースファイルごとの表示トグル用
         （未分類プールのみに影響し、個体の表示には連動しない）。
-    tree_locked     : dict[int, bool]
-        tree_id -> ロック中か。ロック中の個体の点はselectable_indicesから除外される
-        （表示は変わらず、ポリゴン選択の対象外になるだけ）。
-    source_locked   : dict[int, bool]
-        source_id -> ロック中か。ロック中のソースの未分類点はselectable_indicesから
-        除外される（source_visibleと同様、未分類プールのみに影響）。
-    height_range    : tuple[float, float] | None
+    tree_visible    : dict[int, bool]                  └─ feeds visible_indices
+        tree_id -> 表示/非表示。個体ごとの表示トグル用。
+    height_range    : tuple[float, float] | None       └─ feeds visible_indices
         表示するZ座標の区間 [z_min, z_max]（両端含む）。Noneなら高さによる絞り込み無し。
         clip_indices/tree_visible/source_visibleとは独立した追加フィルタとして
         visible_indices にAND条件で適用される。
+    selectable_indices : dict[int, np.ndarray]         ★ 二次アウトプット
+        ポリゴン選択の対象にできる点のインデックス。visible_indices を
+        source_locked / tree_locked でさらに絞り込んだ結果で、
+        _update_visible_indices() により同時に再計算・キャッシュされる。
+    source_locked   : dict[int, bool]                  └─ feeds selectable_indices
+        source_id -> ロック中か。ロック中のソースの未分類点はselectable_indicesから
+        除外される（source_visibleと同様、未分類プールのみに影響）。
+    tree_locked     : dict[int, bool]                  └─ feeds selectable_indices
+        tree_id -> ロック中か。ロック中の個体の点はselectable_indicesから除外される
+        （表示は変わらず、ポリゴン選択の対象外になるだけ）。
 
 
 データ構造例:
@@ -85,36 +84,29 @@ source_colors = {1: [0.31, 0.76, 0.97], 2: [0.65, 0.84, 0.23]}
 tree_colors = {1: [1.00, 0.55, 0.26]}
 
 view_state = {
-    "clip_indices": {
-        1: np.array([0, 2], dtype=np.int32),  # 1番目の点は非表示
-        2: np.array([0, 1], dtype=np.int32),
-    },
-    "visible_indices": {
+    "visible_indices": {                          # ★ 一次アウトプット
         1: np.array([0, 2], dtype=np.int32),
         2: np.array([0], dtype=np.int32),  # source 2は非表示中
     },
-
-    "selectable_indices": {
-        1: np.array([2], dtype=np.int32),  # 個体1がロック中のため0番目は選択不可
-        2: np.array([0], dtype=np.int32),
+    "clip_indices": {                             # └─ feeds visible
+        1: np.array([0, 2], dtype=np.int32),  # 1番目の点は非表示
+        2: np.array([0, 1], dtype=np.int32),
     },
-
-    "clip_history": deque([
+    "clip_history": deque([                       # └─ feeds visible (Undo)
         {1: np.array([0, 1, 2], dtype=np.int32),
          2: np.array([0, 1], dtype=np.int32)},
         {...},
          ...
     ], maxlen=20),
-
-    "tree_visible": {1: True},
-
-    "source_visible": {1: True},
-
-    "tree_locked": {1: False},
-
-    "source_locked": {1: False, 2: False},
-
-    "height_range": None,
+    "source_visible": {1: True},                  # └─ feeds visible
+    "tree_visible": {1: True},                    # └─ feeds visible
+    "height_range": None,                         # └─ feeds visible
+    "selectable_indices": {                       # ★ 二次アウトプット
+        1: np.array([2], dtype=np.int32),  # 個体1がロック中のため0番目は選択不可
+        2: np.array([0], dtype=np.int32),
+    },
+    "source_locked": {1: False, 2: False},        # └─ feeds selectable
+    "tree_locked": {1: False},                    # └─ feeds selectable
 }
 
 
@@ -174,15 +166,15 @@ class TreeStore:
         self.tree_colors: dict[int, list[float]] = {}    # tree_id -> RGB色
 
         self.view_state: dict = {
-            "visible_indices": {},  # clip_indices, tree_visible, source_visibleの統合結果（都度更新される）
-            "selectable_indices": {},  # visible_indicesをsource_locked/tree_lockedでさらに絞り込んだ結果（都度更新される）
-            "clip_indices": {},
-            "clip_history": deque(maxlen=20),
-            "tree_visible": {},      # tree_id -> 表示/非表示
-            "source_visible": {},    # source_id -> 表示/非表示
-            "tree_locked": {},       # tree_id -> ロック中か
-            "source_locked": {},     # source_id -> ロック中か
-            "height_range": None,    # (z_min, z_max) | None
+            "visible_indices": {},     # ★一次アウトプット: clip+visible flags+height から導出（都度更新）
+            "clip_indices": {},        #   └─ feeds visible: 手動非表示でない点のインデックス
+            "clip_history": deque(maxlen=20),  #   └─ clip_indices の Undo 履歴
+            "source_visible": {},     #   └─ feeds visible: source_id -> 表示/非表示
+            "tree_visible": {},       #   └─ feeds visible: tree_id -> 表示/非表示
+            "height_range": None,     #   └─ feeds visible: (z_min, z_max) | None
+            "selectable_indices": {},  # ★二次アウトプット: visible_indices + lock flags から導出（都度更新）
+            "source_locked": {},      #   └─ feeds selectable: source_id -> ロック中か
+            "tree_locked": {},        #   └─ feeds selectable: tree_id -> ロック中か
         }
 
     # ──────────────────────────────────────

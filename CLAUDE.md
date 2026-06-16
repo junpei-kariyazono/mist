@@ -101,37 +101,9 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
   on `add_source`/`create_tree` and overridable via `set_source_color`/`set_tree_color` (see
   "Color customization" below). Persisted to and restored from `project.json`.
-- `TreeStore.view_state["tree_visible"]: dict[int, bool]` — per-individual show/hide, toggled
-  from the "個体一覧" rows in the right panel.
-- `TreeStore.view_state["source_visible"]: dict[int, bool]` — per-source show/hide, toggled
-  from the "ソースファイル" rows in the right panel. Only affects unclassified points from that
-  source (does not hide that source's already-segmented individual points).
-- `TreeStore.view_state["tree_locked"]: dict[int, bool]` / `TreeStore.view_state["source_locked"]:
-  dict[int, bool]` — per-individual/per-source lock flags, toggled via the `_LockToggle` button
-  in the right panel (left of the `_EyeToggle`). Locking does not affect `visible_indices` (the
-  point stays visible/rendered); it only removes the point from `selectable_indices`, so it
-  cannot be picked up by polygon selection. `source_locked` only affects unclassified points
-  from that source, mirroring `source_visible`. Initialized to `False` in `add_source`,
-  `create_tree`, and `load_segmentation` — never persisted, so every project open/import starts
-  fully unlocked.
-- `TreeStore.view_state["height_range"]: tuple[float, float] | None` — visible Z range
-  `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
-  `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
-  `_update_visible_indices`. Not part of `clip_history` (not undoable, same as
-  `tree_visible`/`source_visible`).
-- `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — indices into
-  `sources[source_id]` that have **not been manually hidden**, regardless of classification
-  (unclassified or belonging to an individual). `clip_by_indices_exclude` (hide selection) and
-  `clip_by_indices_include` (hide everything *outside* the selection) both rewrite this dict
-  without touching `tree_assignments` — hiding works the same whether the selection is
-  unclassified or already part of an individual.
-- `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — snapshots of `clip_indices` for
-  Undo, pushed by `clip_by_indices_exclude` and `clip_by_indices_include`. `create_tree()`
-  clears this deque (you cannot Undo past an individual-creation point — kept simple
-  deliberately).
-- `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — the actual "currently
-  shown/selectable" point set. `_update_visible_indices()` recomputes and caches this from
-  `clip_indices` filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
+- `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — **primary output** (what
+  the view reads). `_update_visible_indices()` recomputes and caches this from `clip_indices`
+  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
   `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`),
   further AND-ed with `height_range` if set. Since `tree_assignments[i]` is either `0` or
   exactly one `tree_id`, a point can never appear in both buckets — no dedup needed. This
@@ -140,12 +112,36 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   `clip_by_indices_exclude`, `clip_by_indices_include`, `undo_clip`, `reset_clip`,
   `create_tree`) — the view layer just reads `visible_indices` directly, no read-time
   computation.
-- `TreeStore.view_state["selectable_indices"]: dict[int, np.ndarray]` — `visible_indices`
-  further filtered to drop points from a locked source (`source_locked`, unclassified points
-  only) or a locked individual (`tree_locked`). Recomputed alongside `visible_indices` in the
-  same `_update_visible_indices()` pass. This is the set `MistApp._on_polygon_selected` uses as
-  its candidate pool, so locked points/individuals cannot be selected even though they remain
-  visible.
+- `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — feeds `visible_indices`.
+  Indices into `sources[source_id]` that have **not been manually hidden**, regardless of
+  classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (hide
+  selection) and `clip_by_indices_include` (hide everything *outside* the selection) both rewrite
+  this dict without touching `tree_assignments` — hiding works the same whether the selection is
+  unclassified or already part of an individual.
+- `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — feeds `visible_indices` (Undo).
+  Snapshots of `clip_indices`, pushed by `clip_by_indices_exclude` and `clip_by_indices_include`.
+  `create_tree()` clears this deque (you cannot Undo past an individual-creation point — kept
+  simple deliberately).
+- `TreeStore.view_state["source_visible"]: dict[int, bool]` — feeds `visible_indices`.
+  Per-source show/hide, toggled from the "ソースファイル" rows in the right panel. Only affects
+  unclassified points from that source (does not hide that source's already-segmented individual
+  points).
+- `TreeStore.view_state["tree_visible"]: dict[int, bool]` — feeds `visible_indices`.
+  Per-individual show/hide, toggled from the "個体一覧" rows in the right panel.
+- `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`.
+  Visible Z range `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
+  `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
+  `_update_visible_indices`. Not part of `clip_history` (not undoable).
+- `TreeStore.view_state["selectable_indices"]: dict[int, np.ndarray]` — **secondary output**
+  (what polygon selection reads). `visible_indices` further filtered to drop points from a locked
+  source (`source_locked`, unclassified points only) or a locked individual (`tree_locked`).
+  Recomputed alongside `visible_indices` in the same `_update_visible_indices()` pass.
+- `TreeStore.view_state["source_locked"]: dict[int, bool]` — feeds `selectable_indices`.
+  Per-source lock flag, toggled via the `_LockToggle` button. Only affects unclassified points,
+  mirroring `source_visible`. Initialized to `False` — never persisted.
+- `TreeStore.view_state["tree_locked"]: dict[int, bool]` — feeds `selectable_indices`.
+  Per-individual lock flag. Locking does not affect `visible_indices` (the point stays rendered);
+  it only removes the point from `selectable_indices`. Initialized to `False` — never persisted.
 - `TreeStore.unclassified_percent() -> dict[int, float]` — `source_id -> %` of that source's
   points with `tree_assignments == 0`, shown next to each source row in `RightPanel`.
 
