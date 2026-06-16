@@ -64,6 +64,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
+POINT_SIZE = 1
 
 
 class MistApp(QMainWindow):
@@ -368,7 +369,7 @@ class MistApp(QMainWindow):
             unclassified = non_sel[non_sel_ids == 0]
             if len(unclassified) > 0:
                 self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified],
-                                      self.store.source_colors[source_id], point_size=1.5)
+                                      self.store.source_colors[source_id], point_size=POINT_SIZE)
 
             for tree_id in self.store.tree_names:
                 idx = non_sel[non_sel_ids == tree_id]
@@ -380,10 +381,10 @@ class MistApp(QMainWindow):
 
         for tree_id, parts in tree_parts.items():
             color = self.store.tree_colors[tree_id]
-            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=1.5)
+            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=POINT_SIZE)
 
         if sel_parts:
-            self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=2.0)
+            self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
 
     # ──────────────────────────────────────
     # ハンドラ
