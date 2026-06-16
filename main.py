@@ -611,6 +611,8 @@ class MistApp(QMainWindow):
             self.scene.cancel_polygon_selection()
             self.scene.cancel_center_pick_mode()
             self.panel.reset_center_pick_button()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
 
