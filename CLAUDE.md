@@ -292,3 +292,14 @@ selectable point (`TreeStore.view_state["visible_indices"]`, within `CENTER_PICK
 and calls `set_camera_center()`. While the camera is being rotated/panned/zoomed, a small yellow
 pivot marker is shown at `view.camera.center` (CloudCompare-style); it's hidden again during
 polygon/center-pick mode or once the camera is idle (via a `Timer` on wheel events).
+
+### Keyboard
+
+`MistApp.keyPressEvent` owns all keyboard handling. Currently only Escape is mapped: it cancels
+polygon selection (`PointCloudScene.cancel_polygon_selection`) and center-pick mode
+(`cancel_center_pick_mode`), then calls `event.accept()` + `return` to stop Qt event propagation.
+
+`SceneCanvas` is created with `keys=None` (not `keys='interactive'`). Vispy's `'interactive'`
+preset automatically binds Escape → `canvas.close()` at the Vispy event level, which fires
+before Qt's propagation and causes the 3D view to disappear. `keys=None` disables all Vispy
+built-in key bindings, leaving full control to Qt's `keyPressEvent`.
