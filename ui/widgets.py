@@ -149,14 +149,35 @@ class _LockToggle(QPushButton):
         self.setIcon(self._ICON_LOCKED if checked else self._ICON_UNLOCKED)
 
 
-def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget, extra_text: str | None = None) -> QWidget:
+class _ClickableLabel(QLabel):
+    """クリックすると `clicked` を発火するラベル。"""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+
+def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget,
+                   extra_text: str | None = None,
+                   on_name_click: "Callable | None" = None) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addWidget(lock_toggle)
     layout.addWidget(toggle)
     layout.addWidget(swatch)
-    layout.addWidget(QLabel(label_text))
+    if on_name_click is not None:
+        name_label = _ClickableLabel(label_text)
+        name_label.clicked.connect(on_name_click)
+    else:
+        name_label = QLabel(label_text)
+    layout.addWidget(name_label)
     layout.addStretch()
     if extra_text is not None:
         extra_label = QLabel(extra_text)

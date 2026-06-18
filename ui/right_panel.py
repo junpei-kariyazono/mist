@@ -49,14 +49,20 @@ class RightPanel(QWidget):
     sig_source_visibility    = pyqtSignal(int, bool)   # (source_id, visible)
     sig_source_color_changed = pyqtSignal(int, list)   # (source_id, color[r,g,b])
     sig_source_lock_changed   = pyqtSignal(int, bool)  # (source_id, locked)
+    sig_source_highlighted    = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
     sig_tree_visibility       = pyqtSignal(int, bool)  # (tree_id, visible)
     sig_tree_color_changed    = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
     sig_tree_lock_changed     = pyqtSignal(int, bool)  # (tree_id, locked)
+    sig_tree_highlighted      = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
     sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedWidth(220)
+        self._highlighted_source_id: int | None = None
+        self._highlighted_tree_id: int | None = None
+        self._source_rows: dict[int, QWidget] = {}
+        self._tree_rows: dict[int, QWidget] = {}
         self._setup_ui()
 
     def _setup_ui(self):
@@ -126,6 +132,7 @@ class RightPanel(QWidget):
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool]):
         _clear_layout(self._source_layout)
+        self._source_rows = {}
         for source_id, name in source_names.items():
             lock = _LockToggle(checked=source_locked.get(source_id, False))
             lock.toggled.connect(
@@ -142,12 +149,17 @@ class RightPanel(QWidget):
                 )
             )
             pct_text = f"{unclassified_pct.get(source_id, 0):.0f}%"
-            self._source_layout.addWidget(_make_list_row(lock, toggle, name, swatch, extra_text=pct_text))
+            row = _make_list_row(lock, toggle, name, swatch, extra_text=pct_text,
+                                  on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
+            self._source_rows[source_id] = row
+            self._source_layout.addWidget(row)
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
                           tree_locked: dict[int, bool]):
         _clear_layout(self._tree_layout)
+        self._tree_rows = {}
         for tree_id, name in tree_names.items():
             lock = _LockToggle(checked=tree_locked.get(tree_id, False))
             lock.toggled.connect(
@@ -163,5 +175,35 @@ class RightPanel(QWidget):
                     sw, lambda c: self.sig_tree_color_changed.emit(tid, c)
                 )
             )
-            self._tree_layout.addWidget(_make_list_row(lock, toggle, name, swatch))
+            row = _make_list_row(lock, toggle, name, swatch,
+                                  on_name_click=lambda tid=tree_id: self._on_tree_name_clicked(tid))
+            self._tree_rows[tree_id] = row
+            self._tree_layout.addWidget(row)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
         self._tree_layout.addStretch()
+
+    def _on_source_name_clicked(self, sid: int):
+        if self._highlighted_source_id == sid:
+            self._highlighted_source_id = None
+            self.sig_source_highlighted.emit(-1)
+        else:
+            self._highlighted_source_id = sid
+            self._highlighted_tree_id = None
+            self.sig_source_highlighted.emit(sid)
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+
+    def _on_tree_name_clicked(self, tid: int):
+        if self._highlighted_tree_id == tid:
+            self._highlighted_tree_id = None
+            self.sig_tree_highlighted.emit(-1)
+        else:
+            self._highlighted_tree_id = tid
+            self._highlighted_source_id = None
+            self.sig_tree_highlighted.emit(tid)
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+
+    def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
+        for rid, row in rows.items():
+            row.setStyleSheet("background-color: #2d3d2d;" if rid == highlighted_id else "")

@@ -64,6 +64,8 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
+POINT_SIZE = 1
+HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 
 
 class MistApp(QMainWindow):
@@ -77,6 +79,8 @@ class MistApp(QMainWindow):
         self._selected: dict[int, np.ndarray] = {}  # source_id -> 選択中インデックス
         self.project_folder: Path | None = None
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
+        self._highlighted_source_id: int | None = None
+        self._highlighted_tree_id: int | None = None
 
         self._setup_ui()
 
@@ -150,9 +154,11 @@ class MistApp(QMainWindow):
         rp.sig_source_visibility.connect(self._on_source_visibility)
         rp.sig_source_color_changed.connect(self._on_source_color_changed)
         rp.sig_source_lock_changed.connect(self._on_source_lock_changed)
+        rp.sig_source_highlighted.connect(self._on_source_highlighted)
         rp.sig_tree_visibility.connect(self._on_tree_visibility)
         rp.sig_tree_color_changed.connect(self._on_tree_color_changed)
         rp.sig_tree_lock_changed.connect(self._on_tree_lock_changed)
+        rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_export_points.connect(self._on_export_points)
 
     # ──────────────────────────────────────
@@ -367,8 +373,9 @@ class MistApp(QMainWindow):
 
             unclassified = non_sel[non_sel_ids == 0]
             if len(unclassified) > 0:
+                color = HIGHLIGHT_COLOR if source_id == self._highlighted_source_id else self.store.source_colors[source_id]
                 self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified],
-                                      self.store.source_colors[source_id], point_size=1.5)
+                                      color, point_size=POINT_SIZE)
 
             for tree_id in self.store.tree_names:
                 idx = non_sel[non_sel_ids == tree_id]
@@ -379,11 +386,11 @@ class MistApp(QMainWindow):
                 sel_parts.append(self.store.sources[source_id][sel])
 
         for tree_id, parts in tree_parts.items():
-            color = self.store.tree_colors[tree_id]
-            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=1.5)
+            color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
+            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=POINT_SIZE)
 
         if sel_parts:
-            self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=2.0)
+            self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
 
     # ──────────────────────────────────────
     # ハンドラ
@@ -515,6 +522,16 @@ class MistApp(QMainWindow):
     def _on_tree_lock_changed(self, tree_id: int, locked: bool):
         self.store.set_tree_locked(tree_id, locked)
 
+    def _on_source_highlighted(self, sid: int):
+        self._highlighted_source_id = sid if sid >= 1 else None
+        self._highlighted_tree_id = None
+        self._redraw()
+
+    def _on_tree_highlighted(self, tid: int):
+        self._highlighted_tree_id = tid if tid >= 1 else None
+        self._highlighted_source_id = None
+        self._redraw()
+
     def _on_height_range_changed(self, z_min: float, z_max: float):
         self.store.set_height_range((z_min, z_max))
         self._selected = {}
@@ -594,6 +611,8 @@ class MistApp(QMainWindow):
             self.scene.cancel_polygon_selection()
             self.scene.cancel_center_pick_mode()
             self.panel.reset_center_pick_button()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
 

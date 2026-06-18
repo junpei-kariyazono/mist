@@ -95,7 +95,7 @@ class PointCloudScene:
         self.on_center_pick = on_center_pick
 
         self.canvas = SceneCanvas(
-            keys='interactive',
+            keys=None,
             bgcolor='#1a1a1a',
             show=False,
         )
