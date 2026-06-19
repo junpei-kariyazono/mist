@@ -24,8 +24,9 @@ from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QLabel,
     QPushButton, QFrame,
     QMenu, QWidgetAction, QGridLayout,
+    QLineEdit,
 )
-from PyQt5.QtCore import Qt, QSize, pyqtSignal
+from PyQt5.QtCore import Qt, QSize, QEvent, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor
 
 from core.tree_store import PALETTE_COLORS
@@ -150,9 +151,10 @@ class _LockToggle(QPushButton):
 
 
 class _ClickableLabel(QLabel):
-    """クリックすると `clicked` を発火するラベル。"""
+    """クリックすると `clicked`、ダブルクリックすると `double_clicked` を発火するラベル。"""
 
     clicked = pyqtSignal()
+    double_clicked = pyqtSignal()
 
     def __init__(self, text: str):
         super().__init__(text)
@@ -162,17 +164,88 @@ class _ClickableLabel(QLabel):
         if event.button() == Qt.LeftButton:
             self.clicked.emit()
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.double_clicked.emit()
+
+
+class _InlineEditLabel(QWidget):
+    """シングルクリックで `clicked`、ダブルクリックでインライン編集を開始するラベル。
+    Enter またはフォーカス外れで確定（`name_changed` を発火）、ESC でキャンセル。"""
+
+    clicked = pyqtSignal()
+    name_changed = pyqtSignal(str)
+
+    def __init__(self, text: str):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self._text = text
+        self._cancelled = False
+
+        self._label = _ClickableLabel(text)
+        self._edit = QLineEdit(text)
+        self._edit.hide()
+
+        layout.addWidget(self._label)
+        layout.addWidget(self._edit)
+
+        self._label.clicked.connect(self.clicked.emit)
+        self._label.double_clicked.connect(self._start_edit)
+        self._edit.returnPressed.connect(self._confirm_edit)
+        self._edit.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self._edit:
+            if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+                self._cancel_edit()
+                return True
+            if event.type() == QEvent.FocusOut:
+                self._confirm_edit()
+        return super().eventFilter(obj, event)
+
+    def _start_edit(self):
+        self._cancelled = False
+        self._edit.setText(self._text)
+        self._edit.selectAll()
+        self._label.hide()
+        self._edit.show()
+        self._edit.setFocus()
+
+    def _confirm_edit(self):
+        if self._cancelled or not self._edit.isVisible():
+            return
+        new_name = self._edit.text().strip()
+        self._edit.hide()
+        self._label.show()
+        if new_name and new_name != self._text:
+            self._text = new_name
+            self._label.setText(new_name)
+            self.name_changed.emit(new_name)
+
+    def _cancel_edit(self):
+        self._cancelled = True
+        self._edit.hide()
+        self._label.show()
+
 
 def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget,
                    extra_text: str | None = None,
-                   on_name_click: "Callable | None" = None) -> QWidget:
+                   on_name_click: "Callable | None" = None,
+                   on_name_change: "Callable | None" = None) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addWidget(lock_toggle)
     layout.addWidget(toggle)
     layout.addWidget(swatch)
-    if on_name_click is not None:
+    if on_name_change is not None:
+        name_label = _InlineEditLabel(label_text)
+        if on_name_click is not None:
+            name_label.clicked.connect(on_name_click)
+        name_label.name_changed.connect(on_name_change)
+    elif on_name_click is not None:
         name_label = _ClickableLabel(label_text)
         name_label.clicked.connect(on_name_click)
     else:

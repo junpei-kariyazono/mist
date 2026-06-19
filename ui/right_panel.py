@@ -53,6 +53,7 @@ class RightPanel(QWidget):
     sig_tree_visibility       = pyqtSignal(int, bool)  # (tree_id, visible)
     sig_tree_color_changed    = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
     sig_tree_lock_changed     = pyqtSignal(int, bool)  # (tree_id, locked)
+    sig_tree_renamed          = pyqtSignal(int, str)   # (tree_id, new_name)
     sig_tree_highlighted      = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
     sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
 
@@ -176,7 +177,8 @@ class RightPanel(QWidget):
                 )
             )
             row = _make_list_row(lock, toggle, name, swatch,
-                                  on_name_click=lambda tid=tree_id: self._on_tree_name_clicked(tid))
+                                  on_name_click=lambda tid=tree_id: self._on_tree_name_clicked(tid),
+                                  on_name_change=lambda new, tid=tree_id: self.sig_tree_renamed.emit(tid, new))
             self._tree_rows[tree_id] = row
             self._tree_layout.addWidget(row)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)

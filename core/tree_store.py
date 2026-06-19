@@ -324,6 +324,9 @@ class TreeStore:
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
 
+    def rename_tree(self, tree_id: int, new_name: str):
+        self.tree_names[tree_id] = new_name
+
     # ──────────────────────────────────────
     # プロジェクト読込
     # ──────────────────────────────────────
