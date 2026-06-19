@@ -14,8 +14,8 @@ python main.py [optional_project_folder_path]
 ```
 
 If a folder path is passed, it is opened as a project automatically on startup (calls
-`_open_project` after the window is shown). Otherwise use the "プロジェクトを開く" button to
-pick or create a project folder, then "LASをインポート" to add `.las`/`.laz` source files to it.
+`_open_project` after the window is shown). Otherwise use the "Open Project" button to
+pick or create a project folder, then "Import LAS" to add `.las`/`.laz` source files to it.
 
 Dependencies (no requirements.txt present — installed in `.venv`): `PyQt5`, `vispy`, `numpy`,
 `laspy`. There is no test suite, lint config, or build step in this repo.
@@ -33,16 +33,21 @@ core/
   tree_store.py - TreeStore: holds point cloud data, per-point tree assignment, and
                   visibility/clip state
 ui/
-  left_panel.py - LeftPanel: left sidebar (open project, import LAS, polygon/clip/create-tree/
-             center-pick buttons, height clip group), communicates upward only via pyqtSignal
+  left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
+             QPushButton with icon-left (Open Project / Save Project / Import LAS / Set Pivot).
+             "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
+             layout with QSizePolicy.Ignored for equal widths): Start / Clear Selection, Clip In /
+             Clip Out, Undo / Reset View, Create Tree. Module-level _svg_icon() / _png_icon() helpers
+             load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
              picker, and a name — source rows also show their unclassified-point percentage)
              plus a single "点群をLAS出力" export button; lists sit in a QSplitter for resizable
              vertical allocation, communicates upward only via pyqtSignal
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
-             _load_icon, _make_list_row, _clear_layout, _make_separator) used by both
-             side panels
+             _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
+             _ClickableLabel, _InlineEditLabel) used by both side panels.
+             _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn to colorize Tabler SVG assets.
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from RightPanel's export
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
@@ -62,7 +67,7 @@ array under the key `xyz`), and `trees/<source_id>.npz` (each holding that sourc
 `TreeStore` uses its `PALETTE_COLORS`-based defaults. `core/project_io.py` is the only module
 that reads/writes this layout.
 
-- "プロジェクトを開く" → `MistApp._on_open_project` picks/creates a folder and calls
+- "Open Project" → `MistApp._on_open_project` picks/creates a folder and calls
   `_open_project(folder)`: rebuilds `TreeStore` from scratch, loading each source's `xyz` from
   `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids,
   including default `source_colors` from `PALETTE_COLORS`), then
@@ -71,14 +76,15 @@ that reads/writes this layout.
   Finally `TreeStore.apply_saved_colors(source_colors, tree_colors)` overwrites those defaults
   with any colors saved in `project.json`. `view_state` (visibility/clip state) is **not**
   persisted — every project open starts with everything visible and an empty clip history.
-- "LASをインポート" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
+- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
   otherwise), reads selected `.las`/`.laz` via `load_las`, calls `TreeStore.add_source` to get a
   new `source_id`, writes `sources/<id>.npz` via `project_io.save_source_xyz`, and rewrites
   `project.json` via `project_io.save_project_meta`.
-- "プロジェクトを保存" → `MistApp._on_save_project` writes `tree_names`, `source_colors`, and
+- "Save Project" → `MistApp._on_save_project` writes `tree_names`, `source_colors`, and
   `tree_colors` to `project.json` via `project_io.save_project_meta` and each source's
   `tree_assignments` to `trees/<id>.npz` via `project_io.save_tree_assignments`. This is the
-  only way segmentation results (and color customizations) are persisted.
+  only way segmentation results (and color customizations) are persisted. Tree name renames
+  are additionally auto-saved immediately via `MistApp._on_tree_renamed`.
 
 ### Data model
 
@@ -165,12 +171,12 @@ touching selection logic:
      `self._selected` via `np.union1d` (so multiple polygons add to the selection instead of
      replacing it).
    - Calls `MistApp._redraw()` to re-render.
-4. "選択範囲を非表示" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
+4. "Clip In" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
    removes selected indices from `clip_indices` (snapshotting prior state onto
    `clip_history` for Undo, then recomputing `visible_indices`) → `_redraw()`.
    `tree_assignments` is never touched by this, so hiding part of an already-segmented
    individual just hides those points without losing their assignment.
-5. "選択範囲外を非表示" → `MistApp._on_hide_outside_selection` →
+5. "Clip Out" → `MistApp._on_hide_outside_selection` →
    `TreeStore.clip_by_indices_include` is the inverse: it sets `clip_indices` to **only**
    the selected indices (everything else in `clip_indices` becomes hidden), with the same
    Undo-snapshot/`_update_visible_indices`/`_redraw()` sequence as step 4.
@@ -180,7 +186,7 @@ touching selection logic:
 
 ### Individual (tree) creation flow
 
-- "個体を作成" button → `MistApp._on_create_tree`: prompts for a name via `QInputDialog`
+- "Create Tree" button → `MistApp._on_create_tree`: prompts for a name via `QInputDialog`
   (defaulting to `tree_{NNN}`), then calls `TreeStore.create_tree(name, self._selected)`.
 - `TreeStore.create_tree`: assigns `tree_id = len(tree_names) + 1`, sets
   `tree_assignments[src][idx] = tree_id` for every selected point, registers `tree_names[tree_id]` and
@@ -196,12 +202,19 @@ touching selection logic:
   `MistApp._on_tree_visibility` calls `TreeStore.set_tree_visible(tree_id, visible)` (updates
   `view_state["tree_visible"]` and recomputes `visible_indices`/`selectable_indices`), resets
   `self._selected`, and refreshes the scene.
+- Double-clicking a name label in the "個体一覧" list starts inline editing (`_InlineEditLabel`
+  in `ui/widgets.py`): the label is replaced by a `QLineEdit` pre-filled with the current name.
+  Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
+  → `MistApp._on_tree_renamed` → `TreeStore.rename_tree` + `project_io.save_project_meta`);
+  ESC cancels with no change. Empty or whitespace-only input is ignored.
 
 ### Color customization
 
 - Each row in `RightPanel`'s source/individual lists (built by `update_sources`/
   `update_tree_list`) shows a `_LockToggle` lock button, an `_EyeToggle` visibility button, and a
-  `_ColorSwatch` for `source_colors[source_id]` / `tree_colors[tree_id]`.
+  `_ColorSwatch` for `source_colors[source_id]` / `tree_colors[tree_id]`. Individual rows use
+  `_InlineEditLabel` for the name (double-click to rename — see "Individual (tree) creation flow"
+  above); source rows use `_ClickableLabel` (highlight-only, no rename).
 - Clicking a swatch opens `_show_palette_popup` (a popup grid of the 10 `PALETTE_COLORS`).
   Picking a color emits `sig_source_color_changed(source_id, color)` /
   `sig_tree_color_changed(tree_id, color)` → `MistApp._on_source_color_changed` /
@@ -218,9 +231,9 @@ touching selection logic:
 
 ### Height clip
 
-The "高さクリップ" group in the side panel has Z min/Z max `QSlider`s (each with a label
+The "Height Clip" group in the side panel has Z min/Z max `QSlider`s (each with a label
 showing the current value, internally scaled to integers via `HEIGHT_SLIDER_SCALE=100`) plus
-"適用" (apply) and "解除" (reset) buttons. The two sliders clamp each other — moving the min
+"Apply" and "Reset" buttons. The two sliders clamp each other — moving the min
 slider above the max slider's value (or vice versa) drags the other slider along to keep
 min <= max.
 
@@ -228,9 +241,9 @@ min <= max.
   the combined Z range of all loaded sources, which stores `self._z_bounds = (z_min, z_max)`,
   sets each slider's range to the full data range, sets both sliders to that full range, and
   updates the value labels (does not emit `sig_height_range_changed`).
-- "適用" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
+- "Apply" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
   `TreeStore.set_height_range((z_min, z_max))`, then clears `self._selected` and redraws.
-- "解除" → `LeftPanel._on_height_reset_clicked` emits `sig_height_range_reset` →
+- "Reset" → `LeftPanel._on_height_reset_clicked` emits `sig_height_range_reset` →
   `MistApp._on_height_range_reset` → `TreeStore.set_height_range(None)`, then clears
   `self._selected` and redraws; it also calls `set_height_bounds(*self._z_bounds)` to reset
   both sliders back to the full data range.
@@ -283,7 +296,7 @@ to panning (computed manually from azimuth/elevation) while left-drag remains th
 turntable rotation. Left-click/right-click are also overloaded for polygon-selection vertex
 add/confirm when in polygon mode — `view.camera.interactive` is toggled to avoid conflicts.
 
-"回転中心を設定" button → `start_center_pick_mode()`: the next left-click finds the nearest
+"Set Pivot" button → `start_center_pick_mode()`: the next left-click finds the nearest
 selectable point (`TreeStore.view_state["visible_indices"]`, within `CENTER_PICK_RADIUS_PX`)
 and calls `set_camera_center()`. While the camera is being rotated/panned/zoomed, a small yellow
 pivot marker is shown at `view.camera.center` (CloudCompare-style); it's hidden again during
