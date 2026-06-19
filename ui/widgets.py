@@ -9,6 +9,7 @@ _make_separator  ：　区切り線(QFrame)を生成
 _ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
 _show_palette_popup：　PALETTE_COLORSの10色から選ぶポップアップを表示する
 _load_icon       ：　assets/配下のPNGアイコンを読み込み、UIに合う色へ着色する
+_load_svg_icon   ：　assets/配下のSVGアイコンを読み込み、指定色で塗ったQIconを返す
 _EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
 _LockToggle      ：　鍵アイコンでロック状態を切り替えるトグルボタン(QPushButton)
 _make_list_row   ：　ロックトグル＋表示トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
@@ -26,8 +27,9 @@ from PyQt5.QtWidgets import (
     QMenu, QWidgetAction, QGridLayout,
     QLineEdit,
 )
-from PyQt5.QtCore import Qt, QSize, QEvent, pyqtSignal
+from PyQt5.QtCore import Qt, QSize, QEvent, QRectF, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor
+from PyQt5.QtSvg import QSvgRenderer
 
 from core.tree_store import PALETTE_COLORS
 
@@ -96,6 +98,26 @@ def _load_icon(filename: str, color: QColor) -> QIcon:
     painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
     painter.fillRect(colored.rect(), color)
     painter.end()
+
+    return QIcon(colored)
+
+
+def _load_svg_icon(filename: str, color: QColor, size: int = 20) -> QIcon:
+    """assets/<filename> (SVG) を読み込み、指定色で塗ったQIconを返す。"""
+    renderer = QSvgRenderer(str(_ASSETS_DIR / filename))
+    src = QPixmap(size, size)
+    src.fill(Qt.transparent)
+    painter = QPainter(src)
+    renderer.render(painter, QRectF(0, 0, size, size))
+    painter.end()
+
+    colored = QPixmap(size, size)
+    colored.fill(Qt.transparent)
+    painter2 = QPainter(colored)
+    painter2.drawPixmap(0, 0, src)
+    painter2.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    painter2.fillRect(colored.rect(), color)
+    painter2.end()
 
     return QIcon(colored)
 

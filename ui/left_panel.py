@@ -2,11 +2,10 @@
 left_panel.py
 =============
 左サイドパネル（最小構成）。
-- プロジェクトを開く
-- LASをインポート
-- ポリゴン選択ボタン
-- クリップ操作（Undo / リセット）
-- 高さクリップ
+- Open Project / Save Project / Import LAS
+- Camera: Set Pivot
+- Selection & Clip: polygon selection, clip in/out, create tree, clear selection, undo, reset
+- Height Clip: Z min/max sliders with Apply/Reset
 
 ソースファイル一覧・個体一覧・個体出力は ui/right_panel.py の RightPanel に分離されている。
 
@@ -38,16 +37,32 @@ LeftPanel._on_center_pick_clicked：　回転中心設定ボタン押下時の�
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QGroupBox, QSlider,
+    QPushButton, QToolButton, QGroupBox, QSlider, QSizePolicy,
 )
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import Qt, QSize, pyqtSignal
+from PyQt5.QtGui import QIcon, QColor
 
-from ui.widgets import _make_separator
+from ui.widgets import _make_separator, _load_svg_icon
 
 # 高さクリップスライダーの整数値変換係数（小数点2桁相当）
 HEIGHT_SLIDER_SCALE = 100
+
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+_ICON_COLOR = QColor("#ddd")  # Tabler SVG アイコン用のUI基調色
+
+
+def _svg_icon(name: str) -> QIcon:
+    """assets/ti-<name>.svg を _ICON_COLOR で塗ったQIconを返す。"""
+    return _load_svg_icon(f"ti-{name}.svg", _ICON_COLOR, size=20)
+
+
+def _png_icon(name: str) -> QIcon:
+    """assets/<name>.png を元色のままQIconで返す。"""
+    return QIcon(str(_ASSETS_DIR / f"{name}.png"))
 
 
 class LeftPanel(QWidget):
@@ -90,15 +105,24 @@ class LeftPanel(QWidget):
         layout.addWidget(_make_separator())
 
         # ── プロジェクト ──
-        btn_open = QPushButton("プロジェクトを開く")
+        btn_open = QPushButton("Open Project")
+        btn_open.setIcon(_svg_icon("folder-open"))
+        btn_open.setIconSize(QSize(20, 20))
+        btn_open.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
         btn_open.clicked.connect(self.sig_open_project.emit)
         layout.addWidget(btn_open)
 
-        btn_save = QPushButton("プロジェクトを保存")
+        btn_save = QPushButton("Save Project")
+        btn_save.setIcon(_svg_icon("device-floppy"))
+        btn_save.setIconSize(QSize(20, 20))
+        btn_save.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
         btn_save.clicked.connect(self.sig_save_project.emit)
         layout.addWidget(btn_save)
 
-        btn_import = QPushButton("LASをインポート")
+        btn_import = QPushButton("Import LAS")
+        btn_import.setIcon(_svg_icon("file-import"))
+        btn_import.setIconSize(QSize(20, 20))
+        btn_import.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
         btn_import.clicked.connect(self.sig_import_las.emit)
         layout.addWidget(btn_import)
 
@@ -128,55 +152,100 @@ class LeftPanel(QWidget):
         layout.addWidget(self._lbl_status)
 
     def _make_clip_group(self) -> QGroupBox:
-        group = QGroupBox("ポリゴン選択・クリップ")
+        group = QGroupBox("Selection && Clip")
         layout = QVBoxLayout(group)
         layout.setSpacing(6)
 
-        self._btn_polygon = QPushButton("ポリゴン選択開始")
+        def _clip_tool_btn() -> QToolButton:
+            btn = QToolButton()
+            btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            btn.setIconSize(QSize(24, 24))
+            btn.setFixedHeight(54)
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            return btn
+
+        self._btn_polygon = _clip_tool_btn()
+        self._btn_polygon.setText("Start")
+        self._btn_polygon.setIcon(_png_icon("start_selection"))
         self._btn_polygon.setStyleSheet(
             "background-color: #1e4d1e; font-weight: bold;"
         )
         self._btn_polygon.clicked.connect(self._on_polygon_clicked)
-        layout.addWidget(self._btn_polygon)
 
-        self._btn_hide = QPushButton("選択範囲を非表示")
+        self._btn_clear_selection = _clip_tool_btn()
+        self._btn_clear_selection.setText("Deselect")
+        self._btn_clear_selection.setIcon(_png_icon("cancel_selection"))
+        self._btn_clear_selection.setEnabled(False)
+        self._btn_clear_selection.clicked.connect(self.sig_clear_selection.emit)
+
+        row_start_clear = QHBoxLayout()
+        row_start_clear.addWidget(self._btn_polygon, 1)
+        row_start_clear.addWidget(self._btn_clear_selection, 1)
+        layout.addLayout(row_start_clear)
+
+        self._btn_hide = _clip_tool_btn()
+        self._btn_hide.setText("Clip In")
+        self._btn_hide.setIcon(_png_icon("clip_in"))
         self._btn_hide.setEnabled(False)
         self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
-        layout.addWidget(self._btn_hide)
 
-        self._btn_hide_outside = QPushButton("選択範囲外を非表示")
+        self._btn_hide_outside = _clip_tool_btn()
+        self._btn_hide_outside.setText("Clip Out")
+        self._btn_hide_outside.setIcon(_png_icon("clip_out"))
         self._btn_hide_outside.setEnabled(False)
         self._btn_hide_outside.clicked.connect(self.sig_hide_outside_selection.emit)
-        layout.addWidget(self._btn_hide_outside)
 
-        self._btn_create_tree = QPushButton("個体を作成")
+        row_clip = QHBoxLayout()
+        row_clip.addWidget(self._btn_hide, 1)
+        row_clip.addWidget(self._btn_hide_outside, 1)
+        layout.addLayout(row_clip)
+
+        btn_undo = _clip_tool_btn()
+        btn_undo.setText("Undo")
+        btn_undo.setIcon(_svg_icon("arrow-back-up"))
+        btn_undo.clicked.connect(self.sig_clip_undo.emit)
+
+        btn_reset = _clip_tool_btn()
+        btn_reset.setText("Reset")
+        btn_reset.setIcon(_svg_icon("refresh"))
+        btn_reset.clicked.connect(self.sig_clip_reset.emit)
+
+        row_undo_reset = QHBoxLayout()
+        row_undo_reset.addWidget(btn_undo, 1)
+        row_undo_reset.addWidget(btn_reset, 1)
+        layout.addLayout(row_undo_reset)
+
+        self._btn_create_tree = _clip_tool_btn()
+        self._btn_create_tree.setText("Create Tree")
+        self._btn_create_tree.setIcon(_png_icon("export_tree"))
         self._btn_create_tree.setEnabled(False)
         self._btn_create_tree.clicked.connect(self.sig_create_tree.emit)
         layout.addWidget(self._btn_create_tree)
 
-        self._btn_clear_selection = QPushButton("選択を解除")
-        self._btn_clear_selection.setEnabled(False)
-        self._btn_clear_selection.clicked.connect(self.sig_clear_selection.emit)
-        layout.addWidget(self._btn_clear_selection)
-
-        btn_row = QHBoxLayout()
-        btn_undo = QPushButton("← Undo")
-        btn_undo.clicked.connect(self.sig_clip_undo.emit)
-        btn_reset = QPushButton("全表示に戻す")
-        btn_reset.clicked.connect(self.sig_clip_reset.emit)
-        btn_row.addWidget(btn_undo)
-        btn_row.addWidget(btn_reset)
-        layout.addLayout(btn_row)
+        group.setStyleSheet("""
+            QToolButton {
+                background-color: #2d2d2d;
+                border: 1px solid #555;
+                border-radius: 3px;
+                color: #ddd;
+                padding: 4px 2px;
+            }
+            QToolButton:hover   { background-color: #3a3a3a; }
+            QToolButton:pressed { background-color: #444; }
+            QToolButton:disabled { color: #555; border-color: #444; }
+        """)
 
         return group
 
     def _make_camera_group(self) -> QGroupBox:
-        group = QGroupBox("カメラ")
+        group = QGroupBox("Camera")
         layout = QVBoxLayout(group)
 
-        self._btn_center_pick = QPushButton("回転中心を設定")
+        self._btn_center_pick = QPushButton("Set Center")
+        self._btn_center_pick.setIcon(_svg_icon("focus-2"))
+        self._btn_center_pick.setIconSize(QSize(20, 20))
         self._btn_center_pick.setStyleSheet(
-            "background-color: #1e3a4d; font-weight: bold;"
+            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_center_pick.clicked.connect(self._on_center_pick_clicked)
         layout.addWidget(self._btn_center_pick)
@@ -184,7 +253,7 @@ class LeftPanel(QWidget):
         return group
 
     def _make_height_clip_group(self) -> QGroupBox:
-        group = QGroupBox("高さクリップ")
+        group = QGroupBox("Height Clip")
         layout = QVBoxLayout(group)
         layout.setSpacing(6)
 
@@ -204,14 +273,14 @@ class LeftPanel(QWidget):
         self._slider_z_max.valueChanged.connect(self._on_z_max_slider_changed)
 
         btn_row = QHBoxLayout()
-        btn_apply = QPushButton("適用")
+        btn_apply = QPushButton("Apply")
         btn_apply.clicked.connect(
             lambda: self.sig_height_range_changed.emit(
                 self._slider_z_min.value() / HEIGHT_SLIDER_SCALE,
                 self._slider_z_max.value() / HEIGHT_SLIDER_SCALE,
             )
         )
-        btn_reset = QPushButton("解除")
+        btn_reset = QPushButton("Reset")
         btn_reset.clicked.connect(self._on_height_reset_clicked)
         btn_row.addWidget(btn_apply)
         btn_row.addWidget(btn_reset)
@@ -279,7 +348,7 @@ class LeftPanel(QWidget):
         self._btn_polygon.setStyleSheet(
             "background-color: #4d1e1e; font-weight: bold;"
         )
-        self._btn_polygon.setText("選択中... (Escでキャンセル)")
+        self._btn_polygon.setText("Selecting... (Esc to cancel)")
         self.sig_polygon_select.emit()
 
     def reset_polygon_button(self):
@@ -287,18 +356,18 @@ class LeftPanel(QWidget):
         self._btn_polygon.setStyleSheet(
             "background-color: #1e4d1e; font-weight: bold;"
         )
-        self._btn_polygon.setText("ポリゴン選択開始")
+        self._btn_polygon.setText("Start")
 
     def _on_center_pick_clicked(self):
         self._btn_center_pick.setStyleSheet(
-            "background-color: #4d1e1e; font-weight: bold;"
+            "background-color: #4d1e1e; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
         )
-        self._btn_center_pick.setText("点をクリック... (Escでキャンセル)")
+        self._btn_center_pick.setText("Pick point... (Esc to cancel)")
         self.sig_center_pick.emit()
 
     def reset_center_pick_button(self):
         """ピック終了・キャンセル後にボタンを戻す"""
         self._btn_center_pick.setStyleSheet(
-            "background-color: #1e3a4d; font-weight: bold;"
+            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
         )
-        self._btn_center_pick.setText("回転中心を設定")
+        self._btn_center_pick.setText("Set Pivot")
