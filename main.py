@@ -159,6 +159,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_color_changed.connect(self._on_tree_color_changed)
         rp.sig_tree_lock_changed.connect(self._on_tree_lock_changed)
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
+        rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_export_points.connect(self._on_export_points)
 
     # ──────────────────────────────────────
@@ -531,6 +532,17 @@ class MistApp(QMainWindow):
         self._highlighted_tree_id = tid if tid >= 1 else None
         self._highlighted_source_id = None
         self._redraw()
+
+    def _on_tree_renamed(self, tree_id: int, new_name: str):
+        self.store.rename_tree(tree_id, new_name)
+        if self.project_folder is not None:
+            project_io.save_project_meta(
+                self.project_folder, self.store.source_names, self.store.tree_names,
+                self.store.source_colors, self.store.tree_colors,
+            )
+        self.right_panel.update_tree_list(
+            self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"],
+        )
 
     def _on_height_range_changed(self, z_min: float, z_max: float):
         self.store.set_height_range((z_min, z_max))
