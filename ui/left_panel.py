@@ -173,7 +173,7 @@ class LeftPanel(QWidget):
         self._btn_polygon.clicked.connect(self._on_polygon_clicked)
 
         self._btn_clear_selection = _clip_tool_btn()
-        self._btn_clear_selection.setText("Clear Selection")
+        self._btn_clear_selection.setText("Deselect")
         self._btn_clear_selection.setIcon(_png_icon("cancel_selection"))
         self._btn_clear_selection.setEnabled(False)
         self._btn_clear_selection.clicked.connect(self.sig_clear_selection.emit)
@@ -206,7 +206,7 @@ class LeftPanel(QWidget):
         btn_undo.clicked.connect(self.sig_clip_undo.emit)
 
         btn_reset = _clip_tool_btn()
-        btn_reset.setText("Reset View")
+        btn_reset.setText("Reset")
         btn_reset.setIcon(_svg_icon("refresh"))
         btn_reset.clicked.connect(self.sig_clip_reset.emit)
 
@@ -241,7 +241,7 @@ class LeftPanel(QWidget):
         group = QGroupBox("Camera")
         layout = QVBoxLayout(group)
 
-        self._btn_center_pick = QPushButton("Set Pivot")
+        self._btn_center_pick = QPushButton("Set Center")
         self._btn_center_pick.setIcon(_svg_icon("focus-2"))
         self._btn_center_pick.setIconSize(QSize(20, 20))
         self._btn_center_pick.setStyleSheet(
