@@ -137,14 +137,6 @@ class MistApp(QMainWindow):
             }
             QPushButton:hover  { background-color: #3a3a3a; }
             QPushButton:pressed{ background-color: #444; }
-            QGroupBox {
-                border: 1px solid #444;
-                border-radius: 4px;
-                margin-top: 8px;
-                padding-top: 4px;
-                font-weight: bold;
-            }
-            QGroupBox::title { subcontrol-position: top left; left: 8px; }
             QScrollArea { border: none; }
         """)
 

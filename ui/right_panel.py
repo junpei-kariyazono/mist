@@ -37,7 +37,7 @@ from __future__ import annotations
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QLabel,
     QPushButton, QScrollArea,
-    QGroupBox, QSplitter,
+    QSplitter,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
@@ -117,9 +117,12 @@ class RightPanel(QWidget):
 
         return container
 
-    def _make_export_group(self) -> QGroupBox:
-        group = QGroupBox("出力")
+    def _make_export_group(self) -> QWidget:
+        group = QWidget()
         layout = QVBoxLayout(group)
+        lbl = QLabel("出力")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        layout.addWidget(lbl)
 
         btn_export = QPushButton("点群をLAS出力")
         btn_export.clicked.connect(self.sig_export_points.emit)

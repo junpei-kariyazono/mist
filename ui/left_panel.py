@@ -45,7 +45,7 @@ from pathlib import Path
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QToolButton, QGroupBox, QSlider, QSizePolicy,
+    QPushButton, QToolButton, QSlider, QSizePolicy,
 )
 from PyQt5.QtCore import Qt, QSize, pyqtSignal
 from PyQt5.QtGui import QIcon, QColor
@@ -161,10 +161,14 @@ class LeftPanel(QWidget):
         self._lbl_status.setWordWrap(True)
         layout.addWidget(self._lbl_status)
 
-    def _make_clip_group(self) -> QGroupBox:
-        group = QGroupBox("Selection && Clip")
+    def _make_clip_group(self) -> QWidget:
+        group = QWidget()
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
+        lbl = QLabel("Selection && Clip")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        layout.addWidget(lbl)
 
         def _clip_tool_btn() -> QToolButton:
             btn = QToolButton()
@@ -249,9 +253,13 @@ class LeftPanel(QWidget):
 
         return group
 
-    def _make_camera_group(self) -> QGroupBox:
-        group = QGroupBox("Camera")
+    def _make_camera_group(self) -> QWidget:
+        group = QWidget()
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
+        lbl = QLabel("Camera")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        layout.addWidget(lbl)
 
         self._btn_center_pick = QPushButton("Set Center")
         self._btn_center_pick.setIcon(_svg_icon("focus-2"))
@@ -264,9 +272,13 @@ class LeftPanel(QWidget):
 
         return group
 
-    def _make_inspect_group(self) -> QGroupBox:
-        group = QGroupBox("Inspect")
+    def _make_inspect_group(self) -> QWidget:
+        group = QWidget()
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
+        lbl = QLabel("Inspect")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        layout.addWidget(lbl)
 
         self._btn_identify = QPushButton("Identify Point")
         self._btn_identify.setIcon(_svg_icon("focus-2"))
@@ -279,10 +291,14 @@ class LeftPanel(QWidget):
 
         return group
 
-    def _make_height_clip_group(self) -> QGroupBox:
-        group = QGroupBox("Height Clip")
+    def _make_height_clip_group(self) -> QWidget:
+        group = QWidget()
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
+        lbl = QLabel("Height Clip")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        layout.addWidget(lbl)
 
         self._z_bounds = (0.0, 0.0)
 
