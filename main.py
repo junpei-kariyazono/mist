@@ -66,6 +66,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
+MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
 class MistApp(QMainWindow):
@@ -360,11 +361,20 @@ class MistApp(QMainWindow):
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
+
+        描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
+        （3DViewを軽くするための表示専用の間引き）。選択・クリップ・出力はフル解像度の
+        store.sources を使うため、間引きは見た目だけに作用し、結果には影響しない。
+        選択レイヤー(sel)は間引かない。
         """
         candidates = self.store.view_state["visible_indices"]
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
+
+        # 描画対象の総点数からストライド幅を算出（step==1 で実質間引き無し）
+        total = sum(len(indices) for indices in candidates.values())
+        step = 1 if total <= MAX_DISPLAY_POINTS else -(-total // MAX_DISPLAY_POINTS)  # ceil
 
         for source_id, indices in candidates.items():
             sel = self._selected.get(source_id, np.array([], dtype=np.int32))
@@ -375,7 +385,7 @@ class MistApp(QMainWindow):
             unclassified = non_sel[non_sel_ids == 0]
             if len(unclassified) > 0:
                 color = HIGHLIGHT_COLOR if source_id == self._highlighted_source_id else self.store.source_colors[source_id]
-                self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified],
+                self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified][::step],
                                       color, point_size=POINT_SIZE)
 
             for tree_id in self.store.tree_names:
@@ -388,7 +398,7 @@ class MistApp(QMainWindow):
 
         for tree_id, parts in tree_parts.items():
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
-            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=POINT_SIZE)
+            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)

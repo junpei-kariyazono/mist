@@ -183,17 +183,19 @@ class LeftPanel(QWidget):
         row_start_clear.addWidget(self._btn_clear_selection, 1)
         layout.addLayout(row_start_clear)
 
+        # ラベルに合わせて機能を反転している（Keep In=内側を残す=外側を隠す、
+        # Keep Out=外側を残す=選択を隠す）ため、ボタン名と接続シグナルは意図的にずれている
         self._btn_hide = _clip_tool_btn()
-        self._btn_hide.setText("Clip In")
+        self._btn_hide.setText("Keep In")
         self._btn_hide.setIcon(_png_icon("clip_in"))
         self._btn_hide.setEnabled(False)
-        self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
+        self._btn_hide.clicked.connect(self.sig_hide_outside_selection.emit)
 
         self._btn_hide_outside = _clip_tool_btn()
-        self._btn_hide_outside.setText("Clip Out")
+        self._btn_hide_outside.setText("Keep Out")
         self._btn_hide_outside.setIcon(_png_icon("clip_out"))
         self._btn_hide_outside.setEnabled(False)
-        self._btn_hide_outside.clicked.connect(self.sig_hide_outside_selection.emit)
+        self._btn_hide_outside.clicked.connect(self.sig_hide_selected.emit)
 
         row_clip = QHBoxLayout()
         row_clip.addWidget(self._btn_hide, 1)

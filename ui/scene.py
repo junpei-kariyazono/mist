@@ -144,7 +144,7 @@ class PointCloudScene:
             m = self._markers[layer_id]
         else:
             m = Markers(parent=self.view.scene)
-            m.antialias = 1
+            m.antialias = 0
             self._markers[layer_id] = m
 
         if len(xyz) == 0:
