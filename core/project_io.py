@@ -7,22 +7,19 @@ project_io.py
 ──────────────────────────────────────
 <project_folder>/
   project.json   - {"sources": {"1": "a.las", "2": "b.las"},
-                     "tree_names": {"1": "tree_001"},
-                     "source_colors": {"1": [0.31, 0.76, 0.97]},
-                     "tree_colors": {"1": [1.00, 0.55, 0.26]}}
+                     "tree_names": {"1": "tree_001"}}
   sources/
     1.npz        - np.savez_compressed(..., xyz=xyz)
     2.npz
   trees/
     1.npz        - np.savez_compressed(..., tree_assignments=tree_assignments)
 
-"source_colors"/"tree_colors"は無くてもよい（無ければ空辞書として読み込まれ、
-TreeStore側でPALETTE_COLORSベースの初期色がそのまま使われる）。
+RGB色は保存しない。ソース／個体の色は毎回TreeStore側でPALETTE_COLORSからid順に割り当てられる。
 
 関数一覧：
 ──────────────────────────────────────
-load_project_meta     :　project.jsonを読み込み、(source_names, tree_names, source_colors, tree_colors)を返す
-save_project_meta     :　source_names/tree_names/source_colors/tree_colorsをproject.jsonに書き出す
+load_project_meta     :　project.jsonを読み込み、(source_names, tree_names)を返す
+save_project_meta     :　source_names/tree_namesをproject.jsonに書き出す
 load_source_xyz       :　sources/<id>.npzからxyz配列を読み込む
 save_source_xyz       :　xyz配列をsources/<id>.npzに書き出す
 load_tree_assignments :　trees/<id>.npzからtree_assignments配列を読み込む（無ければNone）
@@ -42,45 +39,39 @@ TREES_DIR = "trees"
 
 def load_project_meta(
     folder: str | Path,
-) -> tuple[dict[int, str], dict[int, str], dict[int, list[float]], dict[int, list[float]]]:
+) -> tuple[dict[int, str], dict[int, str]]:
     """
     project.jsonを読み込む。
 
     Returns
     -------
-    (source_names, tree_names, source_colors, tree_colors)
+    (source_names, tree_names)
     project.jsonが無ければ全て空辞書
     """
     path = Path(folder) / PROJECT_FILE
     if not path.exists():
-        return {}, {}, {}, {}
+        return {}, {}
 
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
     source_names = {int(k): v for k, v in data.get("sources", {}).items()}
     tree_names = {int(k): v for k, v in data.get("tree_names", {}).items()}
-    source_colors = {int(k): list(v) for k, v in data.get("source_colors", {}).items()}
-    tree_colors = {int(k): list(v) for k, v in data.get("tree_colors", {}).items()}
-    return source_names, tree_names, source_colors, tree_colors
+    return source_names, tree_names
 
 
 def save_project_meta(
     folder: str | Path,
     source_names: dict[int, str],
     tree_names: dict[int, str],
-    source_colors: dict[int, list[float]],
-    tree_colors: dict[int, list[float]],
 ):
-    """source_names/tree_names/source_colors/tree_colorsをproject.jsonに書き出す。"""
+    """source_names/tree_namesをproject.jsonに書き出す（RGB色は保存しない）。"""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
 
     data = {
         "sources": {str(k): v for k, v in source_names.items()},
         "tree_names": {str(k): v for k, v in tree_names.items()},
-        "source_colors": {str(k): v for k, v in source_colors.items()},
-        "tree_colors": {str(k): v for k, v in tree_colors.items()},
     }
     with open(folder / PROJECT_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)

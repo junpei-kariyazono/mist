@@ -11,40 +11,51 @@ save_las    :　xyz配列(N,3)をLASファイルとして書き出す
 
 from __future__ import annotations
 from pathlib import Path
+from typing import Callable, Optional
 import numpy as np
 import laspy
 
 
-def load_las(path: str | Path) -> tuple[np.ndarray, dict]:
+CHUNK_SIZE = 500_000
+
+
+def load_las(
+    path: str | Path,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> np.ndarray:
     """
-    LASファイルを読み込む。
+    LASファイルを読み込み、xyz座標のみを返す。
+    （intensity/classification等のxyz以外の属性は読み込まない）
+
+    Parameters
+    ----------
+    on_progress : callable(points_done, points_total), optional
+        チャンクを読み終えるたびに呼ばれる進捗コールバック。
 
     Returns
     -------
-    xyz   : np.ndarray shape (N, 3)
-    attrs : dict  xyz以外の属性（将来のエクスポート用に保持）
+    xyz : np.ndarray shape (N, 3)
     """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Not found: {path}")
 
-    las = laspy.read(str(path))
-    xyz = np.vstack([
-        np.array(las.x, dtype=np.float64),
-        np.array(las.y, dtype=np.float64),
-        np.array(las.z, dtype=np.float64),
-    ]).T
+    with open(path, 'rb') as f, laspy.LasReader(f) as reader:
+        total = reader.header.point_count
+        chunks_xyz: list[np.ndarray] = []
+        read = 0
 
-    attrs = {}
-    for dim in las.point_format.dimension_names:
-        if dim in {"X", "Y", "Z"}:
-            continue
-        try:
-            attrs[dim] = np.array(getattr(las, dim))
-        except Exception:
-            pass
+        for chunk in reader.chunk_iterator(CHUNK_SIZE):
+            chunks_xyz.append(np.vstack([
+                np.array(chunk.x, dtype=np.float64),
+                np.array(chunk.y, dtype=np.float64),
+                np.array(chunk.z, dtype=np.float64),
+            ]).T)
+            read += len(chunk)
+            if on_progress:
+                on_progress(read, total)
 
-    return xyz, attrs
+    return np.vstack(chunks_xyz) if chunks_xyz else np.empty((0, 3), dtype=np.float64)
 
 
 def save_las(path: str | Path, xyz: np.ndarray):

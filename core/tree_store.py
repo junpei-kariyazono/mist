@@ -18,12 +18,14 @@ tree_assignments : dict[int, np.ndarray]
     source_id -> sources と同じ長さのint32配列。各点がどの個体に属するかを示す（0=未分類）。
 
 source_colors : dict[int, list[float]]
-    source_id -> RGB色（add_source時にPALETTE_COLORSから順番に割り当て）。
-    プロジェクト保存時にproject.jsonへ書き出され、apply_saved_colorsで復元される。
+    source_id -> RGB色（add_source時にPALETTE_COLORSからid順に割り当て）。保存はしない
+    （プロジェクトを開くたびにid順で再割り当てされる）。手動変更はset_source_colorで可能だが
+    実行中のみ（project.jsonには書き出さない）。
 
 tree_colors : dict[int, list[float]]
-    tree_id -> RGB色（create_tree時にPALETTE_COLORSから順番に割り当て）。
-    プロジェクト保存時にproject.jsonへ書き出され、apply_saved_colorsで復元される。
+    tree_id -> RGB色（create_tree時にPALETTE_COLORSからid順に割り当て）。保存はしない
+    （プロジェクトを開くたびにid順で再割り当てされる）。手動変更はset_tree_colorで可能だが
+    実行中のみ（project.jsonには書き出さない）。
 
 view_state:
     表示状態一式。パイプライン順（一次出力 → その入力群 → 二次出力 → その追加入力）で定義する。
@@ -125,7 +127,6 @@ undo_clip              ：　直前のクリップ状態に戻す
 reset_clip             ：　全点を表示状態に戻す（clip_historyもクリア）
 create_tree            ：　選択範囲を新しい個体として登録する（tree_assignments/tree_names/view_state["tree_visible"]を更新）
 load_segmentation      ：　保存済みのtree_names/tree_assignmentsを復元する（プロジェクト読込用）
-apply_saved_colors     ：　保存済みのsource_colors/tree_colorsで初期割り当てを上書きする（プロジェクト読込用）
 set_source_color       ：　source_colors[source_id]を手動で変更する
 set_tree_color         ：　tree_colors[tree_id]を手動で変更する
 unclassified_percent   ：　各ソースの未分類点(tree_assignments==0)が占める割合(%)を返す
@@ -142,16 +143,21 @@ import numpy as np
 
 
 PALETTE_COLORS: list[list[float]] = [
-    [0.31, 0.76, 0.97],  # 1 cyan-blue   #4fc3f7
-    [0.65, 0.84, 0.23],  # 2 lime        #a5d63b
-    [1.00, 0.55, 0.26],  # 3 orange      #ff8c42
-    [0.96, 0.45, 0.71],  # 4 hot pink    #f472b6
-    [0.99, 0.88, 0.28],  # 5 yellow      #fde047
-    [0.65, 0.55, 0.98],  # 6 violet      #a78bfa
-    [0.18, 0.83, 0.75],  # 7 teal        #2dd4bf
-    [0.97, 0.44, 0.44],  # 8 red         #f87171
-    [0.20, 0.83, 0.60],  # 9 spring      #34d399
-    [0.98, 0.57, 0.24],  # 10 amber      #fb923c
+    [0.79, 0.72, 0.69],  # 1  #CAB8B1
+    [0.55, 0.82, 0.79],  # 2  #8BD0C9
+    [0.95, 0.38, 0.39],  # 3  #F16163
+    [0.35, 0.75, 0.29],  # 4  #58C04A
+    [0.96, 0.44, 0.50],  # 5  #F4717F
+    [0.58, 0.89, 0.51],  # 6  #94E283
+    [0.89, 0.48, 0.63],  # 7  #E47AA1
+    [0.86, 0.71, 0.13],  # 8  #DCB420
+    [0.78, 0.49, 0.70],  # 9  #C77DB2
+    [0.95, 0.82, 0.36],  # 10 #F2D15D
+    [0.29, 0.52, 0.77],  # 11 #4B85C4
+    [0.94, 0.61, 0.27],  # 12 #F09B46
+    [0.25, 0.73, 0.71],  # 13 #40BBB5
+    [0.69, 0.49, 0.37],  # 14 #B17C5F
+    [0.48, 0.80, 0.78],  # 15 #7ACDC6
 ]
 
 
@@ -334,8 +340,7 @@ class TreeStore:
     def load_segmentation(self, tree_names: dict[int, str], tree_assignments: dict[int, np.ndarray]):
         """保存済みのtree_names/tree_assignmentsを復元する。
 
-        tree_colors/view_state["tree_visible"]はtree_idから初期割り当てを行う
-        （保存済みの色を復元する場合はapply_saved_colorsを別途呼ぶ）。
+        tree_colors/view_state["tree_visible"]はtree_idから初期割り当てを行う。
         """
         self.tree_names = dict(tree_names)
         self.tree_colors = {
@@ -351,18 +356,6 @@ class TreeStore:
                 self.tree_assignments[source_id] = assignments
 
         self._update_visible_indices()
-
-    def apply_saved_colors(self, source_colors: dict[int, list[float]], tree_colors: dict[int, list[float]]):
-        """保存済みのsource_colors/tree_colorsで初期割り当て（PALETTE_COLORSベース）を上書きする。
-
-        渡された辞書のうち、実在するsource_id/tree_idのものだけを反映する。
-        """
-        for source_id, color in source_colors.items():
-            if source_id in self.source_colors:
-                self.source_colors[source_id] = list(color)
-        for tree_id, color in tree_colors.items():
-            if tree_id in self.tree_colors:
-                self.tree_colors[tree_id] = list(color)
 
     def set_source_color(self, source_id: int, color: list[float]):
         """source_colors[source_id]を手動で変更する。"""

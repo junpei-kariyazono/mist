@@ -29,18 +29,20 @@ sig_export_points       ：　ソース(未分類点ID=0)・個体の点群をLA
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
 RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
+RightPanel.set_highlight   ：　外部（Identify）からハイライト対象を設定し行背景を同期
 """
 
 from __future__ import annotations
 
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea,
-    QGroupBox, QSplitter,
+    QSplitter, QFrame,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
 from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle
+
 
 
 class RightPanel(QWidget):
@@ -56,6 +58,8 @@ class RightPanel(QWidget):
     sig_tree_renamed          = pyqtSignal(int, str)   # (tree_id, new_name)
     sig_tree_highlighted      = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
     sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
+    sig_source_all_visible    = pyqtSignal(bool)       # True=全表示, False=全非表示
+    sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -86,10 +90,31 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+
         v.addWidget(QLabel("ソースファイル"))
+
+        header = QWidget()
+        h = QHBoxLayout(header)
+        h.setContentsMargins(2, 0, 0, 0)
+        h.setSpacing(4)
+        lock_ph = QWidget()
+        lock_ph.setFixedSize(20, 20)
+        h.addWidget(lock_ph)
+        self._source_eye_all = _EyeToggle(checked=True)
+        self._source_eye_all.toggled.connect(self.sig_source_all_visible.emit)
+        h.addWidget(self._source_eye_all)
+        swatch_ph = QWidget()
+        swatch_ph.setFixedSize(14, 14)
+        h.addWidget(swatch_ph)
+        h.addStretch()
+        progress_lbl = QLabel("Progress")
+        progress_lbl.setStyleSheet("color: #888; padding-right: 4px;")
+        h.addWidget(progress_lbl)
+        v.addWidget(header)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
         self._source_container = QWidget()
         self._source_layout = QVBoxLayout(self._source_container)
         self._source_layout.setSpacing(2)
@@ -103,10 +128,28 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+
         v.addWidget(QLabel("個体一覧"))
+
+        header = QWidget()
+        h = QHBoxLayout(header)
+        h.setContentsMargins(2, 0, 0, 0)
+        h.setSpacing(4)
+        lock_ph = QWidget()
+        lock_ph.setFixedSize(20, 20)
+        h.addWidget(lock_ph)
+        self._tree_eye_all = _EyeToggle(checked=True)
+        self._tree_eye_all.toggled.connect(self.sig_tree_all_visible.emit)
+        h.addWidget(self._tree_eye_all)
+        swatch_ph = QWidget()
+        swatch_ph.setFixedSize(14, 14)
+        h.addWidget(swatch_ph)
+        h.addStretch()
+        v.addWidget(header)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
         self._tree_container = QWidget()
         self._tree_layout = QVBoxLayout(self._tree_container)
         self._tree_layout.setSpacing(2)
@@ -116,9 +159,12 @@ class RightPanel(QWidget):
 
         return container
 
-    def _make_export_group(self) -> QGroupBox:
-        group = QGroupBox("出力")
+    def _make_export_group(self) -> QWidget:
+        group = QWidget()
         layout = QVBoxLayout(group)
+        lbl = QLabel("出力")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        layout.addWidget(lbl)
 
         btn_export = QPushButton("点群をLAS出力")
         btn_export.clicked.connect(self.sig_export_points.emit)
@@ -131,7 +177,8 @@ class RightPanel(QWidget):
     # ──────────────────────────────────────
 
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
-                        unclassified_pct: dict[int, float], source_locked: dict[int, bool]):
+                        unclassified_pct: dict[int, float], source_locked: dict[int, bool],
+                        source_visible: dict[int, bool] | None = None):
         _clear_layout(self._source_layout)
         self._source_rows = {}
         for source_id, name in source_names.items():
@@ -139,14 +186,15 @@ class RightPanel(QWidget):
             lock.toggled.connect(
                 lambda checked, sid=source_id: self.sig_source_lock_changed.emit(sid, checked)
             )
-            toggle = _EyeToggle()
+            vis = source_visible.get(source_id, True) if source_visible is not None else True
+            toggle = _EyeToggle(checked=vis)
             toggle.toggled.connect(
                 lambda checked, sid=source_id: self.sig_source_visibility.emit(sid, checked)
             )
             swatch = _ColorSwatch(source_colors[source_id])
             swatch.clicked.connect(
-                lambda sid=source_id, sw=swatch: _show_palette_popup(
-                    sw, lambda c: self.sig_source_color_changed.emit(sid, c)
+                lambda sid=source_id, sw=swatch, cur=source_colors[source_id]: _show_palette_popup(
+                    sw, lambda c: self.sig_source_color_changed.emit(sid, c), current=cur
                 )
             )
             pct_text = f"{unclassified_pct.get(source_id, 0):.0f}%"
@@ -158,7 +206,7 @@ class RightPanel(QWidget):
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
-                          tree_locked: dict[int, bool]):
+                          tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None):
         _clear_layout(self._tree_layout)
         self._tree_rows = {}
         for tree_id, name in tree_names.items():
@@ -166,14 +214,15 @@ class RightPanel(QWidget):
             lock.toggled.connect(
                 lambda checked, tid=tree_id: self.sig_tree_lock_changed.emit(tid, checked)
             )
-            toggle = _EyeToggle()
+            vis = tree_visible.get(tree_id, True) if tree_visible is not None else True
+            toggle = _EyeToggle(checked=vis)
             toggle.toggled.connect(
                 lambda checked, tid=tree_id: self.sig_tree_visibility.emit(tid, checked)
             )
             swatch = _ColorSwatch(tree_colors[tree_id])
             swatch.clicked.connect(
-                lambda tid=tree_id, sw=swatch: _show_palette_popup(
-                    sw, lambda c: self.sig_tree_color_changed.emit(tid, c)
+                lambda tid=tree_id, sw=swatch, cur=tree_colors[tree_id]: _show_palette_popup(
+                    sw, lambda c: self.sig_tree_color_changed.emit(tid, c), current=cur
                 )
             )
             row = _make_list_row(lock, toggle, name, swatch,
@@ -203,6 +252,17 @@ class RightPanel(QWidget):
             self._highlighted_tree_id = tid
             self._highlighted_source_id = None
             self.sig_tree_highlighted.emit(tid)
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+
+    def set_highlight(self, source_id: int | None, tree_id: int | None):
+        """外部（Identify）からハイライト対象を設定し、両リストの行背景を同期する。
+
+        source/tree は排他（同時に1つだけ）。名前クリックのトグル判定と整合させるため
+        内部の _highlighted_source_id/_tree_id も更新する。
+        """
+        self._highlighted_source_id = source_id
+        self._highlighted_tree_id = tree_id
         self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
 

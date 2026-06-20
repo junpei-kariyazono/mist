@@ -7,7 +7,7 @@ widgets.py
 ──────────────────────────────────────
 _make_separator  ：　区切り線(QFrame)を生成
 _ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
-_show_palette_popup：　PALETTE_COLORSの10色から選ぶポップアップを表示する
+_show_palette_popup：　PALETTE_COLORSの色から選ぶポップアップを表示する
 _load_icon       ：　assets/配下のPNGアイコンを読み込み、UIに合う色へ着色する
 _load_svg_icon   ：　assets/配下のSVGアイコンを読み込み、指定色で塗ったQIconを返す
 _EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
@@ -28,7 +28,7 @@ from PyQt5.QtWidgets import (
     QLineEdit,
 )
 from PyQt5.QtCore import Qt, QSize, QEvent, QRectF, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor
+from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
 from PyQt5.QtSvg import QSvgRenderer
 
 from core.tree_store import PALETTE_COLORS
@@ -65,11 +65,40 @@ class _ColorSwatch(QLabel):
             self.clicked.emit()
 
 
-def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None]):
-    """PALETTE_COLORSの10色を選択肢としたポップアップをanchorの下に表示する。"""
+def _same_color(a: list[float], b: list[float], tol: float = 1e-3) -> bool:
+    """RGB各成分が許容誤差内で一致するか（float比較の安全策）。"""
+    return all(abs(x - y) <= tol for x, y in zip(a[:3], b[:3]))
+
+
+def _cross_icon(bg_color: list[float], size: int = 18) -> QIcon:
+    """bg_color上に重ねる×印のQIconを返す。線色は背景の明暗で白/黒を切り替える。"""
+    lum = 0.299 * bg_color[0] + 0.587 * bg_color[1] + 0.114 * bg_color[2]
+    line = QColor("#000000") if lum > 0.5 else QColor("#ffffff")
+
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(line)
+    pen.setWidth(2)
+    painter.setPen(pen)
+    m = 3  # セル端からの余白
+    painter.drawLine(m, m, size - m, size - m)
+    painter.drawLine(size - m, m, m, size - m)
+    painter.end()
+    return QIcon(pm)
+
+
+def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None],
+                        current: list[float] | None = None):
+    """PALETTE_COLORSの色を選択肢としたポップアップをanchorの下に表示する。
+    currentを渡すと、それと一致する色のセルに×を重ねて現在色を識別する。"""
     menu = QMenu(anchor)
+    menu.setStyleSheet("QMenu { background-color: #1e1e1e; border: 1px solid #555; }")
 
     grid_widget = QWidget()
+    grid_widget.setObjectName("palettePopup")
+    grid_widget.setStyleSheet("#palettePopup { background-color: #1e1e1e; }")
     grid = QGridLayout(grid_widget)
     grid.setContentsMargins(4, 4, 4, 4)
     grid.setSpacing(4)
@@ -78,6 +107,9 @@ def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None])
         btn = QPushButton()
         btn.setFixedSize(20, 20)
         btn.setStyleSheet(f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555;")
+        if current is not None and _same_color(color, current):
+            btn.setIcon(_cross_icon(color))
+            btn.setIconSize(QSize(18, 18))
         btn.clicked.connect(lambda _checked=False, c=color: (on_pick(c), menu.close()))
         grid.addWidget(btn, i // 5, i % 5)
 
@@ -138,7 +170,8 @@ class _EyeToggle(QPushButton):
         self.setChecked(checked)
         self.setFlat(True)
         self.setFixedSize(20, 20)
-        self.setIconSize(QSize(16, 16))
+        self.setIconSize(QSize(13, 13))
+        self.setStyleSheet("border: none; background: transparent;")
         self.setCursor(Qt.PointingHandCursor)
         self.toggled.connect(self._update_icon)
         self._update_icon(checked)
@@ -163,7 +196,8 @@ class _LockToggle(QPushButton):
         self.setChecked(checked)
         self.setFlat(True)
         self.setFixedSize(20, 20)
-        self.setIconSize(QSize(16, 16))
+        self.setIconSize(QSize(13, 13))
+        self.setStyleSheet("border: none; background: transparent;")
         self.setCursor(Qt.PointingHandCursor)
         self.toggled.connect(self._update_icon)
         self._update_icon(checked)
@@ -252,13 +286,32 @@ class _InlineEditLabel(QWidget):
         self._label.show()
 
 
+class _ClickableRow(QWidget):
+    """非操作領域（名前ラベル以外の余白・extraテキスト）の左クリックで `clicked` を発火する行。
+    ロック/表示トグル・色見本・名前ラベルは各自がクリックを消費するため、それ以外をクリック
+    したときだけここに伝播してくる。"""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # カスタムQWidgetはWA_StyledBackgroundを付けないとスタイルシートの背景色を描画しない
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget,
                    extra_text: str | None = None,
                    on_name_click: "Callable | None" = None,
                    on_name_change: "Callable | None" = None) -> QWidget:
-    row = QWidget()
+    row = _ClickableRow()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(4)
     layout.addWidget(lock_toggle)
     layout.addWidget(toggle)
     layout.addWidget(swatch)
@@ -276,8 +329,10 @@ def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatc
     layout.addStretch()
     if extra_text is not None:
         extra_label = QLabel(extra_text)
-        extra_label.setStyleSheet("color: #888;")
+        extra_label.setStyleSheet("color: #888; padding-right: 4px;")
         layout.addWidget(extra_label)
+    if on_name_click is not None:
+        row.clicked.connect(on_name_click)
     return row
 
 

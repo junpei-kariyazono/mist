@@ -29,11 +29,13 @@ MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
+MistApp._on_start_identify   ：　所属表示ピックモード開始
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
 MistApp._on_selection_cancelled：　ポリゴン選択ボタンの状態をリセット
 MistApp._on_center_pick        ：　クリック位置に最も近い点を回転中心に設定
+MistApp._on_identify_pick      ：　クリック位置に最も近い点の所属(source/tree)をラベル表示
 
 [Qt組み込みイベントのオーバーライド]
 MistApp.keyPressEvent：　Escでポリゴン/中心ピックをキャンセル
@@ -66,6 +68,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
+MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
 class MistApp(QMainWindow):
@@ -81,8 +84,19 @@ class MistApp(QMainWindow):
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
+        self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
 
         self._setup_ui()
+
+    def _show_busy(self, message: str) -> QProgressDialog:
+        dlg = QProgressDialog(message, None, 0, 0, self)
+        dlg.setWindowTitle("処理中")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setCancelButton(None)
+        dlg.show()
+        QApplication.processEvents()
+        return dlg
 
     # ──────────────────────────────────────
     # UI構築
@@ -102,6 +116,7 @@ class MistApp(QMainWindow):
             on_polygon_selected=self._on_polygon_selected,
             on_selection_cancelled=self._on_selection_cancelled,
             on_center_pick=self._on_center_pick,
+            on_identify_pick=self._on_identify_pick,
         )
         layout.addWidget(self.scene.canvas.native, stretch=1)
 
@@ -122,14 +137,6 @@ class MistApp(QMainWindow):
             }
             QPushButton:hover  { background-color: #3a3a3a; }
             QPushButton:pressed{ background-color: #444; }
-            QGroupBox {
-                border: 1px solid #444;
-                border-radius: 4px;
-                margin-top: 8px;
-                padding-top: 4px;
-                font-weight: bold;
-            }
-            QGroupBox::title { subcontrol-position: top left; left: 8px; }
             QScrollArea { border: none; }
         """)
 
@@ -146,6 +153,7 @@ class MistApp(QMainWindow):
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
+        p.sig_identify_pick.connect(self._on_start_identify)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
         p.sig_height_range_preview.connect(self._on_height_range_preview)
@@ -161,6 +169,8 @@ class MistApp(QMainWindow):
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_export_points.connect(self._on_export_points)
+        rp.sig_source_all_visible.connect(self._on_source_all_visible)
+        rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -173,7 +183,7 @@ class MistApp(QMainWindow):
             self._open_project(Path(folder))
 
     def _open_project(self, folder: Path):
-        source_names, tree_names, source_colors, tree_colors = project_io.load_project_meta(folder)
+        source_names, tree_names = project_io.load_project_meta(folder)
 
         self.store = TreeStore()
         tree_assignments: dict[int, np.ndarray] = {}
@@ -203,7 +213,6 @@ class MistApp(QMainWindow):
 
         if tree_names:
             self.store.load_segmentation(tree_names, tree_assignments)
-        self.store.apply_saved_colors(source_colors, tree_colors)
 
         self.project_folder = folder
         self._selected = {}
@@ -247,11 +256,20 @@ class MistApp(QMainWindow):
         try:
             for i, p in enumerate(paths):
                 path = Path(p)
-                progress.setLabelText(f"読み込み中: {path.name}")
                 progress.setValue(i)
                 QApplication.processEvents()
-                xyz, _attrs = load_las(path)
+
+                def _cb(done, total, _name=path.name):
+                    pct = int(done / total * 100) if total else 0
+                    progress.setLabelText(
+                        f"読み込み中: {_name}\n{done:,} / {total:,} pts  ({pct}%)"
+                    )
+                    QApplication.processEvents()
+
+                xyz = load_las(path, on_progress=_cb)
                 source_id = self.store.add_source(path.name, xyz)
+                progress.setLabelText(f"保存中: {path.name}")
+                QApplication.processEvents()
                 project_io.save_source_xyz(self.project_folder, source_id, xyz)
             progress.setValue(len(paths))
         except Exception as e:
@@ -261,7 +279,6 @@ class MistApp(QMainWindow):
 
         project_io.save_project_meta(
             self.project_folder, self.store.source_names, self.store.tree_names,
-            self.store.source_colors, self.store.tree_colors,
         )
 
         self._selected = {}
@@ -292,7 +309,6 @@ class MistApp(QMainWindow):
 
         project_io.save_project_meta(
             self.project_folder, self.store.source_names, self.store.tree_names,
-            self.store.source_colors, self.store.tree_colors,
         )
         for source_id, assignments in self.store.tree_assignments.items():
             project_io.save_tree_assignments(self.project_folder, source_id, assignments)
@@ -360,11 +376,20 @@ class MistApp(QMainWindow):
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
+
+        描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
+        （3DViewを軽くするための表示専用の間引き）。選択・クリップ・出力はフル解像度の
+        store.sources を使うため、間引きは見た目だけに作用し、結果には影響しない。
+        選択レイヤー(sel)は間引かない。
         """
         candidates = self.store.view_state["visible_indices"]
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
+
+        # 描画対象の総点数からストライド幅を算出（step==1 で実質間引き無し）
+        total = sum(len(indices) for indices in candidates.values())
+        step = 1 if total <= MAX_DISPLAY_POINTS else -(-total // MAX_DISPLAY_POINTS)  # ceil
 
         for source_id, indices in candidates.items():
             sel = self._selected.get(source_id, np.array([], dtype=np.int32))
@@ -375,7 +400,7 @@ class MistApp(QMainWindow):
             unclassified = non_sel[non_sel_ids == 0]
             if len(unclassified) > 0:
                 color = HIGHLIGHT_COLOR if source_id == self._highlighted_source_id else self.store.source_colors[source_id]
-                self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified],
+                self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified][::step],
                                       color, point_size=POINT_SIZE)
 
             for tree_id in self.store.tree_names:
@@ -388,7 +413,7 @@ class MistApp(QMainWindow):
 
         for tree_id, parts in tree_parts.items():
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
-            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=POINT_SIZE)
+            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -401,6 +426,33 @@ class MistApp(QMainWindow):
         self.store.set_source_visible(source_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
+        self._redraw()
+
+    def _on_source_all_visible(self, visible: bool):
+        for source_id in self.store.sources:
+            self.store.set_source_visible(source_id, visible)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self.right_panel.update_sources(
+            self.store.source_names,
+            self.store.source_colors,
+            self.store.unclassified_percent(),
+            self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+        self._redraw()
+
+    def _on_tree_all_visible(self, visible: bool):
+        for tree_id in self.store.tree_names:
+            self.store.set_tree_visible(tree_id, visible)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self.right_panel.update_tree_list(
+            self.store.tree_names,
+            self.store.tree_colors,
+            self.store.view_state["tree_locked"],
+            self.store.view_state["tree_visible"],
+        )
         self._redraw()
 
     def _on_start_polygon(self):
@@ -422,6 +474,7 @@ class MistApp(QMainWindow):
                 → 「見えた通りに選択」が正確に実現できる
         """
         self.panel.reset_polygon_button()
+        dlg = self._show_busy("選択範囲を計算中...")
 
         candidates = self.store.view_state["selectable_indices"]
 
@@ -448,6 +501,7 @@ class MistApp(QMainWindow):
         print(f"[MAIN] selected: {n_sel} pts")
 
         self._redraw()
+        dlg.close()
 
         self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
@@ -458,20 +512,24 @@ class MistApp(QMainWindow):
     def _on_hide_selected(self):
         if not self._selected:
             return
+        dlg = self._show_busy("クリップ中...")
         self.store.clip_by_indices_exclude(self._selected)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
+        dlg.close()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
     def _on_hide_outside_selection(self):
         if not self._selected:
             return
+        dlg = self._show_busy("クリップ中...")
         self.store.clip_by_indices_include(self._selected)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
+        dlg.close()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"選択範囲外を非表示にしました: 残り {n:,} pts")
 
@@ -524,11 +582,13 @@ class MistApp(QMainWindow):
         self.store.set_tree_locked(tree_id, locked)
 
     def _on_source_highlighted(self, sid: int):
+        self._identify_active = False  # パネル由来のハイライトに切替（Escでは消さない）
         self._highlighted_source_id = sid if sid >= 1 else None
         self._highlighted_tree_id = None
         self._redraw()
 
     def _on_tree_highlighted(self, tid: int):
+        self._identify_active = False  # パネル由来のハイライトに切替（Escでは消さない）
         self._highlighted_tree_id = tid if tid >= 1 else None
         self._highlighted_source_id = None
         self._redraw()
@@ -538,7 +598,6 @@ class MistApp(QMainWindow):
         if self.project_folder is not None:
             project_io.save_project_meta(
                 self.project_folder, self.store.source_names, self.store.tree_names,
-                self.store.source_colors, self.store.tree_colors,
             )
         self.right_panel.update_tree_list(
             self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"],
@@ -568,16 +627,21 @@ class MistApp(QMainWindow):
         self.scene.set_height_clip_preview(z_min, z_max, self._xy_bounds)
 
     def _on_clip_undo(self):
+        dlg = self._show_busy("処理中...")
         ok = self.store.undo_clip()
         if ok:
             self._redraw()
+            dlg.close()
             self.panel.set_status("Undo しました")
         else:
+            dlg.close()
             self.panel.set_status("履歴がありません")
 
     def _on_clip_reset(self):
+        dlg = self._show_busy("処理中...")
         self.store.reset_clip()
         self._redraw()
+        dlg.close()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"全表示に戻しました: {n:,} pts")
 
@@ -614,6 +678,55 @@ class MistApp(QMainWindow):
             f"回転中心を移動: ({best_xyz[0]:.2f}, {best_xyz[1]:.2f}, {best_xyz[2]:.2f})"
         )
 
+    def _on_start_identify(self):
+        if not self.store.sources:
+            QMessageBox.warning(self, "警告", "LASファイルを先に読み込んでください")
+            self.panel.reset_identify_button()
+            return
+        self.scene.start_identify_mode()
+
+    def _on_identify_pick(self, screen_pt: list[float]):
+        self.panel.reset_identify_button()
+        screen_pt = np.array(screen_pt)
+
+        best_xyz = None
+        best_dist2 = None
+        best_source_id = None
+        best_idx = None
+        for source_id, indices in self.store.view_state["visible_indices"].items():
+            if len(indices) == 0:
+                continue
+            xyz = self.store.sources[source_id][indices]
+            projected = self.scene.world_to_screen(xyz)
+            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            i = np.argmin(d2)
+            if best_dist2 is None or d2[i] < best_dist2:
+                best_dist2 = d2[i]
+                best_xyz = xyz[i]
+                best_source_id = source_id
+                best_idx = int(indices[i])
+
+        if best_xyz is None or best_dist2 > CENTER_PICK_RADIUS_PX ** 2:
+            self.scene.hide_pick_label()
+            self.panel.set_status("No point near the click")
+            return
+
+        aid = int(self.store.tree_assignments[best_source_id][best_idx])
+        if aid == 0:
+            text = f"source / {self.store.source_names[best_source_id]}"
+            self._highlighted_source_id = best_source_id
+            self._highlighted_tree_id = None
+        else:
+            text = f"tree / {self.store.tree_names[aid]}"
+            self._highlighted_tree_id = aid
+            self._highlighted_source_id = None
+
+        self._identify_active = True
+        self.right_panel.set_highlight(self._highlighted_source_id, self._highlighted_tree_id)
+        self.scene.show_pick_label(text)
+        self.panel.set_status(text)
+        self._redraw()
+
     # ──────────────────────────────────────
     # キーボード
     # ──────────────────────────────────────
@@ -622,7 +735,16 @@ class MistApp(QMainWindow):
         if event.key() == Qt.Key_Escape:
             self.scene.cancel_polygon_selection()
             self.scene.cancel_center_pick_mode()
+            self.scene.cancel_identify_mode()
+            self.scene.hide_pick_label()
             self.panel.reset_center_pick_button()
+            self.panel.reset_identify_button()
+            if self._identify_active:
+                self._identify_active = False
+                self._highlighted_source_id = None
+                self._highlighted_tree_id = None
+                self.right_panel.set_highlight(None, None)
+                self._redraw()
             event.accept()
             return
         super().keyPressEvent(event)

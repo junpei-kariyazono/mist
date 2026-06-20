@@ -17,8 +17,8 @@ If a folder path is passed, it is opened as a project automatically on startup (
 `_open_project` after the window is shown). Otherwise use the "Open Project" button to
 pick or create a project folder, then "Import LAS" to add `.las`/`.laz` source files to it.
 
-Dependencies (no requirements.txt present — installed in `.venv`): `PyQt5`, `vispy`, `numpy`,
-`laspy`. There is no test suite, lint config, or build step in this repo.
+Dependencies are pinned in `requirements.txt` (`PyQt5`, `vispy`, `numpy`, `laspy`) and
+installed in `.venv`. There is no test suite, lint config, or build step in this repo.
 
 ## Architecture
 
@@ -26,7 +26,9 @@ Dependencies (no requirements.txt present — installed in `.venv`): `PyQt5`, `v
 main.py     - MistApp (QMainWindow): wires UI signals to TreeStore operations, owns the
               point-in-polygon selection logic and orchestrates scene refreshes.
 core/
-  las_io.py     - load_las: reads a single .las/.laz into (xyz ndarray, attrs dict)
+  las_io.py     - load_las: reads a single .las/.laz into an xyz-only (N,3) ndarray (non-XYZ
+                  attributes are not read) in CHUNK_SIZE=500_000-point chunks, calling an optional
+                  on_progress(done, total) callback after each chunk (drives the import dialog)
                   save_las: writes an xyz-only (N,3) array to a LAS file
   project_io.py - load_project_meta / save_project_meta / load_source_xyz / save_source_xyz:
                   reads and writes a project folder (project.json + sources/<id>.npz)
@@ -34,10 +36,14 @@ core/
                   visibility/clip state
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS / Set Pivot).
+             QPushButton with icon-left (Open Project / Save Project / Import LAS, plus a "Camera"
+             group with the "Set Center" pivot button — it relabels to "Set Pivot" once reset).
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
-             layout with QSizePolicy.Ignored for equal widths): Start / Clear Selection, Clip In /
-             Clip Out, Undo / Reset View, Create Tree. Module-level _svg_icon() / _png_icon() helpers
+             layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Keep In /
+             Keep Out, Undo / Reset, Create Tree. NOTE: the "Keep In"/"Keep Out" labels are
+             intentionally wired to the opposite-sounding signals — "Keep In" emits
+             sig_hide_outside_selection (keep the selection, hide outside) and "Keep Out" emits
+             sig_hide_selected (hide the selection). Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
@@ -52,39 +58,39 @@ ui/
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
-             mouse handling, world-to-screen projection, rotation-pivot marker
+             mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
+             height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
+             skips re-uploading identical data.
 ```
 
 ### Project persistence
 
 A project folder holds `project.json` (`{"sources": {"1": "a.las", "2": "b.las"}, "tree_names":
-{"1": "tree_001"}, "source_colors": {"1": [0.31, 0.76, 0.97]}, "tree_colors": {"1": [1.00, 0.55,
-0.26]}}`, mapping `source_id -> original filename`, `tree_id -> 個体名`, and
-`source_id`/`tree_id -> RGB color`), `sources/<source_id>.npz` (each holding the source's `xyz`
-array under the key `xyz`), and `trees/<source_id>.npz` (each holding that source's
-`tree_assignments` array under the key `tree_assignments`, written only on explicit save).
-`"source_colors"`/`"tree_colors"` are optional — if absent (or for ids not present in them),
-`TreeStore` uses its `PALETTE_COLORS`-based defaults. `core/project_io.py` is the only module
-that reads/writes this layout.
+{"1": "tree_001"}}`, mapping `source_id -> original filename` and `tree_id -> 個体名`),
+`sources/<source_id>.npz` (each holding the source's `xyz` array under the key `xyz`), and
+`trees/<source_id>.npz` (each holding that source's `tree_assignments` array under the key
+`tree_assignments`, written only on explicit save). **Colors are not persisted** — every source/
+individual is colored from `PALETTE_COLORS` by id order each time the project is opened (older
+`project.json` files that still contain `source_colors`/`tree_colors` keys are simply ignored).
+`core/project_io.py` is the only module that reads/writes this layout.
 
 - "Open Project" → `MistApp._on_open_project` picks/creates a folder and calls
   `_open_project(folder)`: rebuilds `TreeStore` from scratch, loading each source's `xyz` from
   `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids,
-  including default `source_colors` from `PALETTE_COLORS`), then
+  including `source_colors` from `PALETTE_COLORS`), then
   `TreeStore.load_segmentation(tree_names, tree_assignments)` restores `tree_names`,
-  `tree_assignments`, and assigns default `tree_colors` from `PALETTE_COLORS` by `tree_id`.
-  Finally `TreeStore.apply_saved_colors(source_colors, tree_colors)` overwrites those defaults
-  with any colors saved in `project.json`. `view_state` (visibility/clip state) is **not**
-  persisted — every project open starts with everything visible and an empty clip history.
+  `tree_assignments`, and assigns `tree_colors` from `PALETTE_COLORS` by `tree_id`.
+  `view_state` (visibility/clip state) is **not** persisted — every project open starts with
+  everything visible and an empty clip history.
 - "Import LAS" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
   otherwise), reads selected `.las`/`.laz` via `load_las`, calls `TreeStore.add_source` to get a
   new `source_id`, writes `sources/<id>.npz` via `project_io.save_source_xyz`, and rewrites
   `project.json` via `project_io.save_project_meta`.
-- "Save Project" → `MistApp._on_save_project` writes `tree_names`, `source_colors`, and
-  `tree_colors` to `project.json` via `project_io.save_project_meta` and each source's
-  `tree_assignments` to `trees/<id>.npz` via `project_io.save_tree_assignments`. This is the
-  only way segmentation results (and color customizations) are persisted. Tree name renames
-  are additionally auto-saved immediately via `MistApp._on_tree_renamed`.
+- "Save Project" → `MistApp._on_save_project` writes `tree_names` to `project.json` via
+  `project_io.save_project_meta` and each source's `tree_assignments` to `trees/<id>.npz` via
+  `project_io.save_tree_assignments`. This is the only way segmentation results are persisted
+  (colors are never saved). Tree name renames are additionally auto-saved immediately via
+  `MistApp._on_tree_renamed`.
 
 ### Data model
 
@@ -105,8 +111,9 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
 - `TreeStore.source_colors: dict[int, list[float]]` / `TreeStore.tree_colors: dict[int,
   list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
-  on `add_source`/`create_tree` and overridable via `set_source_color`/`set_tree_color` (see
-  "Color customization" below). Persisted to and restored from `project.json`.
+  by id order on `add_source`/`create_tree` and overridable via `set_source_color`/`set_tree_color`
+  (see "Color customization" below). **Not persisted** — reassigned from `PALETTE_COLORS` on every
+  project open.
 - `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — **primary output** (what
   the view reads). `_update_visible_indices()` recomputes and caches this from `clip_indices`
   filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
@@ -171,12 +178,12 @@ touching selection logic:
      `self._selected` via `np.union1d` (so multiple polygons add to the selection instead of
      replacing it).
    - Calls `MistApp._redraw()` to re-render.
-4. "Clip In" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
+4. "Keep Out" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
    removes selected indices from `clip_indices` (snapshotting prior state onto
    `clip_history` for Undo, then recomputing `visible_indices`) → `_redraw()`.
    `tree_assignments` is never touched by this, so hiding part of an already-segmented
    individual just hides those points without losing their assignment.
-5. "Clip Out" → `MistApp._on_hide_outside_selection` →
+5. "Keep In" → `MistApp._on_hide_outside_selection` →
    `TreeStore.clip_by_indices_include` is the inverse: it sets `clip_indices` to **only**
    the selected indices (everything else in `clip_indices` becomes hidden), with the same
    Undo-snapshot/`_update_visible_indices`/`_redraw()` sequence as step 4.
@@ -214,8 +221,17 @@ touching selection logic:
   `update_tree_list`) shows a `_LockToggle` lock button, an `_EyeToggle` visibility button, and a
   `_ColorSwatch` for `source_colors[source_id]` / `tree_colors[tree_id]`. Individual rows use
   `_InlineEditLabel` for the name (double-click to rename — see "Individual (tree) creation flow"
-  above); source rows use `_ClickableLabel` (highlight-only, no rename).
-- Clicking a swatch opens `_show_palette_popup` (a popup grid of the 10 `PALETTE_COLORS`).
+  above); source rows use `_ClickableLabel` (no rename).
+- Single-clicking a source or individual name **highlights** it: the row gets a green background
+  and that source's/individual's points are recolored white (`HIGHLIGHT_COLOR`) in the 3D view.
+  `RightPanel` tracks `_highlighted_source_id`/`_highlighted_tree_id` (only one highlight at a
+  time, across both lists), emits `sig_source_highlighted(id)` / `sig_tree_highlighted(id)` (`id`
+  ≥1 to highlight, `-1` to clear) → `MistApp._on_source_highlighted` / `_on_tree_highlighted`
+  set the mirror `MistApp._highlighted_source_id`/`_highlighted_tree_id` and `_redraw()`. Clicking
+  the same name again toggles the highlight off. Highlight is view-only — never persisted.
+- Clicking a swatch opens `_show_palette_popup` (a popup grid of the `PALETTE_COLORS`). The cell
+  matching the row's current color (passed as `current=`) is marked with an × overlay (`_cross_icon`,
+  drawn black or white depending on that cell's luminance) so the active color is identifiable.
   Picking a color emits `sig_source_color_changed(source_id, color)` /
   `sig_tree_color_changed(tree_id, color)` → `MistApp._on_source_color_changed` /
   `_on_tree_color_changed` → `TreeStore.set_source_color` / `set_tree_color`, then
@@ -226,8 +242,9 @@ touching selection logic:
   `_on_tree_lock_changed` → `TreeStore.set_source_locked` / `set_tree_locked` (updates
   `view_state["source_locked"]`/`view_state["tree_locked"]` and recomputes
   `selectable_indices`). No redraw is needed since `visible_indices` is unchanged.
-- Color changes only take effect in `project.json` when "プロジェクトを保存" is pressed (see
-  "Project persistence" above).
+- Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
+  so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
+  (any manual swatch picks are lost). See "Project persistence" above.
 
 ### Height clip
 
@@ -247,6 +264,12 @@ min <= max.
   `MistApp._on_height_range_reset` → `TreeStore.set_height_range(None)`, then clears
   `self._selected` and redraws; it also calls `set_height_bounds(*self._z_bounds)` to reset
   both sliders back to the full data range.
+- While either slider is being dragged, `LeftPanel` emits `sig_height_range_preview(z_min, z_max)`
+  → `MistApp._on_height_range_preview` → `PointCloudScene.set_height_clip_preview`, which draws two
+  translucent `Plane`s (blue at z_min, orange at z_max) spanning the data's XY extent
+  (`MistApp._xy_bounds`, captured on open/import) so the user sees the cut planes before applying.
+  `_on_height_range_changed`/`_on_height_range_reset` call `scene.hide_height_clip_preview()` to
+  remove them. The preview is purely visual — it does not change `visible_indices`.
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
   respect the height clip with no extra wiring.
@@ -274,20 +297,40 @@ min <= max.
 - Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
   retains); tree filenames are the individual name as-is (no sanitization).
 
+### Progress / busy dialogs
+
+Long-running operations show a modal `QProgressDialog` (no cancel button) so the UI does not look
+frozen:
+- `_open_project` and `_on_import_las` use a **determinate** dialog that advances per file, with
+  `_on_import_las` further driving it per chunk via `load_las`'s `on_progress` callback.
+- `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
+  used by polygon-selection projection, Keep In/Keep Out clipping, and Undo/Reset.
+
+All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
+`dlg.close()` when done.
+
 ### Scene layer convention
 
 `MistApp._redraw()` is the single place that turns `view_state["visible_indices"]` +
 `self._selected` into Vispy `Markers` layers, tracked in `PointCloudScene._markers` by string id:
 - `src:<source_id>` — unclassified, non-selected points for a source (color from
-  `TreeStore.source_colors[source_id]`)
+  `TreeStore.source_colors[source_id]`, or `HIGHLIGHT_COLOR` white when that source is highlighted)
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
-  all sources (color from `TreeStore.tree_colors[tree_id]`)
+  all sources (color from `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that
+  individual is highlighted)
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
+To keep the 3D view responsive on large clouds, `_redraw()` decimates by a uniform stride: if the
+total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:` layer's
+xyz is sliced `[::step]` with `step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
+selection, clipping, and export all read full-resolution `store.sources`, so the thinning never
+affects results. The `sel` layer is never decimated.
+
 `clear_all_layers()` / `set_layer()` are the only ways layers should be manipulated; don't reach
-into `_markers` directly from `main.py`. The rotation-pivot marker (`_center_marker`) is a
-separate Vispy `Markers` instance, not part of `_markers`.
+into `_markers` directly from `main.py`. The rotation-pivot gizmo (`_center_marker` + axis lines +
+circles) and the height-clip preview planes (`_height_planes`) are separate Vispy visuals, not
+part of `_markers`.
 
 ### Camera
 
@@ -296,17 +339,21 @@ to panning (computed manually from azimuth/elevation) while left-drag remains th
 turntable rotation. Left-click/right-click are also overloaded for polygon-selection vertex
 add/confirm when in polygon mode — `view.camera.interactive` is toggled to avoid conflicts.
 
-"Set Pivot" button → `start_center_pick_mode()`: the next left-click finds the nearest
-selectable point (`TreeStore.view_state["visible_indices"]`, within `CENTER_PICK_RADIUS_PX`)
-and calls `set_camera_center()`. While the camera is being rotated/panned/zoomed, a small yellow
-pivot marker is shown at `view.camera.center` (CloudCompare-style); it's hidden again during
-polygon/center-pick mode or once the camera is idle (via a `Timer` on wheel events).
+"Set Center"/"Set Pivot" button → `start_center_pick_mode()`: the next left-click finds the
+nearest selectable point (`TreeStore.view_state["visible_indices"]`, within `CENTER_PICK_RADIUS_PX`)
+and calls `set_camera_center()`, which animates `view.camera.center` to the picked point over
+~0.3 s (smoothstep eased, via a 60 fps `Timer`). While the camera is being rotated, a yellow
+rotation-pivot gizmo (center dot + colored XYZ axis segments + three axis-aligned circles, sized
+relative to `camera.distance`) is shown at `view.camera.center` (CloudCompare-style); it's hidden
+again on mouse release and during polygon/center-pick mode.
 
 ### Keyboard
 
 `MistApp.keyPressEvent` owns all keyboard handling. Currently only Escape is mapped: it cancels
 polygon selection (`PointCloudScene.cancel_polygon_selection`) and center-pick mode
-(`cancel_center_pick_mode`), then calls `event.accept()` + `return` to stop Qt event propagation.
+(`cancel_center_pick_mode`), resets the "Set Center" button label via
+`LeftPanel.reset_center_pick_button()`, then calls `event.accept()` + `return` to stop Qt event
+propagation.
 
 `SceneCanvas` is created with `keys=None` (not `keys='interactive'`). Vispy's `'interactive'`
 preset automatically binds Escape → `canvas.close()` at the Vispy event level, which fires
