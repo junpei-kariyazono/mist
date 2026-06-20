@@ -350,7 +350,6 @@ class LeftPanel(QWidget):
         self._btn_polygon.setStyleSheet(
             "background-color: #4d1e1e; font-weight: bold;"
         )
-        self._btn_polygon.setText("Selecting... (Esc to cancel)")
         self.sig_polygon_select.emit()
 
     def reset_polygon_button(self):
@@ -358,7 +357,6 @@ class LeftPanel(QWidget):
         self._btn_polygon.setStyleSheet(
             "background-color: #1e4d1e; font-weight: bold;"
         )
-        self._btn_polygon.setText("Start")
 
     def _on_center_pick_clicked(self):
         self._btn_center_pick.setStyleSheet(

@@ -85,6 +85,16 @@ class MistApp(QMainWindow):
 
         self._setup_ui()
 
+    def _show_busy(self, message: str) -> QProgressDialog:
+        dlg = QProgressDialog(message, None, 0, 0, self)
+        dlg.setWindowTitle("処理中")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setCancelButton(None)
+        dlg.show()
+        QApplication.processEvents()
+        return dlg
+
     # ──────────────────────────────────────
     # UI構築
     # ──────────────────────────────────────
@@ -248,11 +258,20 @@ class MistApp(QMainWindow):
         try:
             for i, p in enumerate(paths):
                 path = Path(p)
-                progress.setLabelText(f"読み込み中: {path.name}")
                 progress.setValue(i)
                 QApplication.processEvents()
-                xyz, _attrs = load_las(path)
+
+                def _cb(done, total, _name=path.name):
+                    pct = int(done / total * 100) if total else 0
+                    progress.setLabelText(
+                        f"読み込み中: {_name}\n{done:,} / {total:,} pts  ({pct}%)"
+                    )
+                    QApplication.processEvents()
+
+                xyz, _attrs = load_las(path, on_progress=_cb)
                 source_id = self.store.add_source(path.name, xyz)
+                progress.setLabelText(f"保存中: {path.name}")
+                QApplication.processEvents()
                 project_io.save_source_xyz(self.project_folder, source_id, xyz)
             progress.setValue(len(paths))
         except Exception as e:
@@ -432,6 +451,7 @@ class MistApp(QMainWindow):
                 → 「見えた通りに選択」が正確に実現できる
         """
         self.panel.reset_polygon_button()
+        dlg = self._show_busy("選択範囲を計算中...")
 
         candidates = self.store.view_state["selectable_indices"]
 
@@ -458,6 +478,7 @@ class MistApp(QMainWindow):
         print(f"[MAIN] selected: {n_sel} pts")
 
         self._redraw()
+        dlg.close()
 
         self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
@@ -468,20 +489,24 @@ class MistApp(QMainWindow):
     def _on_hide_selected(self):
         if not self._selected:
             return
+        dlg = self._show_busy("クリップ中...")
         self.store.clip_by_indices_exclude(self._selected)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
+        dlg.close()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
     def _on_hide_outside_selection(self):
         if not self._selected:
             return
+        dlg = self._show_busy("クリップ中...")
         self.store.clip_by_indices_include(self._selected)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
+        dlg.close()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"選択範囲外を非表示にしました: 残り {n:,} pts")
 
@@ -578,16 +603,21 @@ class MistApp(QMainWindow):
         self.scene.set_height_clip_preview(z_min, z_max, self._xy_bounds)
 
     def _on_clip_undo(self):
+        dlg = self._show_busy("処理中...")
         ok = self.store.undo_clip()
         if ok:
             self._redraw()
+            dlg.close()
             self.panel.set_status("Undo しました")
         else:
+            dlg.close()
             self.panel.set_status("履歴がありません")
 
     def _on_clip_reset(self):
+        dlg = self._show_busy("処理中...")
         self.store.reset_clip()
         self._redraw()
+        dlg.close()
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"全表示に戻しました: {n:,} pts")
 

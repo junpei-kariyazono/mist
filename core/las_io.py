@@ -11,13 +11,25 @@ save_las    :　xyz配列(N,3)をLASファイルとして書き出す
 
 from __future__ import annotations
 from pathlib import Path
+from typing import Callable, Optional
 import numpy as np
 import laspy
 
 
-def load_las(path: str | Path) -> tuple[np.ndarray, dict]:
+CHUNK_SIZE = 500_000
+
+
+def load_las(
+    path: str | Path,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> tuple[np.ndarray, dict]:
     """
     LASファイルを読み込む。
+
+    Parameters
+    ----------
+    on_progress : callable(points_done, points_total), optional
+        チャンクを読み終えるたびに呼ばれる進捗コールバック。
 
     Returns
     -------
@@ -28,22 +40,32 @@ def load_las(path: str | Path) -> tuple[np.ndarray, dict]:
     if not path.exists():
         raise FileNotFoundError(f"Not found: {path}")
 
-    las = laspy.read(str(path))
-    xyz = np.vstack([
-        np.array(las.x, dtype=np.float64),
-        np.array(las.y, dtype=np.float64),
-        np.array(las.z, dtype=np.float64),
-    ]).T
+    with open(path, 'rb') as f, laspy.LasReader(f) as reader:
+        total = reader.header.point_count
+        dims = reader.header.point_format.dimension_names
+        chunks_xyz: list[np.ndarray] = []
+        chunks_attrs: dict[str, list[np.ndarray]] = {}
+        read = 0
 
-    attrs = {}
-    for dim in las.point_format.dimension_names:
-        if dim in {"X", "Y", "Z"}:
-            continue
-        try:
-            attrs[dim] = np.array(getattr(las, dim))
-        except Exception:
-            pass
+        for chunk in reader.chunk_iterator(CHUNK_SIZE):
+            chunks_xyz.append(np.vstack([
+                np.array(chunk.x, dtype=np.float64),
+                np.array(chunk.y, dtype=np.float64),
+                np.array(chunk.z, dtype=np.float64),
+            ]).T)
+            for dim in dims:
+                if dim in {"X", "Y", "Z"}:
+                    continue
+                try:
+                    chunks_attrs.setdefault(dim, []).append(np.array(getattr(chunk, dim)))
+                except Exception:
+                    pass
+            read += len(chunk)
+            if on_progress:
+                on_progress(read, total)
 
+    xyz = np.vstack(chunks_xyz) if chunks_xyz else np.empty((0, 3), dtype=np.float64)
+    attrs = {k: np.concatenate(v) for k, v in chunks_attrs.items()}
     return xyz, attrs
 
 
