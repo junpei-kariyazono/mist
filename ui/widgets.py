@@ -28,7 +28,7 @@ from PyQt5.QtWidgets import (
     QLineEdit,
 )
 from PyQt5.QtCore import Qt, QSize, QEvent, QRectF, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor
+from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
 from PyQt5.QtSvg import QSvgRenderer
 
 from core.tree_store import PALETTE_COLORS
@@ -65,11 +65,40 @@ class _ColorSwatch(QLabel):
             self.clicked.emit()
 
 
-def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None]):
-    """PALETTE_COLORSの色を選択肢としたポップアップをanchorの下に表示する。"""
+def _same_color(a: list[float], b: list[float], tol: float = 1e-3) -> bool:
+    """RGB各成分が許容誤差内で一致するか（float比較の安全策）。"""
+    return all(abs(x - y) <= tol for x, y in zip(a[:3], b[:3]))
+
+
+def _cross_icon(bg_color: list[float], size: int = 18) -> QIcon:
+    """bg_color上に重ねる×印のQIconを返す。線色は背景の明暗で白/黒を切り替える。"""
+    lum = 0.299 * bg_color[0] + 0.587 * bg_color[1] + 0.114 * bg_color[2]
+    line = QColor("#000000") if lum > 0.5 else QColor("#ffffff")
+
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(line)
+    pen.setWidth(2)
+    painter.setPen(pen)
+    m = 3  # セル端からの余白
+    painter.drawLine(m, m, size - m, size - m)
+    painter.drawLine(size - m, m, m, size - m)
+    painter.end()
+    return QIcon(pm)
+
+
+def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None],
+                        current: list[float] | None = None):
+    """PALETTE_COLORSの色を選択肢としたポップアップをanchorの下に表示する。
+    currentを渡すと、それと一致する色のセルに×を重ねて現在色を識別する。"""
     menu = QMenu(anchor)
+    menu.setStyleSheet("QMenu { background-color: #1e1e1e; border: 1px solid #555; }")
 
     grid_widget = QWidget()
+    grid_widget.setObjectName("palettePopup")
+    grid_widget.setStyleSheet("#palettePopup { background-color: #1e1e1e; }")
     grid = QGridLayout(grid_widget)
     grid.setContentsMargins(4, 4, 4, 4)
     grid.setSpacing(4)
@@ -78,6 +107,9 @@ def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None])
         btn = QPushButton()
         btn.setFixedSize(20, 20)
         btn.setStyleSheet(f"background-color: rgb({r}, {g}, {b}); border: 1px solid #555;")
+        if current is not None and _same_color(color, current):
+            btn.setIcon(_cross_icon(color))
+            btn.setIconSize(QSize(18, 18))
         btn.clicked.connect(lambda _checked=False, c=color: (on_pick(c), menu.close()))
         grid.addWidget(btn, i // 5, i % 5)
 

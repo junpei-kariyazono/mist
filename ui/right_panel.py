@@ -145,8 +145,8 @@ class RightPanel(QWidget):
             )
             swatch = _ColorSwatch(source_colors[source_id])
             swatch.clicked.connect(
-                lambda sid=source_id, sw=swatch: _show_palette_popup(
-                    sw, lambda c: self.sig_source_color_changed.emit(sid, c)
+                lambda sid=source_id, sw=swatch, cur=source_colors[source_id]: _show_palette_popup(
+                    sw, lambda c: self.sig_source_color_changed.emit(sid, c), current=cur
                 )
             )
             pct_text = f"{unclassified_pct.get(source_id, 0):.0f}%"
@@ -172,8 +172,8 @@ class RightPanel(QWidget):
             )
             swatch = _ColorSwatch(tree_colors[tree_id])
             swatch.clicked.connect(
-                lambda tid=tree_id, sw=swatch: _show_palette_popup(
-                    sw, lambda c: self.sig_tree_color_changed.emit(tid, c)
+                lambda tid=tree_id, sw=swatch, cur=tree_colors[tree_id]: _show_palette_popup(
+                    sw, lambda c: self.sig_tree_color_changed.emit(tid, c), current=cur
                 )
             )
             row = _make_list_row(lock, toggle, name, swatch,
