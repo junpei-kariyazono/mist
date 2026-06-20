@@ -7,7 +7,7 @@ widgets.py
 ──────────────────────────────────────
 _make_separator  ：　区切り線(QFrame)を生成
 _ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
-_show_palette_popup：　PALETTE_COLORSの10色から選ぶポップアップを表示する
+_show_palette_popup：　PALETTE_COLORSの色から選ぶポップアップを表示する
 _load_icon       ：　assets/配下のPNGアイコンを読み込み、UIに合う色へ着色する
 _load_svg_icon   ：　assets/配下のSVGアイコンを読み込み、指定色で塗ったQIconを返す
 _EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
@@ -66,7 +66,7 @@ class _ColorSwatch(QLabel):
 
 
 def _show_palette_popup(anchor: QWidget, on_pick: Callable[[list[float]], None]):
-    """PALETTE_COLORSの10色を選択肢としたポップアップをanchorの下に表示する。"""
+    """PALETTE_COLORSの色を選択肢としたポップアップをanchorの下に表示する。"""
     menu = QMenu(anchor)
 
     grid_widget = QWidget()

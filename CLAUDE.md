@@ -229,7 +229,7 @@ touching selection logic:
   ≥1 to highlight, `-1` to clear) → `MistApp._on_source_highlighted` / `_on_tree_highlighted`
   set the mirror `MistApp._highlighted_source_id`/`_highlighted_tree_id` and `_redraw()`. Clicking
   the same name again toggles the highlight off. Highlight is view-only — never persisted.
-- Clicking a swatch opens `_show_palette_popup` (a popup grid of the 10 `PALETTE_COLORS`).
+- Clicking a swatch opens `_show_palette_popup` (a popup grid of the `PALETTE_COLORS`).
   Picking a color emits `sig_source_color_changed(source_id, color)` /
   `sig_tree_color_changed(tree_id, color)` → `MistApp._on_source_color_changed` /
   `_on_tree_color_changed` → `TreeStore.set_source_color` / `set_tree_color`, then
