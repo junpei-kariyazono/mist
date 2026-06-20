@@ -169,6 +169,8 @@ class MistApp(QMainWindow):
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_export_points.connect(self._on_export_points)
+        rp.sig_source_all_visible.connect(self._on_source_all_visible)
+        rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -424,6 +426,33 @@ class MistApp(QMainWindow):
         self.store.set_source_visible(source_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
+        self._redraw()
+
+    def _on_source_all_visible(self, visible: bool):
+        for source_id in self.store.sources:
+            self.store.set_source_visible(source_id, visible)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self.right_panel.update_sources(
+            self.store.source_names,
+            self.store.source_colors,
+            self.store.unclassified_percent(),
+            self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+        self._redraw()
+
+    def _on_tree_all_visible(self, visible: bool):
+        for tree_id in self.store.tree_names:
+            self.store.set_tree_visible(tree_id, visible)
+        self._selected = {}
+        self.panel.set_hide_button_enabled(False)
+        self.right_panel.update_tree_list(
+            self.store.tree_names,
+            self.store.tree_colors,
+            self.store.view_state["tree_locked"],
+            self.store.view_state["tree_visible"],
+        )
         self._redraw()
 
     def _on_start_polygon(self):
