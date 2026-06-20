@@ -37,11 +37,12 @@ from __future__ import annotations
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea,
-    QSplitter,
+    QSplitter, QFrame,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
 from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle
+
 
 
 class RightPanel(QWidget):
@@ -89,17 +90,37 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+
         v.addWidget(QLabel("ソースファイル"))
+
+        header = QWidget()
+        h = QHBoxLayout(header)
+        h.setContentsMargins(2, 0, 0, 0)
+        h.setSpacing(4)
+        lock_ph = QWidget()
+        lock_ph.setFixedSize(20, 20)
+        h.addWidget(lock_ph)
+        self._source_eye_all = _EyeToggle(checked=True)
+        self._source_eye_all.toggled.connect(self.sig_source_all_visible.emit)
+        h.addWidget(self._source_eye_all)
+        swatch_ph = QWidget()
+        swatch_ph.setFixedSize(14, 14)
+        h.addWidget(swatch_ph)
+        h.addStretch()
+        progress_lbl = QLabel("Progress")
+        progress_lbl.setStyleSheet("color: #888;")
+        h.addWidget(progress_lbl)
+        v.addWidget(header)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
         self._source_container = QWidget()
         self._source_layout = QVBoxLayout(self._source_container)
         self._source_layout.setSpacing(2)
         self._source_layout.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(self._source_container)
         v.addWidget(scroll)
-        v.addWidget(self._make_visibility_buttons(self.sig_source_all_visible))
 
         return container
 
@@ -107,34 +128,36 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+
         v.addWidget(QLabel("個体一覧"))
+
+        header = QWidget()
+        h = QHBoxLayout(header)
+        h.setContentsMargins(2, 0, 0, 0)
+        h.setSpacing(4)
+        lock_ph = QWidget()
+        lock_ph.setFixedSize(20, 20)
+        h.addWidget(lock_ph)
+        self._tree_eye_all = _EyeToggle(checked=True)
+        self._tree_eye_all.toggled.connect(self.sig_tree_all_visible.emit)
+        h.addWidget(self._tree_eye_all)
+        swatch_ph = QWidget()
+        swatch_ph.setFixedSize(14, 14)
+        h.addWidget(swatch_ph)
+        h.addStretch()
+        v.addWidget(header)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
         self._tree_container = QWidget()
         self._tree_layout = QVBoxLayout(self._tree_container)
         self._tree_layout.setSpacing(2)
         self._tree_layout.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(self._tree_container)
         v.addWidget(scroll)
-        v.addWidget(self._make_visibility_buttons(self.sig_tree_all_visible))
 
         return container
-
-    def _make_visibility_buttons(self, sig) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 2, 0, 0)
-        lay.setSpacing(4)
-        btn_all = QPushButton("全表示")
-        btn_none = QPushButton("全非表示")
-        btn_all.setFixedHeight(22)
-        btn_none.setFixedHeight(22)
-        btn_all.clicked.connect(lambda: sig.emit(True))
-        btn_none.clicked.connect(lambda: sig.emit(False))
-        lay.addWidget(btn_all)
-        lay.addWidget(btn_none)
-        return w
 
     def _make_export_group(self) -> QWidget:
         group = QWidget()
