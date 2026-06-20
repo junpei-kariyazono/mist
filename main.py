@@ -184,7 +184,7 @@ class MistApp(QMainWindow):
             self._open_project(Path(folder))
 
     def _open_project(self, folder: Path):
-        source_names, tree_names, source_colors, tree_colors = project_io.load_project_meta(folder)
+        source_names, tree_names = project_io.load_project_meta(folder)
 
         self.store = TreeStore()
         tree_assignments: dict[int, np.ndarray] = {}
@@ -214,7 +214,6 @@ class MistApp(QMainWindow):
 
         if tree_names:
             self.store.load_segmentation(tree_names, tree_assignments)
-        self.store.apply_saved_colors(source_colors, tree_colors)
 
         self.project_folder = folder
         self._selected = {}
@@ -268,7 +267,7 @@ class MistApp(QMainWindow):
                     )
                     QApplication.processEvents()
 
-                xyz, _attrs = load_las(path, on_progress=_cb)
+                xyz = load_las(path, on_progress=_cb)
                 source_id = self.store.add_source(path.name, xyz)
                 progress.setLabelText(f"保存中: {path.name}")
                 QApplication.processEvents()
@@ -281,7 +280,6 @@ class MistApp(QMainWindow):
 
         project_io.save_project_meta(
             self.project_folder, self.store.source_names, self.store.tree_names,
-            self.store.source_colors, self.store.tree_colors,
         )
 
         self._selected = {}
@@ -312,7 +310,6 @@ class MistApp(QMainWindow):
 
         project_io.save_project_meta(
             self.project_folder, self.store.source_names, self.store.tree_names,
-            self.store.source_colors, self.store.tree_colors,
         )
         for source_id, assignments in self.store.tree_assignments.items():
             project_io.save_tree_assignments(self.project_folder, source_id, assignments)
@@ -573,7 +570,6 @@ class MistApp(QMainWindow):
         if self.project_folder is not None:
             project_io.save_project_meta(
                 self.project_folder, self.store.source_names, self.store.tree_names,
-                self.store.source_colors, self.store.tree_colors,
             )
         self.right_panel.update_tree_list(
             self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"],

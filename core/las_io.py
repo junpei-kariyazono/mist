@@ -22,9 +22,10 @@ CHUNK_SIZE = 500_000
 def load_las(
     path: str | Path,
     on_progress: Optional[Callable[[int, int], None]] = None,
-) -> tuple[np.ndarray, dict]:
+) -> np.ndarray:
     """
-    LASファイルを読み込む。
+    LASファイルを読み込み、xyz座標のみを返す。
+    （intensity/classification等のxyz以外の属性は読み込まない）
 
     Parameters
     ----------
@@ -33,8 +34,7 @@ def load_las(
 
     Returns
     -------
-    xyz   : np.ndarray shape (N, 3)
-    attrs : dict  xyz以外の属性（将来のエクスポート用に保持）
+    xyz : np.ndarray shape (N, 3)
     """
     path = Path(path)
     if not path.exists():
@@ -42,9 +42,7 @@ def load_las(
 
     with open(path, 'rb') as f, laspy.LasReader(f) as reader:
         total = reader.header.point_count
-        dims = reader.header.point_format.dimension_names
         chunks_xyz: list[np.ndarray] = []
-        chunks_attrs: dict[str, list[np.ndarray]] = {}
         read = 0
 
         for chunk in reader.chunk_iterator(CHUNK_SIZE):
@@ -53,20 +51,11 @@ def load_las(
                 np.array(chunk.y, dtype=np.float64),
                 np.array(chunk.z, dtype=np.float64),
             ]).T)
-            for dim in dims:
-                if dim in {"X", "Y", "Z"}:
-                    continue
-                try:
-                    chunks_attrs.setdefault(dim, []).append(np.array(getattr(chunk, dim)))
-                except Exception:
-                    pass
             read += len(chunk)
             if on_progress:
                 on_progress(read, total)
 
-    xyz = np.vstack(chunks_xyz) if chunks_xyz else np.empty((0, 3), dtype=np.float64)
-    attrs = {k: np.concatenate(v) for k, v in chunks_attrs.items()}
-    return xyz, attrs
+    return np.vstack(chunks_xyz) if chunks_xyz else np.empty((0, 3), dtype=np.float64)
 
 
 def save_las(path: str | Path, xyz: np.ndarray):
