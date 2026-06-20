@@ -14,8 +14,7 @@ left_panel.py
 [内部処理：UI構築（LeftPanel内部）]
 LeftPanel._setup_ui         ：　パネル全体のレイアウト構築
 LeftPanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
-LeftPanel._make_camera_group：　カメラ操作（回転中心設定）のグループ作成
-LeftPanel._make_inspect_group：　点群ピック（所属表示）のグループ作成
+LeftPanel._make_view_group  ：　ビュー操作（回転中心設定・所属表示）のグループ作成
 LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
 
 [シグナル]
@@ -133,13 +132,8 @@ class LeftPanel(QWidget):
 
         layout.addWidget(_make_separator())
 
-        # ── カメラ操作 ──
-        layout.addWidget(self._make_camera_group())
-
-        layout.addWidget(_make_separator())
-
-        # ── 点群ピック（所属表示） ──
-        layout.addWidget(self._make_inspect_group())
+        # ── ビュー操作（回転中心・所属表示） ──
+        layout.addWidget(self._make_view_group())
 
         layout.addWidget(_make_separator())
 
@@ -166,7 +160,7 @@ class LeftPanel(QWidget):
         layout = QVBoxLayout(group)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        lbl = QLabel("Selection && Clip")
+        lbl = QLabel("Selection")
         lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
         layout.addWidget(lbl)
 
@@ -253,11 +247,12 @@ class LeftPanel(QWidget):
 
         return group
 
-    def _make_camera_group(self) -> QWidget:
+    def _make_view_group(self) -> QWidget:
         group = QWidget()
         layout = QVBoxLayout(group)
         layout.setContentsMargins(0, 0, 0, 0)
-        lbl = QLabel("Camera")
+        layout.setSpacing(6)
+        lbl = QLabel("View")
         lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
         layout.addWidget(lbl)
 
@@ -270,18 +265,8 @@ class LeftPanel(QWidget):
         self._btn_center_pick.clicked.connect(self._on_center_pick_clicked)
         layout.addWidget(self._btn_center_pick)
 
-        return group
-
-    def _make_inspect_group(self) -> QWidget:
-        group = QWidget()
-        layout = QVBoxLayout(group)
-        layout.setContentsMargins(0, 0, 0, 0)
-        lbl = QLabel("Inspect")
-        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
-        layout.addWidget(lbl)
-
         self._btn_identify = QPushButton("Identify Point")
-        self._btn_identify.setIcon(_svg_icon("focus-2"))
+        self._btn_identify.setIcon(_svg_icon("pointer"))
         self._btn_identify.setIconSize(QSize(20, 20))
         self._btn_identify.setStyleSheet(
             "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
