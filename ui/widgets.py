@@ -286,11 +286,29 @@ class _InlineEditLabel(QWidget):
         self._label.show()
 
 
+class _ClickableRow(QWidget):
+    """非操作領域（名前ラベル以外の余白・extraテキスト）の左クリックで `clicked` を発火する行。
+    ロック/表示トグル・色見本・名前ラベルは各自がクリックを消費するため、それ以外をクリック
+    したときだけここに伝播してくる。"""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # カスタムQWidgetはWA_StyledBackgroundを付けないとスタイルシートの背景色を描画しない
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget,
                    extra_text: str | None = None,
                    on_name_click: "Callable | None" = None,
                    on_name_change: "Callable | None" = None) -> QWidget:
-    row = QWidget()
+    row = _ClickableRow()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(4)
@@ -311,8 +329,10 @@ def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatc
     layout.addStretch()
     if extra_text is not None:
         extra_label = QLabel(extra_text)
-        extra_label.setStyleSheet("color: #888;")
+        extra_label.setStyleSheet("color: #888; padding-right: 4px;")
         layout.addWidget(extra_label)
+    if on_name_click is not None:
+        row.clicked.connect(on_name_click)
     return row
 
 
