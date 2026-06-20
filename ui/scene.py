@@ -32,8 +32,14 @@ PointCloudScene.world_to_screen  ：　ワールド座標→スクリーン座�
 [公開API：モード切替（main.pyから呼ばれる）]
 PointCloudScene.start_center_pick_mode  ：　回転中心ピックモード開始
 PointCloudScene.cancel_center_pick_mode ：　回転中心ピックモードをキャンセル
+PointCloudScene.start_identify_mode     ：　所属表示ピックモード開始
+PointCloudScene.cancel_identify_mode    ：　所属表示ピックモードをキャンセル
 PointCloudScene.start_polygon_selection ：　ポリゴン選択モード開始
 PointCloudScene.cancel_polygon_selection：　ポリゴン選択をキャンセル
+
+[公開API：ピック所属ラベル（main.pyから呼ばれる）]
+PointCloudScene.show_pick_label ：　カーソル位置付近に所属ラベル（source/tree）をQtオーバーレイ表示
+PointCloudScene.hide_pick_label ：　所属ラベルを非表示
 
 [内部メソッド（_prefix、vispy canvas.eventsに接続されたイベントハンドラ）]
 PointCloudScene._on_mouse_press       ：　マウス押下イベント（頂点追加/確定/中心ピック/回転開始）
@@ -64,6 +70,10 @@ from vispy import scene
 from vispy.app import use_app, Timer
 use_app('pyqt5')
 
+from PyQt5.QtWidgets import QLabel
+from PyQt5.QtGui import QCursor
+from PyQt5.QtCore import Qt
+
 from vispy.scene import SceneCanvas
 from vispy.scene.visuals import Markers, Line, Plane
 from vispy.visuals.transforms import STTransform
@@ -89,10 +99,12 @@ class PointCloudScene:
 
     def __init__(self, on_polygon_selected: Optional[Callable] = None,
                  on_selection_cancelled: Optional[Callable] = None,
-                 on_center_pick: Optional[Callable] = None):
+                 on_center_pick: Optional[Callable] = None,
+                 on_identify_pick: Optional[Callable] = None):
         self.on_polygon_selected = on_polygon_selected
         self.on_selection_cancelled = on_selection_cancelled
         self.on_center_pick = on_center_pick
+        self.on_identify_pick = on_identify_pick
 
         self.canvas = SceneCanvas(
             keys=None,
@@ -109,6 +121,22 @@ class PointCloudScene:
         self._polygon_pts: list[list[float]] = []
         self._polygon_line: Optional[Line] = None
         self._center_pick_mode = False
+        self._identify_mode = False
+
+        # 所属表示ピックのラベル: GL シーン内ではなく canvas 上に重ねる Qt オーバーレイ
+        # （高DPIでも OS のUIスケールでクッキリした通常サイズの文字になる）。
+        self._pick_label = QLabel(self.canvas.native)
+        self._pick_label.setStyleSheet(
+            "background-color: rgba(20, 20, 20, 220);"
+            "color: #ffffff;"
+            "border: 1px solid #888;"
+            "border-radius: 4px;"
+            "padding: 2px 6px;"
+            "font-size: 13px;"
+            "font-weight: bold;"
+        )
+        self._pick_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._pick_label.setVisible(False)
 
         self._center_marker = Markers(parent=self.view.scene)
         self._center_marker.visible = False
@@ -253,6 +281,36 @@ class PointCloudScene:
         print("[SCENE] 回転中心ピックモード キャンセル")
 
     # ──────────────────────────────────────
+    # 所属表示ピック（source / tree）
+    # ──────────────────────────────────────
+
+    def start_identify_mode(self):
+        self._identify_mode = True
+        self.view.camera.interactive = False
+        self.hide_pick_label()
+        print("[SCENE] 所属表示ピックモード ON（点をクリック / Escでキャンセル）")
+
+    def cancel_identify_mode(self):
+        if not self._identify_mode:
+            return
+        self._identify_mode = False
+        self.view.camera.interactive = True
+        print("[SCENE] 所属表示ピックモード キャンセル")
+
+    def show_pick_label(self, text: str):
+        """現在のカーソル位置付近に所属ラベル（source/tree）を表示する。"""
+        self._pick_label.setText(text)
+        self._pick_label.adjustSize()
+        # カーソルの canvas ローカル座標（mapFromGlobal経由で高DPIでもズレない）
+        pos = self.canvas.native.mapFromGlobal(QCursor.pos())
+        self._pick_label.move(pos.x() + 12, pos.y() + 12)
+        self._pick_label.setVisible(True)
+        self._pick_label.raise_()
+
+    def hide_pick_label(self):
+        self._pick_label.setVisible(False)
+
+    # ──────────────────────────────────────
     # ポリゴン選択
     # ──────────────────────────────────────
 
@@ -286,6 +344,14 @@ class PointCloudScene:
                     self.on_center_pick(screen_pt)
             return
 
+        if self._identify_mode:
+            if event.button == 1:
+                screen_pt = list(event.pos)
+                self.cancel_identify_mode()
+                if self.on_identify_pick:
+                    self.on_identify_pick(screen_pt)
+            return
+
         if self._polygon_mode:
             if event.button == 1:
                 self._polygon_pts.append(list(event.pos))
@@ -301,6 +367,9 @@ class PointCloudScene:
                 if self.on_polygon_selected:
                     self.on_polygon_selected(screen_pts)
             return
+
+        # 回転・パン開始時は所属ラベルを消す（画面固定なので回転で位置がズレるため）
+        self.hide_pick_label()
 
         # 回転操作の開始時のみ回転中心マーカーを表示（パン中はカクカクするため非表示）
         if event.button == 1:

@@ -15,10 +15,12 @@ left_panel.py
 LeftPanel._setup_ui         ：　パネル全体のレイアウト構築
 LeftPanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
 LeftPanel._make_camera_group：　カメラ操作（回転中心設定）のグループ作成
+LeftPanel._make_inspect_group：　点群ピック（所属表示）のグループ作成
 LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
 
 [シグナル]
 sig_save_project        ：　プロジェクトを保存
+sig_identify_pick       ：　点をクリックして所属（source/tree）を表示
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
 sig_height_range_preview：　高さクリップスライダー操作中のプレビュー (z_min, z_max)
@@ -29,10 +31,12 @@ LeftPanel.set_status              ：　ステータスラベルを更新
 LeftPanel.set_hide_button_enabled ：　非表示/選択範囲外を非表示/個体作成/選択解除ボタンの有効・無効を切替
 LeftPanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
 LeftPanel.reset_center_pick_button：　回転中心設定ボタンを通常表示に戻す
+LeftPanel.reset_identify_button   ：　所属表示ピックボタンを通常表示に戻す
 
 [内部スロット：ボタンクリック→見た目変更＋シグナル発火]
 LeftPanel._on_polygon_clicked    ：　ポリゴン選択ボタン押下時の見た目変更＋シグナル発火
 LeftPanel._on_center_pick_clicked：　回転中心設定ボタン押下時の見た目変更＋シグナル発火
+LeftPanel._on_identify_clicked   ：　所属表示ピックボタン押下時の見た目変更＋シグナル発火
 """
 
 from __future__ import annotations
@@ -79,6 +83,7 @@ class LeftPanel(QWidget):
     sig_create_tree       = pyqtSignal()            # 選択範囲から個体を作成
     sig_clear_selection   = pyqtSignal()            # 選択を解除
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
+    sig_identify_pick     = pyqtSignal()            # 点をクリックして所属(source/tree)を表示
     sig_height_range_changed = pyqtSignal(float, float)  # 高さクリップを適用 (z_min, z_max)
     sig_height_range_reset   = pyqtSignal()              # 高さクリップを解除
     sig_height_range_preview = pyqtSignal(float, float)  # スライダー操作中のプレビュー (z_min, z_max)
@@ -130,6 +135,11 @@ class LeftPanel(QWidget):
 
         # ── カメラ操作 ──
         layout.addWidget(self._make_camera_group())
+
+        layout.addWidget(_make_separator())
+
+        # ── 点群ピック（所属表示） ──
+        layout.addWidget(self._make_inspect_group())
 
         layout.addWidget(_make_separator())
 
@@ -254,6 +264,21 @@ class LeftPanel(QWidget):
 
         return group
 
+    def _make_inspect_group(self) -> QGroupBox:
+        group = QGroupBox("Inspect")
+        layout = QVBoxLayout(group)
+
+        self._btn_identify = QPushButton("Identify Point")
+        self._btn_identify.setIcon(_svg_icon("focus-2"))
+        self._btn_identify.setIconSize(QSize(20, 20))
+        self._btn_identify.setStyleSheet(
+            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+        )
+        self._btn_identify.clicked.connect(self._on_identify_clicked)
+        layout.addWidget(self._btn_identify)
+
+        return group
+
     def _make_height_clip_group(self) -> QGroupBox:
         group = QGroupBox("Height Clip")
         layout = QVBoxLayout(group)
@@ -371,3 +396,17 @@ class LeftPanel(QWidget):
             "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_center_pick.setText("Set Pivot")
+
+    def _on_identify_clicked(self):
+        self._btn_identify.setStyleSheet(
+            "background-color: #4d1e1e; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+        )
+        self._btn_identify.setText("Pick point... (Esc to cancel)")
+        self.sig_identify_pick.emit()
+
+    def reset_identify_button(self):
+        """所属表示ピック終了・キャンセル後にボタンを戻す"""
+        self._btn_identify.setStyleSheet(
+            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+        )
+        self._btn_identify.setText("Identify Point")

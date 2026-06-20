@@ -29,11 +29,13 @@ MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
+MistApp._on_start_identify   ：　所属表示ピックモード開始
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
 MistApp._on_selection_cancelled：　ポリゴン選択ボタンの状態をリセット
 MistApp._on_center_pick        ：　クリック位置に最も近い点を回転中心に設定
+MistApp._on_identify_pick      ：　クリック位置に最も近い点の所属(source/tree)をラベル表示
 
 [Qt組み込みイベントのオーバーライド]
 MistApp.keyPressEvent：　Escでポリゴン/中心ピックをキャンセル
@@ -113,6 +115,7 @@ class MistApp(QMainWindow):
             on_polygon_selected=self._on_polygon_selected,
             on_selection_cancelled=self._on_selection_cancelled,
             on_center_pick=self._on_center_pick,
+            on_identify_pick=self._on_identify_pick,
         )
         layout.addWidget(self.scene.canvas.native, stretch=1)
 
@@ -157,6 +160,7 @@ class MistApp(QMainWindow):
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
+        p.sig_identify_pick.connect(self._on_start_identify)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
         p.sig_height_range_preview.connect(self._on_height_range_preview)
@@ -650,6 +654,48 @@ class MistApp(QMainWindow):
             f"回転中心を移動: ({best_xyz[0]:.2f}, {best_xyz[1]:.2f}, {best_xyz[2]:.2f})"
         )
 
+    def _on_start_identify(self):
+        if not self.store.sources:
+            QMessageBox.warning(self, "警告", "LASファイルを先に読み込んでください")
+            self.panel.reset_identify_button()
+            return
+        self.scene.start_identify_mode()
+
+    def _on_identify_pick(self, screen_pt: list[float]):
+        self.panel.reset_identify_button()
+        screen_pt = np.array(screen_pt)
+
+        best_xyz = None
+        best_dist2 = None
+        best_source_id = None
+        best_idx = None
+        for source_id, indices in self.store.view_state["visible_indices"].items():
+            if len(indices) == 0:
+                continue
+            xyz = self.store.sources[source_id][indices]
+            projected = self.scene.world_to_screen(xyz)
+            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            i = np.argmin(d2)
+            if best_dist2 is None or d2[i] < best_dist2:
+                best_dist2 = d2[i]
+                best_xyz = xyz[i]
+                best_source_id = source_id
+                best_idx = int(indices[i])
+
+        if best_xyz is None or best_dist2 > CENTER_PICK_RADIUS_PX ** 2:
+            self.scene.hide_pick_label()
+            self.panel.set_status("No point near the click")
+            return
+
+        aid = int(self.store.tree_assignments[best_source_id][best_idx])
+        if aid == 0:
+            text = f"source / {self.store.source_names[best_source_id]}"
+        else:
+            text = f"tree / {self.store.tree_names[aid]}"
+
+        self.scene.show_pick_label(text)
+        self.panel.set_status(text)
+
     # ──────────────────────────────────────
     # キーボード
     # ──────────────────────────────────────
@@ -658,7 +704,10 @@ class MistApp(QMainWindow):
         if event.key() == Qt.Key_Escape:
             self.scene.cancel_polygon_selection()
             self.scene.cancel_center_pick_mode()
+            self.scene.cancel_identify_mode()
+            self.scene.hide_pick_label()
             self.panel.reset_center_pick_button()
+            self.panel.reset_identify_button()
             event.accept()
             return
         super().keyPressEvent(event)
