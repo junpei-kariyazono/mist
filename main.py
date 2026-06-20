@@ -84,6 +84,7 @@ class MistApp(QMainWindow):
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
+        self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
 
         self._setup_ui()
 
@@ -560,11 +561,13 @@ class MistApp(QMainWindow):
         self.store.set_tree_locked(tree_id, locked)
 
     def _on_source_highlighted(self, sid: int):
+        self._identify_active = False  # パネル由来のハイライトに切替（Escでは消さない）
         self._highlighted_source_id = sid if sid >= 1 else None
         self._highlighted_tree_id = None
         self._redraw()
 
     def _on_tree_highlighted(self, tid: int):
+        self._identify_active = False  # パネル由来のハイライトに切替（Escでは消さない）
         self._highlighted_tree_id = tid if tid >= 1 else None
         self._highlighted_source_id = None
         self._redraw()
@@ -690,11 +693,18 @@ class MistApp(QMainWindow):
         aid = int(self.store.tree_assignments[best_source_id][best_idx])
         if aid == 0:
             text = f"source / {self.store.source_names[best_source_id]}"
+            self._highlighted_source_id = best_source_id
+            self._highlighted_tree_id = None
         else:
             text = f"tree / {self.store.tree_names[aid]}"
+            self._highlighted_tree_id = aid
+            self._highlighted_source_id = None
 
+        self._identify_active = True
+        self.right_panel.set_highlight(self._highlighted_source_id, self._highlighted_tree_id)
         self.scene.show_pick_label(text)
         self.panel.set_status(text)
+        self._redraw()
 
     # ──────────────────────────────────────
     # キーボード
@@ -708,6 +718,12 @@ class MistApp(QMainWindow):
             self.scene.hide_pick_label()
             self.panel.reset_center_pick_button()
             self.panel.reset_identify_button()
+            if self._identify_active:
+                self._identify_active = False
+                self._highlighted_source_id = None
+                self._highlighted_tree_id = None
+                self.right_panel.set_highlight(None, None)
+                self._redraw()
             event.accept()
             return
         super().keyPressEvent(event)

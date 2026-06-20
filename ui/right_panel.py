@@ -29,6 +29,7 @@ sig_export_points       ：　ソース(未分類点ID=0)・個体の点群をLA
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
 RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
+RightPanel.set_highlight   ：　外部（Identify）からハイライト対象を設定し行背景を同期
 """
 
 from __future__ import annotations
@@ -203,6 +204,17 @@ class RightPanel(QWidget):
             self._highlighted_tree_id = tid
             self._highlighted_source_id = None
             self.sig_tree_highlighted.emit(tid)
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+
+    def set_highlight(self, source_id: int | None, tree_id: int | None):
+        """外部（Identify）からハイライト対象を設定し、両リストの行背景を同期する。
+
+        source/tree は排他（同時に1つだけ）。名前クリックのトグル判定と整合させるため
+        内部の _highlighted_source_id/_tree_id も更新する。
+        """
+        self._highlighted_source_id = source_id
+        self._highlighted_tree_id = tree_id
         self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
 
