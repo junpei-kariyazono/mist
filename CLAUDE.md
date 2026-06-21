@@ -349,11 +349,31 @@ again on mouse release and during polygon/center-pick mode.
 
 ### Keyboard
 
-`MistApp.keyPressEvent` owns all keyboard handling. Currently only Escape is mapped: it cancels
-polygon selection (`PointCloudScene.cancel_polygon_selection`) and center-pick mode
-(`cancel_center_pick_mode`), resets the "Set Center" button label via
+`MistApp.keyPressEvent` owns all keyboard handling. Escape is handled first: it cancels
+polygon selection (`PointCloudScene.cancel_polygon_selection`), center-pick mode
+(`cancel_center_pick_mode`), and identify mode, resets the "Set Center" button label via
 `LeftPanel.reset_center_pick_button()`, then calls `event.accept()` + `return` to stop Qt event
 propagation.
+
+After the Escape branch, `keyPressEvent` ignores auto-repeat (`event.isAutoRepeat()`) and maps
+the "Selection" group actions (everything except Create Tree) to shortcut keys:
+
+| Key | Action | Routed to |
+|---|---|---|
+| `Space` | Start (polygon select) | `self.panel._btn_polygon.click()` — uses the button so the red active-state highlight and the "load LAS first" guard both apply |
+| `Q` | Keep In (hide outside selection) | `_on_hide_outside_selection` |
+| `E` | Keep Out (hide selection) | `_on_hide_selected` |
+| `D` | Deselect | `_on_clear_selection` |
+| `R` | Reset clip | `_on_clip_reset` |
+| `Ctrl+Z` | Undo clip | `_on_clip_undo` |
+
+The single-letter keys only fire when `event.modifiers() == Qt.NoModifier` (so `Ctrl+Z` is not
+confused with bare `Z`, etc.). `Q`/`E`/`D` rely on their target slots' own `if not self._selected:
+return` guard, mirroring the buttons being enabled only when a selection exists — no extra check
+is needed in `keyPressEvent`. The "Selection" `QToolButton`s are created with
+`setFocusPolicy(Qt.NoFocus)` (in `LeftPanel._make_clip_group`'s `_clip_tool_btn`) so a focused
+button never swallows `Space` and double-triggers Start. Each button also carries a
+`setToolTip` that names its key.
 
 `SceneCanvas` is created with `keys=None` (not `keys='interactive'`). Vispy's `'interactive'`
 preset automatically binds Escape → `canvas.close()` at the Vispy event level, which fires

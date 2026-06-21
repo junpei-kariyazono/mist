@@ -747,6 +747,42 @@ class MistApp(QMainWindow):
                 self._redraw()
             event.accept()
             return
+
+        # 押しっぱなしによる連続発火は無視（以降のショートカットのみ対象）
+        if event.isAutoRepeat():
+            super().keyPressEvent(event)
+            return
+
+        # Undo: Ctrl+Z
+        if event.key() == Qt.Key_Z and event.modifiers() == Qt.ControlModifier:
+            self._on_clip_undo()
+            event.accept()
+            return
+
+        # Selection 操作のショートカット（修飾キー無しのときのみ）
+        if event.modifiers() == Qt.NoModifier:
+            key = event.key()
+            if key == Qt.Key_Space:          # Start（ボタンと同じ挙動：赤ハイライト＋ガード）
+                self.panel._btn_polygon.click()
+                event.accept()
+                return
+            if key == Qt.Key_Q:              # Keep In（選択範囲外を非表示）
+                self._on_hide_outside_selection()
+                event.accept()
+                return
+            if key == Qt.Key_E:              # Keep Out（選択を非表示）
+                self._on_hide_selected()
+                event.accept()
+                return
+            if key == Qt.Key_D:              # Deselect（選択解除）
+                self._on_clear_selection()
+                event.accept()
+                return
+            if key == Qt.Key_R:              # Reset（クリップ全戻し）
+                self._on_clip_reset()
+                event.accept()
+                return
+
         super().keyPressEvent(event)
 
 
