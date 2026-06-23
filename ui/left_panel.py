@@ -110,6 +110,7 @@ class LeftPanel(QWidget):
 
         # ── プロジェクト ──
         btn_open = QPushButton("Open Project")
+        btn_open.setFocusPolicy(Qt.NoFocus)
         btn_open.setIcon(_svg_icon("folder-open"))
         btn_open.setIconSize(QSize(20, 20))
         btn_open.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
@@ -117,6 +118,7 @@ class LeftPanel(QWidget):
         layout.addWidget(btn_open)
 
         btn_save = QPushButton("Save Project")
+        btn_save.setFocusPolicy(Qt.NoFocus)
         btn_save.setIcon(_svg_icon("device-floppy"))
         btn_save.setIconSize(QSize(20, 20))
         btn_save.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
@@ -124,6 +126,7 @@ class LeftPanel(QWidget):
         layout.addWidget(btn_save)
 
         btn_import = QPushButton("Import LAS")
+        btn_import.setFocusPolicy(Qt.NoFocus)
         btn_import.setIcon(_svg_icon("file-import"))
         btn_import.setIconSize(QSize(20, 20))
         btn_import.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
@@ -170,18 +173,23 @@ class LeftPanel(QWidget):
             btn.setIconSize(QSize(24, 24))
             btn.setFixedHeight(54)
             btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            # Space などのショートカットがフォーカスされたボタンに吸われて
+            # 二重発火するのを防ぐため、キーボードフォーカスを取らせない
+            btn.setFocusPolicy(Qt.NoFocus)
             return btn
 
         self._btn_polygon = _clip_tool_btn()
-        self._btn_polygon.setText("Start")
+        self._btn_polygon.setText("Start (Space)")
+        self._btn_polygon.setToolTip("選択開始 (Space)")
         self._btn_polygon.setIcon(_png_icon("start_selection"))
         self._btn_polygon.setStyleSheet(
-            "background-color: #1e4d1e; font-weight: bold;"
+            "background-color: #1e4d1e;"
         )
         self._btn_polygon.clicked.connect(self._on_polygon_clicked)
 
         self._btn_clear_selection = _clip_tool_btn()
-        self._btn_clear_selection.setText("Deselect")
+        self._btn_clear_selection.setText("Deselect (D)")
+        self._btn_clear_selection.setToolTip("選択解除 (D)")
         self._btn_clear_selection.setIcon(_png_icon("cancel_selection"))
         self._btn_clear_selection.setEnabled(False)
         self._btn_clear_selection.clicked.connect(self.sig_clear_selection.emit)
@@ -194,13 +202,15 @@ class LeftPanel(QWidget):
         # ラベルに合わせて機能を反転している（Keep In=内側を残す=外側を隠す、
         # Keep Out=外側を残す=選択を隠す）ため、ボタン名と接続シグナルは意図的にずれている
         self._btn_hide = _clip_tool_btn()
-        self._btn_hide.setText("Keep In")
+        self._btn_hide.setText("Keep In (Q)")
+        self._btn_hide.setToolTip("内側を残す (Q)")
         self._btn_hide.setIcon(_png_icon("clip_in"))
         self._btn_hide.setEnabled(False)
         self._btn_hide.clicked.connect(self.sig_hide_outside_selection.emit)
 
         self._btn_hide_outside = _clip_tool_btn()
-        self._btn_hide_outside.setText("Keep Out")
+        self._btn_hide_outside.setText("Keep Out (E)")
+        self._btn_hide_outside.setToolTip("選択を隠す (E)")
         self._btn_hide_outside.setIcon(_png_icon("clip_out"))
         self._btn_hide_outside.setEnabled(False)
         self._btn_hide_outside.clicked.connect(self.sig_hide_selected.emit)
@@ -211,12 +221,14 @@ class LeftPanel(QWidget):
         layout.addLayout(row_clip)
 
         btn_undo = _clip_tool_btn()
-        btn_undo.setText("Undo")
+        btn_undo.setText("Undo (Ctrl+Z)")
+        btn_undo.setToolTip("クリップを1手戻す (Ctrl+Z)")
         btn_undo.setIcon(_svg_icon("arrow-back-up"))
         btn_undo.clicked.connect(self.sig_clip_undo.emit)
 
         btn_reset = _clip_tool_btn()
-        btn_reset.setText("Reset")
+        btn_reset.setText("Reset (R)")
+        btn_reset.setToolTip("クリップを全て戻す (R)")
         btn_reset.setIcon(_svg_icon("refresh"))
         btn_reset.clicked.connect(self.sig_clip_reset.emit)
 
@@ -239,6 +251,7 @@ class LeftPanel(QWidget):
                 border-radius: 3px;
                 color: #ddd;
                 padding: 4px 2px;
+                font-size: 10px;
             }
             QToolButton:hover   { background-color: #3a3a3a; }
             QToolButton:pressed { background-color: #444; }
@@ -257,19 +270,21 @@ class LeftPanel(QWidget):
         layout.addWidget(lbl)
 
         self._btn_center_pick = QPushButton("Set Center")
+        self._btn_center_pick.setFocusPolicy(Qt.NoFocus)
         self._btn_center_pick.setIcon(_svg_icon("focus-2"))
         self._btn_center_pick.setIconSize(QSize(20, 20))
         self._btn_center_pick.setStyleSheet(
-            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_center_pick.clicked.connect(self._on_center_pick_clicked)
         layout.addWidget(self._btn_center_pick)
 
         self._btn_identify = QPushButton("Identify Point")
+        self._btn_identify.setFocusPolicy(Qt.NoFocus)
         self._btn_identify.setIcon(_svg_icon("pointer"))
         self._btn_identify.setIconSize(QSize(20, 20))
         self._btn_identify.setStyleSheet(
-            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_identify.clicked.connect(self._on_identify_clicked)
         layout.addWidget(self._btn_identify)
@@ -302,6 +317,7 @@ class LeftPanel(QWidget):
 
         btn_row = QHBoxLayout()
         btn_apply = QPushButton("Apply")
+        btn_apply.setFocusPolicy(Qt.NoFocus)
         btn_apply.clicked.connect(
             lambda: self.sig_height_range_changed.emit(
                 self._slider_z_min.value() / HEIGHT_SLIDER_SCALE,
@@ -309,6 +325,7 @@ class LeftPanel(QWidget):
             )
         )
         btn_reset = QPushButton("Reset")
+        btn_reset.setFocusPolicy(Qt.NoFocus)
         btn_reset.clicked.connect(self._on_height_reset_clicked)
         btn_row.addWidget(btn_apply)
         btn_row.addWidget(btn_reset)
@@ -374,19 +391,19 @@ class LeftPanel(QWidget):
 
     def _on_polygon_clicked(self):
         self._btn_polygon.setStyleSheet(
-            "background-color: #4d1e1e; font-weight: bold;"
+            "background-color: #4d1e1e;"
         )
         self.sig_polygon_select.emit()
 
     def reset_polygon_button(self):
         """選択終了・キャンセル後にボタンを戻す"""
         self._btn_polygon.setStyleSheet(
-            "background-color: #1e4d1e; font-weight: bold;"
+            "background-color: #1e4d1e;"
         )
 
     def _on_center_pick_clicked(self):
         self._btn_center_pick.setStyleSheet(
-            "background-color: #4d1e1e; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+            "background-color: #4d1e1e; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_center_pick.setText("Pick point... (Esc to cancel)")
         self.sig_center_pick.emit()
@@ -394,13 +411,13 @@ class LeftPanel(QWidget):
     def reset_center_pick_button(self):
         """ピック終了・キャンセル後にボタンを戻す"""
         self._btn_center_pick.setStyleSheet(
-            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_center_pick.setText("Set Pivot")
 
     def _on_identify_clicked(self):
         self._btn_identify.setStyleSheet(
-            "background-color: #4d1e1e; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+            "background-color: #4d1e1e; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_identify.setText("Pick point... (Esc to cancel)")
         self.sig_identify_pick.emit()
@@ -408,6 +425,6 @@ class LeftPanel(QWidget):
     def reset_identify_button(self):
         """所属表示ピック終了・キャンセル後にボタンを戻す"""
         self._btn_identify.setStyleSheet(
-            "background-color: #1e3a4d; font-weight: bold; text-align: left; padding-left: 8px; spacing: 6px;"
+            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
         )
         self._btn_identify.setText("Identify Point")
