@@ -30,6 +30,8 @@ MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
+MistApp._on_source_transfer_remain：　ソースの未分類点をすべてremainへ変換
+MistApp._on_remain_visibility：　remain点群の表示/非表示を一括切り替え
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
@@ -56,7 +58,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from core.tree_store import TreeStore
+from core.tree_store import TreeStore, REMAIN_ID
 from core.las_io import load_las, save_las
 from core import project_io
 from ui.left_panel import LeftPanel
@@ -68,6 +70,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
 MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
@@ -171,6 +174,8 @@ class MistApp(QMainWindow):
         rp.sig_export_points.connect(self._on_export_points)
         rp.sig_source_all_visible.connect(self._on_source_all_visible)
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
+        rp.sig_source_transfer_remain.connect(self._on_source_transfer_remain)
+        rp.sig_remain_visibility.connect(self._on_remain_visibility)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -219,6 +224,7 @@ class MistApp(QMainWindow):
         self._redraw()
         self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         self.panel.set_hide_button_enabled(False)
 
         n_pts = sum(len(v) for v in self.store.sources.values())
@@ -285,6 +291,7 @@ class MistApp(QMainWindow):
         self._redraw()
         self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
@@ -375,6 +382,7 @@ class MistApp(QMainWindow):
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
+        - remain(REMAIN_ID)かつ非選択 → remain（固定グレー、ソース横断でまとめる）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
 
         描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
@@ -386,6 +394,7 @@ class MistApp(QMainWindow):
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
+        remain_parts: list[np.ndarray] = []
 
         # 描画対象の総点数からストライド幅を算出（step==1 で実質間引き無し）
         total = sum(len(indices) for indices in candidates.values())
@@ -408,12 +417,19 @@ class MistApp(QMainWindow):
                 if len(idx) > 0:
                     tree_parts.setdefault(tree_id, []).append(self.store.sources[source_id][idx])
 
+            remain_idx = non_sel[non_sel_ids == REMAIN_ID]
+            if len(remain_idx) > 0:
+                remain_parts.append(self.store.sources[source_id][remain_idx])
+
             if len(sel) > 0:
                 sel_parts.append(self.store.sources[source_id][sel])
 
         for tree_id, parts in tree_parts.items():
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
             self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
+
+        if remain_parts:
+            self.scene.set_layer("remain", np.vstack(remain_parts)[::step], REMAIN_COLOR, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -453,6 +469,23 @@ class MistApp(QMainWindow):
             self.store.view_state["tree_locked"],
             self.store.view_state["tree_visible"],
         )
+        self._redraw()
+
+    def _on_source_transfer_remain(self, source_id: int):
+        count = self.store.transfer_unclassified_to_remain(source_id)
+        self._redraw()
+        self.right_panel.update_sources(
+            self.store.source_names, self.store.source_colors,
+            self.store.unclassified_percent(), self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
+        name = self.store.source_names[source_id]
+        pct = self.store.unclassified_percent().get(source_id, 0.0)
+        self.panel.set_status(f"{name}: {count:,} 点をRemainへ移動しました（未分類 残り{pct:.0f}%）")
+
+    def _on_remain_visibility(self, visible: bool):
+        self.store.set_remain_visible(visible)
         self._redraw()
 
     def _on_start_polygon(self):
@@ -719,6 +752,10 @@ class MistApp(QMainWindow):
         if aid == 0:
             text = f"source / {self.store.source_names[best_source_id]}"
             self._highlighted_source_id = best_source_id
+            self._highlighted_tree_id = None
+        elif aid == REMAIN_ID:
+            text = f"remain / {self.store.source_names[best_source_id]}"
+            self._highlighted_source_id = None
             self._highlighted_tree_id = None
         else:
             text = f"tree / {self.store.tree_names[aid]}"

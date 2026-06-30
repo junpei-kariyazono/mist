@@ -15,6 +15,7 @@ right_panel.py
 RightPanel._setup_ui          ：　パネル全体のレイアウト構築
 RightPanel._make_source_section：　ソースファイル一覧セクションの作成
 RightPanel._make_tree_section ：　個体一覧セクションの作成
+RightPanel._make_remain_section：　Remainセクション（読み取り専用の内訳一覧）の作成
 RightPanel._make_export_group ：　出力グループの作成
 
 [シグナル]
@@ -25,10 +26,13 @@ sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, vi
 sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
 sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
 sig_export_points       ：　ソース(未分類点ID=0)・個体の点群をLAS出力
+sig_source_transfer_remain：　ソース行の右クリックメニューから未分類点をremainへ移動 (source_id)
+sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
 RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
+RightPanel.update_remain   ：　Remainセクション（ソース別件数の内訳+一括表示トグル）を再構築
 RightPanel.set_highlight   ：　外部（Identify）からハイライト対象を設定し行背景を同期
 """
 
@@ -37,11 +41,13 @@ from __future__ import annotations
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea,
-    QSplitter, QFrame,
+    QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
 from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle
+
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
 
 
 
@@ -60,6 +66,8 @@ class RightPanel(QWidget):
     sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
     sig_source_all_visible    = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
+    sig_source_transfer_remain = pyqtSignal(int)       # (source_id) 未分類点をremainへ移動
+    sig_remain_visibility      = pyqtSignal(bool)      # remain点群の表示/非表示（一括）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -78,7 +86,8 @@ class RightPanel(QWidget):
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self._make_source_section())
         splitter.addWidget(self._make_tree_section())
-        splitter.setSizes([400, 400])
+        splitter.addWidget(self._make_remain_section())
+        splitter.setSizes([400, 400, 150])
         layout.addWidget(splitter, stretch=1)
 
         layout.addWidget(_make_separator())
@@ -159,6 +168,43 @@ class RightPanel(QWidget):
 
         return container
 
+    def _make_remain_section(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+
+        v.addWidget(QLabel("Remain"))
+
+        header = QWidget()
+        h = QHBoxLayout(header)
+        h.setContentsMargins(2, 0, 0, 0)
+        h.setSpacing(4)
+        lock_ph = QWidget()
+        lock_ph.setFixedSize(20, 20)
+        h.addWidget(lock_ph)
+        self._remain_eye = _EyeToggle(checked=True)
+        self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
+        h.addWidget(self._remain_eye)
+        legend = QWidget()
+        legend.setFixedSize(14, 14)
+        r, g, b = (int(c * 255) for c in REMAIN_COLOR)
+        legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
+        h.addWidget(legend)
+        h.addStretch()
+        v.addWidget(header)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self._remain_container = QWidget()
+        self._remain_layout = QVBoxLayout(self._remain_container)
+        self._remain_layout.setSpacing(2)
+        self._remain_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._remain_container)
+        v.addWidget(scroll)
+
+        return container
+
     def _make_export_group(self) -> QWidget:
         group = QWidget()
         layout = QVBoxLayout(group)
@@ -197,9 +243,14 @@ class RightPanel(QWidget):
                     sw, lambda c: self.sig_source_color_changed.emit(sid, c), current=cur
                 )
             )
-            pct_text = f"{unclassified_pct.get(source_id, 0):.0f}%"
+            pct = unclassified_pct.get(source_id, 0)
+            pct_text = f"{pct:.0f}%"
             row = _make_list_row(lock, toggle, name, swatch, extra_text=pct_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, sid=source_id, r=row, p=pct: self._show_source_context_menu(r, pos, sid, p)
+            )
             self._source_rows[source_id] = row
             self._source_layout.addWidget(row)
         self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
@@ -232,6 +283,26 @@ class RightPanel(QWidget):
             self._tree_layout.addWidget(row)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
         self._tree_layout.addStretch()
+
+    def update_remain(self, remain_counts: dict[int, int], source_names: dict[int, str], visible: bool):
+        """Remainセクション（ソース別件数の内訳、読み取り専用）を再構築する。"""
+        _clear_layout(self._remain_layout)
+        for source_id, count in remain_counts.items():
+            if count <= 0:
+                continue
+            name = source_names.get(source_id, str(source_id))
+            self._remain_layout.addWidget(QLabel(f"{name}: {count:,}点"))
+        self._remain_layout.addStretch()
+        self._remain_eye.blockSignals(True)
+        self._remain_eye.setChecked(visible)
+        self._remain_eye.blockSignals(False)
+
+    def _show_source_context_menu(self, row: QWidget, pos, source_id: int, unclassified_pct: float):
+        menu = QMenu(self)
+        action = menu.addAction("未分類点をRemainへ移動")
+        action.setEnabled(unclassified_pct > 0)
+        action.triggered.connect(lambda: self.sig_source_transfer_remain.emit(source_id))
+        menu.exec_(row.mapToGlobal(pos))
 
     def _on_source_name_clicked(self, sid: int):
         if self._highlighted_source_id == sid:

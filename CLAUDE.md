@@ -51,8 +51,11 @@ ui/
              picker, and a name — source rows also show their unclassified-point percentage)
              plus a single "点群をLAS出力" export button; each list's header also has its own
              _EyeToggle to show/hide everything in that list at once (see "Color customization");
-             lists sit in a QSplitter for resizable vertical allocation, communicates upward only
-             via pyqtSignal
+             a third "Remain" section (see "Remain classification") sits at the same QSplitter
+             level with a single header _EyeToggle and read-only per-source count rows (no
+             lock/swatch/rename); right-clicking a source row opens a QMenu to transfer its
+             unclassified points to remain; lists sit in a QSplitter for resizable vertical
+             allocation, communicates upward only via pyqtSignal
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
              _ClickableLabel, _ClickableRow, _InlineEditLabel) used by both side panels.
@@ -111,9 +114,10 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
 - `TreeStore.source_names: dict[int, str]` — `source_id -> original filename` (e.g. `"a.las"`),
   used for display and as the export filename stem for unclassified points.
 - `TreeStore.tree_assignments: dict[int, np.ndarray]` — `source_id -> int32` array, same length
-  as `sources[source_id]`. `0` = unclassified, `n` = belongs to individual `n`. This is the
-  single source of truth for individual assignment; there is no nested
-  `trees[source][indices]` structure.
+  as `sources[source_id]`. `0` = unclassified, `REMAIN_ID` (`-1`) = remain (intentionally
+  discarded noise/floating points — see "Remain classification" below), `n` (>0) = belongs to
+  individual `n`. This is the single source of truth for individual assignment; there is no
+  nested `trees[source][indices]` structure.
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
 - `TreeStore.source_colors: dict[int, list[float]]` / `TreeStore.tree_colors: dict[int,
   list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
@@ -122,15 +126,16 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   project open.
 - `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — **primary output** (what
   the view reads). `_update_visible_indices()` recomputes and caches this from `clip_indices`
-  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
-  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`),
-  further AND-ed with `height_range` if set. Since `tree_assignments[i]` is either `0` or
-  exactly one `tree_id`, a point can never appear in both buckets — no dedup needed. This
-  recompute runs at the end of every mutator (`add_source`, `set_source_visible`,
-  `set_tree_visible`, `set_source_locked`, `set_tree_locked`, `set_height_range`,
-  `clip_by_indices_exclude`, `clip_by_indices_include`, `undo_clip`, `reset_clip`,
-  `create_tree`) — the view layer just reads `visible_indices` directly, no read-time
-  computation.
+  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`), `tree_visible`
+  (for points belonging to a visible individual, `tree_assignments == tree_id`), and
+  `remain_visible` (for `tree_assignments == REMAIN_ID`), further AND-ed with `height_range` if
+  set. Since `tree_assignments[i]` is exactly one of `0`/`REMAIN_ID`/a single `tree_id`, a point
+  can never appear in more than one bucket — no dedup needed. This recompute runs at the end of
+  every mutator (`add_source`, `set_source_visible`, `set_tree_visible`, `set_remain_visible`,
+  `set_source_locked`, `set_tree_locked`, `set_height_range`, `clip_by_indices_exclude`,
+  `clip_by_indices_include`, `undo_clip`, `reset_clip`, `create_tree`,
+  `transfer_unclassified_to_remain`) — the view layer just reads `visible_indices` directly, no
+  read-time computation.
 - `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — feeds `visible_indices`.
   Indices into `sources[source_id]` that have **not been manually hidden**, regardless of
   classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (hide
@@ -147,6 +152,11 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   points).
 - `TreeStore.view_state["tree_visible"]: dict[int, bool]` — feeds `visible_indices`.
   Per-individual show/hide, toggled from the "個体一覧" rows in the right panel.
+- `TreeStore.view_state["remain_visible"]: bool` — feeds `visible_indices`. A single flag (not
+  per-id, unlike `source_visible`/`tree_visible`) toggled from the "Remain" section's header
+  `_EyeToggle` in the right panel — shows/hides every `REMAIN_ID` point across all sources at
+  once. There is no `remain_locked` counterpart: remain points stay in `selectable_indices`
+  whenever visible, so re-selecting and using "Create Tree" is the way to "undo" a transfer.
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`.
   Visible Z range `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
   `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
@@ -220,6 +230,44 @@ touching selection logic:
   Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
   → `MistApp._on_tree_renamed` → `TreeStore.rename_tree` + `project_io.save_project_meta`);
   ESC cancels with no change. Empty or whitespace-only input is ignored.
+
+### Remain classification (REMAIN_ID = -1)
+
+A second special `tree_assignments` value, distinct from individuals, that lets a source be
+marked "done": `0` (unclassified) means "not yet processed", while `REMAIN_ID` means "seen and
+intentionally discarded as noise/floating points". Unlike individuals, remain is a single global
+bucket — one fixed color, one show/hide toggle, no per-id lock/color/rename.
+
+- Right-clicking a row in the "ソースファイル" list opens a `QMenu` (`RightPanel.
+  _show_source_context_menu`, wired via `row.customContextMenuRequested` in `update_sources`)
+  with a "未分類点をRemainへ移動" action, disabled when that source's unclassified % is already 0.
+  Selecting it emits `sig_source_transfer_remain(source_id)` → `MistApp._on_source_transfer_remain`
+  → `TreeStore.transfer_unclassified_to_remain(source_id)`, which sets every currently-`0` point
+  in that source's `tree_assignments` to `REMAIN_ID` (points already belonging to an individual
+  are untouched) and recomputes `visible_indices`. This is independent of the current 3D
+  selection (`self._selected` is not read or cleared) — it operates on the source's entire
+  unclassified pool. Since `unclassified_percent()` only counts `== 0`, doing this for every
+  source until each shows 0% is how "completion" is represented (no separate badge/UI for it).
+- The right panel has a third section, "Remain", at the same level as "ソースファイル"/"個体一覧"
+  (`RightPanel._make_remain_section`, added to the same `QSplitter`). Its header has one
+  `_EyeToggle` (`_remain_eye`, emits `sig_remain_visibility(bool)` → `MistApp._on_remain_visibility`
+  → `TreeStore.set_remain_visible`) plus a small fixed-color legend square — no per-source rows
+  with their own toggle/lock/swatch. The body is read-only: `RightPanel.update_remain(remain_counts,
+  source_names, visible)` lists "`<source name>`: `<count>`点" for each source with `count > 0`,
+  sourced from `TreeStore.remain_counts()`.
+- Rendering: in `_redraw()`, remain points are collected across all sources into a single
+  `"remain"` Vispy layer colored with the fixed `REMAIN_COLOR` (gray, `[0.5, 0.5, 0.5]` — defined
+  in both `main.py` and `ui/right_panel.py` since the legend square needs it independently of the
+  scene). They participate in the same decimation budget as `src:`/`tree:` layers (counted in
+  `total`/`step`) but are never split per-source.
+- `MistApp._on_identify_pick` reports remain points distinctly: when the picked point's assignment
+  is `REMAIN_ID`, the label reads `"remain / <source name>"` and any existing source/tree
+  highlight is cleared (remain has no row to highlight in the right panel).
+- Remain points are **excluded from LAS export** with no extra code: `_on_export_points`'s
+  per-source export already filters by `tree_assignments[source_id] == 0`, so transferred points
+  simply stop appearing there. Persistence needs no special handling either — `trees/<id>.npz`
+  stores the raw `tree_assignments` array (including `-1` values) and round-trips through
+  save/load unchanged.
 
 ### 所属確認 (Identify)
 
@@ -335,6 +383,9 @@ min <= max.
   are skipped.
 - Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
   retains); tree filenames are the individual name as-is (no sanitization).
+- Remain points (`tree_assignments == REMAIN_ID`) are never exported — the source filter above is
+  `== 0` only, and there's no "remain" entry in `ExportSelectionDialog`, so they're excluded with
+  no extra logic (see "Remain classification").
 
 ### Progress / busy dialogs
 
@@ -357,12 +408,14 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
   all sources (color from `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that
   individual is highlighted)
+- `remain` — non-selected points with `tree_assignments == REMAIN_ID`, combined across all
+  sources into a single layer (fixed `REMAIN_COLOR` gray — no per-source split, no highlight)
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
 To keep the 3D view responsive on large clouds, `_redraw()` decimates by a uniform stride: if the
-total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:` layer's
-xyz is sliced `[::step]` with `step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
+total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:`/`remain`
+layer's xyz is sliced `[::step]` with `step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
 selection, clipping, and export all read full-resolution `store.sources`, so the thinning never
 affects results. The `sel` layer is never decimated.
 
