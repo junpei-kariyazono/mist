@@ -94,7 +94,8 @@ class RightPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(220)
+        self.setMinimumWidth(180)
+        self.setMaximumWidth(500)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._highlighted_remain_source_id: int | None = None

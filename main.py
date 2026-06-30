@@ -56,7 +56,7 @@ import numpy as np
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget,
-    QHBoxLayout, QFileDialog, QMessageBox, QInputDialog, QProgressDialog,
+    QSplitter, QFileDialog, QMessageBox, QInputDialog, QProgressDialog,
 )
 from PyQt5.QtCore import Qt
 
@@ -109,14 +109,13 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _setup_ui(self):
-        central = QWidget()
-        self.setCentralWidget(central)
-        layout = QHBoxLayout(central)
-        layout.setSpacing(0)
-        layout.setContentsMargins(0, 0, 0, 0)
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setHandleWidth(4)
+        splitter.setChildrenCollapsible(False)
+        self.setCentralWidget(splitter)
 
         self.panel = LeftPanel()
-        layout.addWidget(self.panel)
+        splitter.addWidget(self.panel)
 
         self.scene = PointCloudScene(
             on_polygon_selected=self._on_polygon_selected,
@@ -124,10 +123,15 @@ class MistApp(QMainWindow):
             on_center_pick=self._on_center_pick,
             on_identify_pick=self._on_identify_pick,
         )
-        layout.addWidget(self.scene.canvas.native, stretch=1)
+        splitter.addWidget(self.scene.canvas.native)
 
         self.right_panel = RightPanel()
-        layout.addWidget(self.right_panel)
+        splitter.addWidget(self.right_panel)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([220, 800, 220])
 
         self.setStyleSheet("""
             QMainWindow, QWidget {
