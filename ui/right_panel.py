@@ -28,6 +28,8 @@ sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tre
 sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
 sig_source_transfer_remain：　ソース行の右クリックメニューから未分類点をremainへ移動 (source_id)
 sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
+sig_remain_revert       ：　Remain行の右クリックメニューからremain点を未分類に戻す (source_id)
+sig_remain_highlighted  ：　Remain行のハイライト対象を3Dビューに伝える (≥1=ハイライト, -1=解除)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
@@ -47,7 +49,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow
 
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
 
@@ -87,14 +89,18 @@ class RightPanel(QWidget):
     sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_source_transfer_remain = pyqtSignal(int)       # (source_id) 未分類点をremainへ移動
     sig_remain_visibility      = pyqtSignal(bool)      # remain点群の表示/非表示（一括）
+    sig_remain_revert          = pyqtSignal(int)       # (source_id) remain点を未分類に戻す
+    sig_remain_highlighted     = pyqtSignal(int)       # ≥1=ハイライト, -1=解除
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedWidth(220)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
+        self._highlighted_remain_source_id: int | None = None
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
+        self._remain_rows: dict[int, QWidget] = {}
         self._setup_ui()
 
     def _setup_ui(self):
@@ -293,15 +299,16 @@ class RightPanel(QWidget):
         self._tree_layout.addStretch()
 
     def update_remain(self, remain_counts: dict[int, int], source_names: dict[int, str], visible: bool):
-        """Remainセクション（ソース別件数の内訳、読み取り専用）を再構築する。"""
+        """Remainセクション（ソース別件数の内訳、クリックでハイライト+メニュー）を再構築する。"""
         _clear_layout(self._remain_layout)
+        self._remain_rows = {}
         total = 0
         for source_id, count in remain_counts.items():
             if count <= 0:
                 continue
             total += count
             name = Path(source_names.get(source_id, str(source_id))).stem
-            row = QWidget()
+            row = _ClickableRow()
             row_h = QHBoxLayout(row)
             row_h.setContentsMargins(0, 0, 0, 0)
             row_h.addWidget(QLabel(name))
@@ -309,9 +316,16 @@ class RightPanel(QWidget):
             count_lbl = QLabel(_format_point_count(count))
             count_lbl.setStyleSheet("color: #888;")
             row_h.addWidget(count_lbl)
+            row.clicked.connect(lambda sid=source_id: self._on_remain_row_clicked(sid))
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, sid=source_id, r=row: self._show_remain_context_menu(r, pos, sid)
+            )
+            self._remain_rows[source_id] = row
             self._remain_layout.addWidget(row)
         self._remain_layout.addStretch()
         self._remain_total_lbl.setText(_format_point_count(total))
+        self._apply_row_highlight(self._remain_rows, self._highlighted_remain_source_id)
         self._remain_eye.blockSignals(True)
         self._remain_eye.setChecked(visible)
         self._remain_eye.blockSignals(False)
@@ -325,6 +339,7 @@ class RightPanel(QWidget):
             self.sig_source_highlighted.emit(source_id)
             self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
             self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+            self._clear_remain_highlight()
 
         menu = QMenu(self)
         action = menu.addAction("未分類点をRemainへ移動")
@@ -342,6 +357,7 @@ class RightPanel(QWidget):
             self.sig_source_highlighted.emit(sid)
         self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._clear_remain_highlight()
 
     def _on_tree_name_clicked(self, tid: int):
         if self._highlighted_tree_id == tid:
@@ -353,17 +369,67 @@ class RightPanel(QWidget):
             self.sig_tree_highlighted.emit(tid)
         self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._clear_remain_highlight()
+
+    def _on_remain_row_clicked(self, source_id: int):
+        if self._highlighted_remain_source_id == source_id:
+            self._highlighted_remain_source_id = None
+            self.sig_remain_highlighted.emit(-1)
+        else:
+            self._highlighted_remain_source_id = source_id
+            self._highlighted_source_id = None
+            self._highlighted_tree_id = None
+            self.sig_source_highlighted.emit(-1)
+            self.sig_tree_highlighted.emit(-1)
+            self.sig_remain_highlighted.emit(source_id)
+            self._apply_row_highlight(self._source_rows, None)
+            self._apply_row_highlight(self._tree_rows, None)
+        self._apply_row_highlight(self._remain_rows, self._highlighted_remain_source_id)
+
+    def _show_remain_context_menu(self, row: QWidget, pos, source_id: int):
+        # どのソースに対するメニューか分かるよう、開く前にハイライトをこの行へ移動する
+        # （_show_source_context_menuと同様、未ハイライトのときだけ強制ONにする）。
+        if self._highlighted_remain_source_id != source_id:
+            self._highlighted_remain_source_id = source_id
+            self._highlighted_source_id = None
+            self._highlighted_tree_id = None
+            self.sig_source_highlighted.emit(-1)
+            self.sig_tree_highlighted.emit(-1)
+            self.sig_remain_highlighted.emit(source_id)
+            self._apply_row_highlight(self._source_rows, None)
+            self._apply_row_highlight(self._tree_rows, None)
+            self._apply_row_highlight(self._remain_rows, self._highlighted_remain_source_id)
+
+        menu = QMenu(self)
+        action = menu.addAction("未分類に戻す")
+
+        def _revert():
+            self._highlighted_remain_source_id = None
+            self.sig_remain_highlighted.emit(-1)
+            self.sig_remain_revert.emit(source_id)
+
+        action.triggered.connect(_revert)
+        menu.exec_(row.mapToGlobal(pos))
+
+    def _clear_remain_highlight(self):
+        if self._highlighted_remain_source_id is not None:
+            self._highlighted_remain_source_id = None
+            self.sig_remain_highlighted.emit(-1)
+        self._apply_row_highlight(self._remain_rows, None)
 
     def set_highlight(self, source_id: int | None, tree_id: int | None):
         """外部（Identify）からハイライト対象を設定し、両リストの行背景を同期する。
 
         source/tree は排他（同時に1つだけ）。名前クリックのトグル判定と整合させるため
-        内部の _highlighted_source_id/_tree_id も更新する。
+        内部の _highlighted_source_id/_tree_id も更新する。Remainのハイライトも
+        リスト表示上は解除する（3D側のRemainハイライト解除は呼び出し元のmain.pyが管理する）。
         """
         self._highlighted_source_id = source_id
         self._highlighted_tree_id = tree_id
         self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._highlighted_remain_source_id = None
+        self._apply_row_highlight(self._remain_rows, None)
 
     def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
         for rid, row in rows.items():

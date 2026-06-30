@@ -136,6 +136,7 @@ set_source_color       ：　source_colors[source_id]を手動で変更する
 set_tree_color         ：　tree_colors[tree_id]を手動で変更する
 unclassified_percent   ：　各ソースの未分類点(tree_assignments==0)が占める割合(%)を返す
 transfer_unclassified_to_remain：　指定ソースの未分類点(==0)をすべてremain(REMAIN_ID)に変換する
+revert_remain_to_unclassified：　指定ソースのremain点(==REMAIN_ID)をすべて未分類(0)に戻す
 set_remain_visible     ：　remain点群の表示/非表示を切り替え、visible_indicesを再計算
 remain_counts          ：　各ソースのremain点(tree_assignments==REMAIN_ID)の件数を返す
 
@@ -405,6 +406,19 @@ class TreeStore:
         count = int(np.count_nonzero(mask))
         if count > 0:
             assignments[mask] = REMAIN_ID
+            self._update_visible_indices()
+        return count
+
+    def revert_remain_to_unclassified(self, source_id: int) -> int:
+        """指定ソースのremain点(==REMAIN_ID)をすべて未分類(0)に戻す。変換した点数を返す。
+
+        transfer_unclassified_to_remainの逆操作。clip_indicesは変更しない。
+        """
+        assignments = self.tree_assignments[source_id]
+        mask = assignments == REMAIN_ID
+        count = int(np.count_nonzero(mask))
+        if count > 0:
+            assignments[mask] = 0
             self._update_visible_indices()
         return count
 

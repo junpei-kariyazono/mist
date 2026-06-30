@@ -32,6 +32,8 @@ MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
 MistApp._on_source_transfer_remain：　ソースの未分類点をすべてremainへ変換
 MistApp._on_remain_visibility：　remain点群の表示/非表示を一括切り替え
+MistApp._on_remain_revert    ：　ソースのremain点をすべて未分類に戻す
+MistApp._on_remain_highlighted：　Remain行のハイライト対象を3Dビューに反映
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
@@ -87,6 +89,7 @@ class MistApp(QMainWindow):
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
+        self._highlighted_remain_source_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
 
         self._setup_ui()
@@ -176,6 +179,8 @@ class MistApp(QMainWindow):
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
         rp.sig_source_transfer_remain.connect(self._on_source_transfer_remain)
         rp.sig_remain_visibility.connect(self._on_remain_visibility)
+        rp.sig_remain_revert.connect(self._on_remain_revert)
+        rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -382,7 +387,7 @@ class MistApp(QMainWindow):
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
-        - remain(REMAIN_ID)かつ非選択 → remain（固定グレー、ソース横断でまとめる）
+        - remain(REMAIN_ID)かつ非選択 → remain:<source_id>（固定グレー、ハイライト中は白）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
 
         描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
@@ -394,7 +399,7 @@ class MistApp(QMainWindow):
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
-        remain_parts: list[np.ndarray] = []
+        remain_parts: dict[int, np.ndarray] = {}
 
         # 描画対象の総点数からストライド幅を算出（step==1 で実質間引き無し）
         total = sum(len(indices) for indices in candidates.values())
@@ -419,7 +424,7 @@ class MistApp(QMainWindow):
 
             remain_idx = non_sel[non_sel_ids == REMAIN_ID]
             if len(remain_idx) > 0:
-                remain_parts.append(self.store.sources[source_id][remain_idx])
+                remain_parts[source_id] = self.store.sources[source_id][remain_idx]
 
             if len(sel) > 0:
                 sel_parts.append(self.store.sources[source_id][sel])
@@ -428,8 +433,9 @@ class MistApp(QMainWindow):
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
             self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
 
-        if remain_parts:
-            self.scene.set_layer("remain", np.vstack(remain_parts)[::step], REMAIN_COLOR, point_size=POINT_SIZE)
+        for source_id, xyz in remain_parts.items():
+            color = HIGHLIGHT_COLOR if source_id == self._highlighted_remain_source_id else REMAIN_COLOR
+            self.scene.set_layer(f"remain:{source_id}", xyz[::step], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -486,6 +492,22 @@ class MistApp(QMainWindow):
 
     def _on_remain_visibility(self, visible: bool):
         self.store.set_remain_visible(visible)
+        self._redraw()
+
+    def _on_remain_revert(self, source_id: int):
+        count = self.store.revert_remain_to_unclassified(source_id)
+        self._redraw()
+        self.right_panel.update_sources(
+            self.store.source_names, self.store.source_colors,
+            self.store.unclassified_percent(), self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
+        name = self.store.source_names[source_id]
+        self.panel.set_status(f"{name}: {count:,} 点をRemainから未分類に戻しました")
+
+    def _on_remain_highlighted(self, sid: int):
+        self._highlighted_remain_source_id = sid if sid >= 1 else None
         self._redraw()
 
     def _on_start_polygon(self):

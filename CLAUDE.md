@@ -238,33 +238,55 @@ touching selection logic:
 A second special `tree_assignments` value, distinct from individuals, that lets a source be
 marked "done": `0` (unclassified) means "not yet processed", while `REMAIN_ID` means "seen and
 intentionally discarded as noise/floating points". Unlike individuals, remain is a single global
-bucket — one fixed color, one show/hide toggle, no per-id lock/color/rename.
+bucket for show/hide purposes (one fixed color, one show/hide toggle, no per-id lock/color/rename)
+but — unlike a normal global bucket — each source's remain points can still be selected, reverted,
+and highlighted individually via the Remain section's per-source breakdown rows.
 
-- Right-clicking a row in the "ソースファイル" list opens a `QMenu` (`RightPanel.
-  _show_source_context_menu`, wired via `row.customContextMenuRequested` in `update_sources`)
-  with a "未分類点をRemainへ移動" action, disabled when that source's unclassified % is already 0.
-  Selecting it emits `sig_source_transfer_remain(source_id)` → `MistApp._on_source_transfer_remain`
-  → `TreeStore.transfer_unclassified_to_remain(source_id)`, which sets every currently-`0` point
-  in that source's `tree_assignments` to `REMAIN_ID` (points already belonging to an individual
-  are untouched) and recomputes `visible_indices`. This is independent of the current 3D
-  selection (`self._selected` is not read or cleared) — it operates on the source's entire
-  unclassified pool. Since `unclassified_percent()` only counts `== 0`, doing this for every
-  source until each shows 0% is how "completion" is represented (no separate badge/UI for it).
-- The right panel has a third section, "Remain", at the same level as "ソースファイル"/"個体一覧"
+- Right-clicking a row in the "Source" list opens a `QMenu` (`RightPanel._show_source_context_menu`,
+  wired via `row.customContextMenuRequested` in `update_sources`) with a "未分類点をRemainへ移動"
+  action, disabled when that source's unclassified % is already 0. Selecting it emits
+  `sig_source_transfer_remain(source_id)` → `MistApp._on_source_transfer_remain` →
+  `TreeStore.transfer_unclassified_to_remain(source_id)`, which sets every currently-`0` point in
+  that source's `tree_assignments` to `REMAIN_ID` (points already belonging to an individual are
+  untouched) and recomputes `visible_indices`. This is independent of the current 3D selection
+  (`self._selected` is not read or cleared) — it operates on the source's entire unclassified
+  pool. Since `unclassified_percent()` only counts `== 0`, doing this for every source until each
+  shows 0% is how "completion" is represented (no separate badge/UI for it).
+- The right panel has a third section, "Remain", at the same level as "Source"/"Tree"
   (`RightPanel._make_remain_section`, added to the same `QSplitter`). Its header has one
   `_EyeToggle` (`_remain_eye`, emits `sig_remain_visibility(bool)` → `MistApp._on_remain_visibility`
-  → `TreeStore.set_remain_visible`) plus a small fixed-color legend square — no per-source rows
-  with their own toggle/lock/swatch. The body is read-only: `RightPanel.update_remain(remain_counts,
-  source_names, visible)` lists "`<source name>`: `<count>`点" for each source with `count > 0`,
-  sourced from `TreeStore.remain_counts()`.
-- Rendering: in `_redraw()`, remain points are collected across all sources into a single
-  `"remain"` Vispy layer colored with the fixed `REMAIN_COLOR` (gray, `[0.5, 0.5, 0.5]` — defined
-  in both `main.py` and `ui/right_panel.py` since the legend square needs it independently of the
-  scene). They participate in the same decimation budget as `src:`/`tree:` layers (counted in
-  `total`/`step`) but are never split per-source.
+  → `TreeStore.set_remain_visible`, left-aligned with no lock placeholder since rows below have no
+  per-row lock/visibility) plus a small fixed-color legend square and a right-aligned total-count
+  label (gray, same style as the Source list's "Progress" label, via `_format_point_count` —
+  formats counts as `"<n> pt"`/`"<n/1000:.1f>k pt"`/`"<n/1e6:.1f>M pt"`). The body lists one
+  `_ClickableRow` per source with `count > 0` (name left, count right in the same gray/`pt` format,
+  no colon) — `RightPanel.update_remain(remain_counts, source_names, visible)` rebuilds these into
+  `self._remain_rows: dict[int, QWidget]`, sourced from `TreeStore.remain_counts()`.
+- Remain rows follow the same left-click/right-click split as Source rows: left-click
+  (`_on_remain_row_clicked`) toggles that row's highlight only (no menu); right-click
+  (`_show_remain_context_menu`, same "force-highlight-if-not-already" pattern as
+  `_show_source_context_menu`) opens a `QMenu` with a single "未分類に戻す" action that emits
+  `sig_remain_revert(source_id)` → `MistApp._on_remain_revert` →
+  `TreeStore.revert_remain_to_unclassified(source_id)` (the exact inverse of
+  `transfer_unclassified_to_remain` — sets that source's `REMAIN_ID` points back to `0`).
+- **Three-way exclusive highlight**: Source, Tree, and Remain each have their own
+  `_highlighted_*_id` field in `RightPanel`, but only one is ever non-`None` at a time.
+  Highlighting a Remain row (`_on_remain_row_clicked`/`_show_remain_context_menu`) clears Source/
+  Tree highlight (`_apply_row_highlight(..., None)` + `sig_source_highlighted.emit(-1)` +
+  `sig_tree_highlighted.emit(-1)`) and emits the parallel `sig_remain_highlighted(source_id)`
+  channel; conversely, `_on_source_name_clicked`/`_on_tree_name_clicked`/`_show_source_context_menu`/
+  `set_highlight` all call `RightPanel._clear_remain_highlight()` to clear Remain's highlight (list
+  + `sig_remain_highlighted(-1)`) whenever Source/Tree gets highlighted. `MistApp._highlighted_remain_source_id`
+  mirrors `_highlighted_source_id`/`_highlighted_tree_id` and is set via `_on_remain_highlighted`.
+- Rendering: in `_redraw()`, remain points are split **per source** into `"remain:<source_id>"`
+  Vispy layers (the same pattern as `"tree:<tree_id>"`, not a single cross-source layer), colored
+  `HIGHLIGHT_COLOR` (white) when `source_id == self._highlighted_remain_source_id`, otherwise the
+  fixed `REMAIN_COLOR` (gray, `[0.5, 0.5, 0.5]` — defined in both `main.py` and
+  `ui/right_panel.py` since the legend square needs it independently of the scene). They
+  participate in the same decimation budget as `src:`/`tree:` layers (counted in `total`/`step`).
 - `MistApp._on_identify_pick` reports remain points distinctly: when the picked point's assignment
   is `REMAIN_ID`, the label reads `"remain / <source name>"` and any existing source/tree
-  highlight is cleared (remain has no row to highlight in the right panel).
+  highlight is cleared (Identify does not set the Remain highlight channel).
 - Remain points are **excluded from LAS export** with no extra code: `_on_export_points`'s
   per-source export already filters by `tree_assignments[source_id] == 0`, so transferred points
   simply stop appearing there. Persistence needs no special handling either — `trees/<id>.npz`
@@ -411,13 +433,14 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
   all sources (color from `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that
   individual is highlighted)
-- `remain` — non-selected points with `tree_assignments == REMAIN_ID`, combined across all
-  sources into a single layer (fixed `REMAIN_COLOR` gray — no per-source split, no highlight)
+- `remain:<source_id>` — non-selected points with `tree_assignments == REMAIN_ID` for that source
+  (fixed `REMAIN_COLOR` gray, or `HIGHLIGHT_COLOR` white when that source's remain points are
+  highlighted via the Remain section — see "Remain classification")
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
 To keep the 3D view responsive on large clouds, `_redraw()` decimates by a uniform stride: if the
-total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:`/`remain`
+total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:`/`remain:`
 layer's xyz is sliced `[::step]` with `step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
 selection, clipping, and export all read full-resolution `store.sources`, so the thinning never
 affects results. The `sel` layer is never decimated.
