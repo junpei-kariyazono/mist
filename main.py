@@ -55,7 +55,7 @@ from pathlib import Path
 import numpy as np
 
 from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QWidget,
+    QApplication, QMainWindow, QWidget, QHBoxLayout,
     QSplitter, QFileDialog, QMessageBox, QInputDialog, QProgressDialog,
 )
 from PyQt5.QtCore import Qt
@@ -109,13 +109,20 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _setup_ui(self):
+        central = QWidget()
+        h = QHBoxLayout(central)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        self.setCentralWidget(central)
+
+        # 左パネルは固定幅。スプリッタの外に置き、可変に見えるハンドルを出さない
+        self.panel = LeftPanel()
+        h.addWidget(self.panel)
+
+        # 3Dビューと右パネルだけをスプリッタに入れる（右パネルはリサイズ可能のまま）
         splitter = QSplitter(Qt.Horizontal)
         splitter.setHandleWidth(4)
         splitter.setChildrenCollapsible(False)
-        self.setCentralWidget(splitter)
-
-        self.panel = LeftPanel()
-        splitter.addWidget(self.panel)
 
         self.scene = PointCloudScene(
             on_polygon_selected=self._on_polygon_selected,
@@ -128,10 +135,11 @@ class MistApp(QMainWindow):
         self.right_panel = RightPanel()
         splitter.addWidget(self.right_panel)
 
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 0)
-        splitter.setSizes([220, 800, 220])
+        splitter.setStretchFactor(0, 1)   # scene が伸縮
+        splitter.setStretchFactor(1, 0)   # right_panel は維持
+        splitter.setSizes([800, 220])
+
+        h.addWidget(splitter, 1)
 
         self.setStyleSheet("""
             QMainWindow, QWidget {
