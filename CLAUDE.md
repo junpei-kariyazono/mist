@@ -36,9 +36,11 @@ core/
                   visibility/clip state
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS, plus a
-             "ビュー操作" group with the "Set Center" pivot button — it relabels to "Set Pivot"
-             once reset — and an "Identify Point" button below it, see "所属確認 (Identify)").
+             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
+             plus a "ビュー操作" group with the "Set Center" pivot button — it relabels to
+             "Set Pivot" once reset — and an "Identify Point" button below it, see
+             "所属確認 (Identify)"). "Export LAS" opens `ExportSelectionDialog` via
+             `sig_export_las` → `MistApp._on_export_points` (see "Export").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
              layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Keep In /
              Keep Out, Undo / Reset, Create Tree. NOTE: the "Keep In"/"Keep Out" labels are
@@ -48,14 +50,14 @@ ui/
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
-             picker, and a name — source rows also show their unclassified-point percentage)
-             plus a single "点群をLAS出力" export button; each list's header also has its own
-             _EyeToggle to show/hide everything in that list at once (see "Color customization");
-             a third "Remain" section (see "Remain classification") sits at the same QSplitter
-             level with a single header _EyeToggle and read-only per-source count rows (no
-             lock/swatch/rename); right-clicking a source row opens a QMenu to transfer its
-             unclassified points to remain; lists sit in a QSplitter for resizable vertical
-             allocation, communicates upward only via pyqtSignal
+             picker, and a name — source rows also show their unclassified-point percentage);
+             each list's header also has its own _EyeToggle to show/hide everything in that list
+             at once (see "Color customization"); a third "Remain" section (see "Remain
+             classification") sits at the same QSplitter level with a single header _EyeToggle
+             and read-only per-source count rows (no lock/swatch/rename); right-clicking a source
+             row opens a QMenu to transfer its unclassified points to remain; the three sections
+             sit in a QSplitter for resizable vertical allocation, communicates upward only via
+             pyqtSignal. The LAS export button lives in `LeftPanel`, not here (see "Export").
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
              _ClickableLabel, _ClickableRow, _InlineEditLabel) used by both side panels.
@@ -63,7 +65,7 @@ ui/
              _ClickableRow is the QWidget each list row is built on (`_make_list_row`); clicking
              empty space in the row (outside the lock/eye/swatch/label children, which consume
              their own clicks) also fires the row's `clicked` signal, used for highlighting.
-  export_dialog.py - ExportSelectionDialog: modal dialog (shown from RightPanel's export
+  export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
@@ -363,7 +365,8 @@ min <= max.
 
 ### Export
 
-"点群をLAS出力" button (in `RightPanel`) → `sig_export_points` → `MistApp._on_export_points`:
+"Export LAS" button (in `LeftPanel`, below "Import LAS", icon `ti-file-export.svg`) →
+`sig_export_las` → `MistApp._on_export_points`:
 
 - If both `TreeStore.source_names` and `TreeStore.tree_names` are empty, warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists

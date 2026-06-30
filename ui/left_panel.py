@@ -19,6 +19,7 @@ LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）の�
 
 [シグナル]
 sig_save_project        ：　プロジェクトを保存
+sig_export_las          ：　点群をLAS出力（ExportSelectionDialogを開く）
 sig_identify_pick       ：　点をクリックして所属（source/tree）を表示
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
@@ -74,6 +75,7 @@ class LeftPanel(QWidget):
     sig_open_project      = pyqtSignal()            # プロジェクトを開く
     sig_save_project      = pyqtSignal()            # プロジェクトを保存
     sig_import_las        = pyqtSignal()            # LASをインポート
+    sig_export_las        = pyqtSignal()            # 点群をLAS出力
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
@@ -132,6 +134,14 @@ class LeftPanel(QWidget):
         btn_import.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
         btn_import.clicked.connect(self.sig_import_las.emit)
         layout.addWidget(btn_import)
+
+        btn_export = QPushButton("Export LAS")
+        btn_export.setFocusPolicy(Qt.NoFocus)
+        btn_export.setIcon(_svg_icon("file-export"))
+        btn_export.setIconSize(QSize(20, 20))
+        btn_export.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
+        btn_export.clicked.connect(self.sig_export_las.emit)
+        layout.addWidget(btn_export)
 
         layout.addWidget(_make_separator())
 

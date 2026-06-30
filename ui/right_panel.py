@@ -4,7 +4,9 @@ right_panel.py
 右サイドパネル（最小構成）。
 - ソースファイル一覧（表示/非表示・色変更）
 - 個体一覧（表示/非表示・色変更）
-- 出力（個体ごと／ソースごと）
+- Remain一覧（読み取り専用の内訳+一括表示トグル）
+
+点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Import LASの下）にある。
 
 ソースファイル一覧と個体一覧はQSplitterで区切られており、ドラッグで縦スペースの
 配分を調整できる。
@@ -16,7 +18,6 @@ RightPanel._setup_ui          ：　パネル全体のレイアウト構築
 RightPanel._make_source_section：　ソースファイル一覧セクションの作成
 RightPanel._make_tree_section ：　個体一覧セクションの作成
 RightPanel._make_remain_section：　Remainセクション（読み取り専用の内訳一覧）の作成
-RightPanel._make_export_group ：　出力グループの作成
 
 [シグナル]
 sig_source_visibility   ：　ソースの表示/非表示切り替え (source_id, visible)
@@ -25,7 +26,6 @@ sig_source_lock_changed ：　ソースのロック状態切り替え (source_id
 sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, visible)
 sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
 sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
-sig_export_points       ：　ソース(未分類点ID=0)・個体の点群をLAS出力
 sig_source_transfer_remain：　ソース行の右クリックメニューから未分類点をremainへ移動 (source_id)
 sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
 
@@ -40,7 +40,7 @@ from __future__ import annotations
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QScrollArea,
+    QScrollArea,
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
@@ -63,7 +63,6 @@ class RightPanel(QWidget):
     sig_tree_lock_changed     = pyqtSignal(int, bool)  # (tree_id, locked)
     sig_tree_renamed          = pyqtSignal(int, str)   # (tree_id, new_name)
     sig_tree_highlighted      = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
-    sig_export_points         = pyqtSignal()           # ソース(未分類点)・個体をLAS出力
     sig_source_all_visible    = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_source_transfer_remain = pyqtSignal(int)       # (source_id) 未分類点をremainへ移動
@@ -89,11 +88,6 @@ class RightPanel(QWidget):
         splitter.addWidget(self._make_remain_section())
         splitter.setSizes([400, 400, 150])
         layout.addWidget(splitter, stretch=1)
-
-        layout.addWidget(_make_separator())
-
-        # ── 個体出力 ──
-        layout.addWidget(self._make_export_group())
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -204,19 +198,6 @@ class RightPanel(QWidget):
         v.addWidget(scroll)
 
         return container
-
-    def _make_export_group(self) -> QWidget:
-        group = QWidget()
-        layout = QVBoxLayout(group)
-        lbl = QLabel("出力")
-        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
-        layout.addWidget(lbl)
-
-        btn_export = QPushButton("点群をLAS出力")
-        btn_export.clicked.connect(self.sig_export_points.emit)
-        layout.addWidget(btn_export)
-
-        return group
 
     # ──────────────────────────────────────
     # 一覧の更新
