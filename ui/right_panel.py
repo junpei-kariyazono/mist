@@ -44,12 +44,13 @@ from pathlib import Path
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QScrollArea,
+    QScrollArea, QPushButton,
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtGui import QColor
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon
 
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
 
@@ -102,6 +103,8 @@ class RightPanel(QWidget):
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
         self._remain_rows: dict[int, QWidget] = {}
+        self._source_sort_mode: str = "name"  # "name" or "progress"
+        self._last_source_args: tuple | None = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -122,7 +125,21 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        v.addWidget(_section_label("Source"))
+        title_row = QWidget()
+        title_h = QHBoxLayout(title_row)
+        title_h.setContentsMargins(0, 0, 0, 0)
+        title_h.setSpacing(0)
+        title_h.addWidget(_section_label("Source"), stretch=1)
+        self._source_sort_btn = QPushButton()
+        self._source_sort_btn.setFlat(True)
+        self._source_sort_btn.setFixedSize(22, 22)
+        self._source_sort_btn.setIcon(_load_svg_icon("ti-arrows-sort.svg", QColor("#ccc"), size=14))
+        self._source_sort_btn.setCursor(Qt.PointingHandCursor)
+        self._source_sort_btn.setStyleSheet("background-color: #333; border: none;")
+        self._source_sort_btn.setToolTip("表示順を変更")
+        self._source_sort_btn.clicked.connect(self._show_source_sort_menu)
+        title_h.addWidget(self._source_sort_btn)
+        v.addWidget(title_row)
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -155,6 +172,25 @@ class RightPanel(QWidget):
         v.addWidget(scroll)
 
         return container
+
+    def _show_source_sort_menu(self):
+        menu = QMenu(self)
+        name_action = menu.addAction("Name")
+        name_action.setCheckable(True)
+        name_action.setChecked(self._source_sort_mode == "name")
+        progress_action = menu.addAction("Prog.")
+        progress_action.setCheckable(True)
+        progress_action.setChecked(self._source_sort_mode == "progress")
+
+        def _select(mode: str):
+            if self._source_sort_mode != mode:
+                self._source_sort_mode = mode
+                if self._last_source_args is not None:
+                    self.update_sources(*self._last_source_args)
+
+        name_action.triggered.connect(lambda: _select("name"))
+        progress_action.triggered.connect(lambda: _select("progress"))
+        menu.exec_(self._source_sort_btn.mapToGlobal(self._source_sort_btn.rect().bottomLeft()))
 
     def _make_tree_section(self) -> QWidget:
         container = QWidget()
@@ -239,9 +275,18 @@ class RightPanel(QWidget):
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool],
                         source_visible: dict[int, bool] | None = None):
+        self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked, source_visible)
         _clear_layout(self._source_layout)
         self._source_rows = {}
-        for source_id, name in source_names.items():
+        if self._source_sort_mode == "progress":
+            ordered_ids = sorted(
+                source_names.keys(),
+                key=lambda sid: unclassified_pct.get(sid, 0), reverse=True,
+            )
+        else:
+            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem)
+        for source_id in ordered_ids:
+            name = source_names[source_id]
             lock = _LockToggle(checked=source_locked.get(source_id, False))
             lock.toggled.connect(
                 lambda checked, sid=source_id: self.sig_source_lock_changed.emit(sid, checked)
