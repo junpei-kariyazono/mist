@@ -138,7 +138,7 @@ class RightPanel(QWidget):
         swatch_ph.setFixedSize(14, 14)
         h.addWidget(swatch_ph)
         h.addStretch()
-        progress_lbl = QLabel("Progress")
+        progress_lbl = QLabel("Prog.")
         progress_lbl.setStyleSheet("color: #888; padding-right: 4px;")
         h.addWidget(progress_lbl)
         v.addWidget(header)
