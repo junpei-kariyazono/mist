@@ -36,8 +36,9 @@ core/
                   visibility/clip state
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS, plus a "Camera"
-             group with the "Set Center" pivot button — it relabels to "Set Pivot" once reset).
+             QPushButton with icon-left (Open Project / Save Project / Import LAS, plus a
+             "ビュー操作" group with the "Set Center" pivot button — it relabels to "Set Pivot"
+             once reset — and an "Identify Point" button below it, see "所属確認 (Identify)").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
              layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Keep In /
              Keep Out, Undo / Reset, Create Tree. NOTE: the "Keep In"/"Keep Out" labels are
@@ -48,12 +49,17 @@ ui/
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
              picker, and a name — source rows also show their unclassified-point percentage)
-             plus a single "点群をLAS出力" export button; lists sit in a QSplitter for resizable
-             vertical allocation, communicates upward only via pyqtSignal
+             plus a single "点群をLAS出力" export button; each list's header also has its own
+             _EyeToggle to show/hide everything in that list at once (see "Color customization");
+             lists sit in a QSplitter for resizable vertical allocation, communicates upward only
+             via pyqtSignal
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
-             _ClickableLabel, _InlineEditLabel) used by both side panels.
+             _ClickableLabel, _ClickableRow, _InlineEditLabel) used by both side panels.
              _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn to colorize Tabler SVG assets.
+             _ClickableRow is the QWidget each list row is built on (`_make_list_row`); clicking
+             empty space in the row (outside the lock/eye/swatch/label children, which consume
+             their own clicks) also fires the row's `clicked` signal, used for highlighting.
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from RightPanel's export
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
@@ -215,6 +221,33 @@ touching selection logic:
   → `MistApp._on_tree_renamed` → `TreeStore.rename_tree` + `project_io.save_project_meta`);
   ESC cancels with no change. Empty or whitespace-only input is ignored.
 
+### 所属確認 (Identify)
+
+A click-to-inspect pick mode that reports which source/individual a point belongs to, separate
+from polygon selection:
+
+- "Identify Point" button (`LeftPanel._btn_identify`) → `sig_identify_pick` →
+  `MistApp._on_start_identify`: warns if no sources are loaded yet, otherwise calls
+  `PointCloudScene.start_identify_mode()` and the button relabels to "Pick point... (Esc to
+  cancel)" until a pick completes or is cancelled (`LeftPanel.reset_identify_button()`).
+- The next left-click in the scene calls back `MistApp._on_identify_pick(screen_pt)`, which scans
+  `TreeStore.view_state["visible_indices"]` (same candidate set the camera-pivot pick uses),
+  projects each source's candidate points via `PointCloudScene.world_to_screen` and finds the
+  nearest one within `CENTER_PICK_RADIUS_PX` screen pixels.
+  - If `tree_assignments` is `0` at that point, it highlights the owning source
+    (`self._highlighted_source_id`); otherwise it highlights the owning individual
+    (`self._highlighted_tree_id`) — mirroring the same highlight state the right-panel name-click
+    highlighting uses (`RightPanel.set_highlight`).
+  - `PointCloudScene.show_pick_label(text)` draws a small Qt overlay label ("source / <name>" or
+    "tree / <name>") near the cursor; `hide_pick_label()` removes it.
+  - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color.
+- Escape (see "Keyboard" below) cancels an in-progress pick via
+  `PointCloudScene.cancel_identify_mode()` + `hide_pick_label()` +
+  `LeftPanel.reset_identify_button()`, and additionally — if a pick result is currently shown
+  (`self._identify_active`) — clears the highlight (`_highlighted_source_id`/`_tree_id` reset,
+  `RightPanel.set_highlight(None, None)`) and redraws, so Escape both cancels pending picks and
+  dismisses the last identify result.
+
 ### Color customization
 
 - Each row in `RightPanel`'s source/individual lists (built by `update_sources`/
@@ -245,6 +278,12 @@ touching selection logic:
 - Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
   so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
   (any manual swatch picks are lost). See "Project persistence" above.
+- Each list's header has its own `_EyeToggle` (`RightPanel._source_eye_all` / `_tree_eye_all`,
+  initialized checked) that shows/hides every row in that list at once, independent of each row's
+  individual `_EyeToggle`. Toggling it emits `sig_source_all_visible(visible)` /
+  `sig_tree_all_visible(visible)` → `MistApp._on_source_all_visible` / `_on_tree_all_visible`,
+  which call `TreeStore.set_source_visible`/`set_tree_visible` for every source/tree id and then
+  refresh `RightPanel`'s row toggles to match before redrawing.
 
 ### Height clip
 
@@ -346,6 +385,15 @@ and calls `set_camera_center()`, which animates `view.camera.center` to the pick
 rotation-pivot gizmo (center dot + colored XYZ axis segments + three axis-aligned circles, sized
 relative to `camera.distance`) is shown at `view.camera.center` (CloudCompare-style); it's hidden
 again on mouse release and during polygon/center-pick mode.
+
+`PointCloudScene.world_to_screen(world_pts)` returns `(canvas_xy, valid)`, not just `canvas_xy`:
+perspective projection gives points behind the camera a negative homogeneous W, and dividing by a
+negative W flips the projected position into the visible screen rect, which used to let
+behind-camera points get falsely picked up. `valid` is `True` only where `W > 0`; all three callers
+— `MistApp._on_polygon_selected` (polygon hit-test), `_on_center_pick` (pivot pick), and
+`_on_identify_pick` (identify pick) — AND/mask their candidate points with `valid` (or set their
+distance to `inf` where invalid) before taking the nearest/inside match, so points currently
+outside the camera's forward view can no longer be selected, picked, or identified.
 
 ### Keyboard
 
