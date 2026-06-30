@@ -50,6 +50,15 @@ from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
 
 
+def _section_label(text: str) -> QLabel:
+    """セクション見出し用のQLabel。背景色を付けて本文行と視覚的に区別する。"""
+    lbl = QLabel(text)
+    lbl.setStyleSheet(
+        "background-color: #333; font-weight: bold; color: #ccc; font-size: 11px; padding: 4px 6px;"
+    )
+    return lbl
+
+
 
 class RightPanel(QWidget):
 
@@ -93,8 +102,9 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
 
-        v.addWidget(QLabel("ソースファイル"))
+        v.addWidget(_section_label("Source"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -114,6 +124,7 @@ class RightPanel(QWidget):
         progress_lbl.setStyleSheet("color: #888; padding-right: 4px;")
         h.addWidget(progress_lbl)
         v.addWidget(header)
+        v.addWidget(_make_separator())
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -131,8 +142,9 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
 
-        v.addWidget(QLabel("個体一覧"))
+        v.addWidget(_section_label("Tree"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -149,6 +161,7 @@ class RightPanel(QWidget):
         h.addWidget(swatch_ph)
         h.addStretch()
         v.addWidget(header)
+        v.addWidget(_make_separator())
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -166,8 +179,9 @@ class RightPanel(QWidget):
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
 
-        v.addWidget(QLabel("Remain"))
+        v.addWidget(_section_label("Remain"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -186,6 +200,7 @@ class RightPanel(QWidget):
         h.addWidget(legend)
         h.addStretch()
         v.addWidget(header)
+        v.addWidget(_make_separator())
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
