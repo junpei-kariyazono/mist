@@ -38,6 +38,8 @@ RightPanel.set_highlight   ：　外部（Identify）からハイライト対象
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea,
@@ -48,6 +50,15 @@ from PyQt5.QtCore import Qt, pyqtSignal
 from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle
 
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
+
+
+def _format_point_count(n: int) -> str:
+    """点数を "pt" 単位で表示する。1,000以上はk、1,000,000以上はMで丸める（小数1桁）。"""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M pt"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k pt"
+    return f"{n} pt"
 
 
 def _section_label(text: str) -> QLabel:
@@ -187,9 +198,6 @@ class RightPanel(QWidget):
         h = QHBoxLayout(header)
         h.setContentsMargins(2, 0, 0, 0)
         h.setSpacing(4)
-        lock_ph = QWidget()
-        lock_ph.setFixedSize(20, 20)
-        h.addWidget(lock_ph)
         self._remain_eye = _EyeToggle(checked=True)
         self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
         h.addWidget(self._remain_eye)
@@ -199,6 +207,9 @@ class RightPanel(QWidget):
         legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
         h.addWidget(legend)
         h.addStretch()
+        self._remain_total_lbl = QLabel(_format_point_count(0))
+        self._remain_total_lbl.setStyleSheet("color: #888; padding-right: 4px;")
+        h.addWidget(self._remain_total_lbl)
         v.addWidget(header)
         v.addWidget(_make_separator())
 
@@ -241,7 +252,8 @@ class RightPanel(QWidget):
             )
             pct = unclassified_pct.get(source_id, 0)
             pct_text = f"{pct:.0f}%"
-            row = _make_list_row(lock, toggle, name, swatch, extra_text=pct_text,
+            display_name = Path(name).stem
+            row = _make_list_row(lock, toggle, display_name, swatch, extra_text=pct_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(
@@ -283,12 +295,23 @@ class RightPanel(QWidget):
     def update_remain(self, remain_counts: dict[int, int], source_names: dict[int, str], visible: bool):
         """Remainセクション（ソース別件数の内訳、読み取り専用）を再構築する。"""
         _clear_layout(self._remain_layout)
+        total = 0
         for source_id, count in remain_counts.items():
             if count <= 0:
                 continue
-            name = source_names.get(source_id, str(source_id))
-            self._remain_layout.addWidget(QLabel(f"{name}: {count:,}点"))
+            total += count
+            name = Path(source_names.get(source_id, str(source_id))).stem
+            row = QWidget()
+            row_h = QHBoxLayout(row)
+            row_h.setContentsMargins(0, 0, 0, 0)
+            row_h.addWidget(QLabel(name))
+            row_h.addStretch()
+            count_lbl = QLabel(_format_point_count(count))
+            count_lbl.setStyleSheet("color: #888;")
+            row_h.addWidget(count_lbl)
+            self._remain_layout.addWidget(row)
         self._remain_layout.addStretch()
+        self._remain_total_lbl.setText(_format_point_count(total))
         self._remain_eye.blockSignals(True)
         self._remain_eye.setChecked(visible)
         self._remain_eye.blockSignals(False)
