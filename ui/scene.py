@@ -269,6 +269,8 @@ class PointCloudScene:
     # ──────────────────────────────────────
 
     def start_center_pick_mode(self):
+        if self._polygon_mode or self._identify_mode:
+            return
         self._center_pick_mode = True
         self.view.camera.interactive = False
         print("[SCENE] 回転中心ピックモード ON（点をクリック / Escでキャンセル）")
@@ -277,7 +279,7 @@ class PointCloudScene:
         if not self._center_pick_mode:
             return
         self._center_pick_mode = False
-        self.view.camera.interactive = True
+        self.view.camera.interactive = not (self._polygon_mode or self._identify_mode)
         print("[SCENE] 回転中心ピックモード キャンセル")
 
     # ──────────────────────────────────────
@@ -285,6 +287,8 @@ class PointCloudScene:
     # ──────────────────────────────────────
 
     def start_identify_mode(self):
+        if self._polygon_mode or self._center_pick_mode:
+            return
         self._identify_mode = True
         self.view.camera.interactive = False
         self.hide_pick_label()
@@ -294,7 +298,7 @@ class PointCloudScene:
         if not self._identify_mode:
             return
         self._identify_mode = False
-        self.view.camera.interactive = True
+        self.view.camera.interactive = not (self._polygon_mode or self._center_pick_mode)
         print("[SCENE] 所属表示ピックモード キャンセル")
 
     def show_pick_label(self, text: str):
@@ -315,6 +319,8 @@ class PointCloudScene:
     # ──────────────────────────────────────
 
     def start_polygon_selection(self):
+        if self._center_pick_mode or self._identify_mode:
+            return
         self._polygon_mode = True
         self._polygon_pts = []
         self.view.camera.interactive = False
@@ -333,7 +339,7 @@ class PointCloudScene:
         self._polygon_mode = False
         self._polygon_pts = []
         self._clear_polygon_line()
-        self.view.camera.interactive = True
+        self.view.camera.interactive = not (self._center_pick_mode or self._identify_mode)
 
     def _on_mouse_press(self, event):
         if self._center_pick_mode:

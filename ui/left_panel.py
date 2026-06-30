@@ -58,6 +58,13 @@ HEIGHT_SLIDER_SCALE = 100
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _ICON_COLOR = QColor("#ddd")  # Tabler SVG アイコン用のUI基調色
 
+# 3つのモード開始ボタン（Start/Set Center/Identify）共通の無効時スタイル。
+# ウィジェット直書きの背景色は祖先(グループ)の :disabled では上書きできないため、
+# 各ボタン自身の stylesheet に :disabled ルールを含めて確実にグレーアウトさせる。
+_DISABLED_QSS = " QToolButton:disabled, QPushButton:disabled { background-color: #2a2a2a; color: #555; }"
+# Set Center / Identify ボタン（QPushButton）共通のレイアウト指定
+_VIEW_BTN_LAYOUT = "text-align: left; padding-left: 8px; spacing: 6px;"
+
 
 def _svg_icon(name: str) -> QIcon:
     """assets/ti-<name>.svg を _ICON_COLOR で塗ったQIconを返す。"""
@@ -193,7 +200,7 @@ class LeftPanel(QWidget):
         self._btn_polygon.setToolTip("選択開始 (Space)")
         self._btn_polygon.setIcon(_png_icon("start_selection"))
         self._btn_polygon.setStyleSheet(
-            "background-color: #1e4d1e;"
+            "QToolButton { background-color: #1e4d1e; }" + _DISABLED_QSS
         )
         self._btn_polygon.clicked.connect(self._on_polygon_clicked)
 
@@ -284,7 +291,7 @@ class LeftPanel(QWidget):
         self._btn_center_pick.setIcon(_svg_icon("focus-2"))
         self._btn_center_pick.setIconSize(QSize(20, 20))
         self._btn_center_pick.setStyleSheet(
-            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
+            f"QPushButton {{ background-color: #1e3a4d; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
         self._btn_center_pick.clicked.connect(self._on_center_pick_clicked)
         layout.addWidget(self._btn_center_pick)
@@ -294,7 +301,7 @@ class LeftPanel(QWidget):
         self._btn_identify.setIcon(_svg_icon("pointer"))
         self._btn_identify.setIconSize(QSize(20, 20))
         self._btn_identify.setStyleSheet(
-            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
+            f"QPushButton {{ background-color: #1e3a4d; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
         self._btn_identify.clicked.connect(self._on_identify_clicked)
         layout.addWidget(self._btn_identify)
@@ -399,42 +406,59 @@ class LeftPanel(QWidget):
     # 内部スロット
     # ──────────────────────────────────────
 
+    def _set_mode_buttons(self, active: str | None):
+        """active('polygon'|'center'|'identify'|None) のボタンだけ有効、他は無効化する。
+
+        3つのモード(ポリゴン選択/回転中心ピック/所属表示ピック)は同時に1つしか
+        アクティブにできないため、いずれかが開始したら残り2つを押下不可にする。
+        active=None で全ボタンを再有効化する。
+        """
+        self._btn_polygon.setEnabled(active in (None, "polygon"))
+        self._btn_center_pick.setEnabled(active in (None, "center"))
+        self._btn_identify.setEnabled(active in (None, "identify"))
+
     def _on_polygon_clicked(self):
         self._btn_polygon.setStyleSheet(
-            "background-color: #4d1e1e;"
+            "QToolButton { background-color: #4d1e1e; }" + _DISABLED_QSS
         )
+        self._set_mode_buttons("polygon")
         self.sig_polygon_select.emit()
 
     def reset_polygon_button(self):
         """選択終了・キャンセル後にボタンを戻す"""
         self._btn_polygon.setStyleSheet(
-            "background-color: #1e4d1e;"
+            "QToolButton { background-color: #1e4d1e; }" + _DISABLED_QSS
         )
+        self._set_mode_buttons(None)
 
     def _on_center_pick_clicked(self):
         self._btn_center_pick.setStyleSheet(
-            "background-color: #4d1e1e; text-align: left; padding-left: 8px; spacing: 6px;"
+            f"QPushButton {{ background-color: #4d1e1e; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
         self._btn_center_pick.setText("Pick point... (Esc to cancel)")
+        self._set_mode_buttons("center")
         self.sig_center_pick.emit()
 
     def reset_center_pick_button(self):
         """ピック終了・キャンセル後にボタンを戻す"""
         self._btn_center_pick.setStyleSheet(
-            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
+            f"QPushButton {{ background-color: #1e3a4d; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
         self._btn_center_pick.setText("Set Pivot")
+        self._set_mode_buttons(None)
 
     def _on_identify_clicked(self):
         self._btn_identify.setStyleSheet(
-            "background-color: #4d1e1e; text-align: left; padding-left: 8px; spacing: 6px;"
+            f"QPushButton {{ background-color: #4d1e1e; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
         self._btn_identify.setText("Pick point... (Esc to cancel)")
+        self._set_mode_buttons("identify")
         self.sig_identify_pick.emit()
 
     def reset_identify_button(self):
         """所属表示ピック終了・キャンセル後にボタンを戻す"""
         self._btn_identify.setStyleSheet(
-            "background-color: #1e3a4d; text-align: left; padding-left: 8px; spacing: 6px;"
+            f"QPushButton {{ background-color: #1e3a4d; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
         self._btn_identify.setText("Identify Point")
+        self._set_mode_buttons(None)
