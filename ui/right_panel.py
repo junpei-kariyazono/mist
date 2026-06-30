@@ -317,6 +317,15 @@ class RightPanel(QWidget):
         self._remain_eye.blockSignals(False)
 
     def _show_source_context_menu(self, row: QWidget, pos, source_id: int, unclassified_pct: float):
+        # どのソースに対するメニューか分かるよう、開く前にハイライトをこの行へ移動する
+        # （トグルではなく常にON — 既にハイライト中でも維持し、別ソースのハイライト残りを防ぐ）。
+        if self._highlighted_source_id != source_id:
+            self._highlighted_source_id = source_id
+            self._highlighted_tree_id = None
+            self.sig_source_highlighted.emit(source_id)
+            self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
+            self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+
         menu = QMenu(self)
         action = menu.addAction("未分類点をRemainへ移動")
         action.setEnabled(unclassified_pct > 0)
