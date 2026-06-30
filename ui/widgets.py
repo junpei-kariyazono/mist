@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QLabel,
     QPushButton, QFrame,
     QMenu, QWidgetAction, QGridLayout,
-    QLineEdit,
+    QLineEdit, QSizePolicy,
 )
 from PyQt5.QtCore import Qt, QSize, QEvent, QRectF, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
@@ -244,8 +244,8 @@ class _InlineEditLabel(QWidget):
         self._edit = QLineEdit(text)
         self._edit.hide()
 
-        layout.addWidget(self._label)
-        layout.addWidget(self._edit)
+        layout.addWidget(self._label, 1)
+        layout.addWidget(self._edit, 1)
 
         self._label.clicked.connect(self.clicked.emit)
         self._label.double_clicked.connect(self._start_edit)
@@ -304,6 +304,16 @@ class _ClickableRow(QWidget):
         super().mousePressEvent(event)
 
 
+def _stretch_name_label(label: QWidget, full_text: str):
+    """名前ラベルを行幅に合わせて伸縮させ、フル名をツールチップに出す。
+
+    水平サイズポリシーを Ignored にすることで、パネルが狭い時は0付近まで縮んで
+    (横スクロールバーを出さずに末尾をクリップ)、広い時はストレッチで伸びて全体が見える。
+    """
+    label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    label.setToolTip(full_text)
+
+
 def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget,
                    extra_text: str | None = None,
                    on_name_click: "Callable | None" = None,
@@ -325,8 +335,8 @@ def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatc
         name_label.clicked.connect(on_name_click)
     else:
         name_label = QLabel(label_text)
-    layout.addWidget(name_label)
-    layout.addStretch()
+    _stretch_name_label(name_label, label_text)
+    layout.addWidget(name_label, 1)
     if extra_text is not None:
         extra_label = QLabel(extra_text)
         extra_label.setStyleSheet("color: #888; padding-right: 4px;")

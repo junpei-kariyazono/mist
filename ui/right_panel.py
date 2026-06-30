@@ -50,7 +50,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon, _stretch_name_label
 
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
 
@@ -357,8 +357,9 @@ class RightPanel(QWidget):
             row = _ClickableRow()
             row_h = QHBoxLayout(row)
             row_h.setContentsMargins(0, 0, 0, 0)
-            row_h.addWidget(QLabel(name))
-            row_h.addStretch()
+            name_lbl = QLabel(name)
+            _stretch_name_label(name_lbl, name)
+            row_h.addWidget(name_lbl, 1)
             count_lbl = QLabel(_format_point_count(count))
             count_lbl.setStyleSheet("color: #888;")
             row_h.addWidget(count_lbl)
