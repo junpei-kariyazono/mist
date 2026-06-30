@@ -339,11 +339,12 @@ class MistApp(QMainWindow):
         selection = ExportSelectionDialog.get_selected_ids(
             self, self.store.source_names, self.store.source_colors,
             self.store.tree_names, self.store.tree_colors,
+            self.store.remain_counts(),
         )
         if selection is None:
             return
-        selected_source_ids, selected_tree_ids = selection
-        if not selected_source_ids and not selected_tree_ids:
+        selected_source_ids, selected_tree_ids, selected_remain_source_ids = selection
+        if not selected_source_ids and not selected_tree_ids and not selected_remain_source_ids:
             QMessageBox.warning(self, "警告", "出力対象が選択されていません")
             return
 
@@ -380,7 +381,21 @@ class MistApp(QMainWindow):
                 save_las(tree_dir / f"{name}.las", np.vstack(parts))
                 n_trees += 1
 
-        self.panel.set_status(f"{n_sources} ソース・{n_trees} 個体をLAS出力しました: {folder}")
+        n_remain = 0
+        if selected_remain_source_ids:
+            remain_dir = folder / "remain"
+            remain_dir.mkdir(exist_ok=True)
+            for source_id in selected_remain_source_ids:
+                name = self.store.source_names[source_id]
+                idx = np.where(self.store.tree_assignments[source_id] == REMAIN_ID)[0]
+                if len(idx) == 0:
+                    continue
+                save_las(remain_dir / f"{Path(name).stem}.las", self.store.sources[source_id][idx])
+                n_remain += 1
+
+        self.panel.set_status(
+            f"{n_sources} ソース・{n_trees} 個体・{n_remain} remainをLAS出力しました: {folder}"
+        )
 
     # ──────────────────────────────────────
     # シーン更新
