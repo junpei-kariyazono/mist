@@ -484,11 +484,11 @@ class MistApp(QMainWindow):
 
             xyz = self.store.sources[source_id][indices]  # (M, 3) ワールド座標
 
-            # ワールド座標 → スクリーン座標に投影
-            projected = self.scene.world_to_screen(xyz)  # (M, 2)
+            # ワールド座標 → スクリーン座標に投影（カメラ後方の点はvalid=Falseになる）
+            projected, valid = self.scene.world_to_screen(xyz)  # (M, 2), (M,)
 
-            # スクリーン空間でポリゴン内判定
-            inside = _points_in_polygon(projected, screen_pts)
+            # スクリーン空間でポリゴン内判定（カメラ後方の点は除外）
+            inside = valid & _points_in_polygon(projected, screen_pts)
 
             if inside.any():
                 new_sel = indices[inside].astype(np.int32)
@@ -662,8 +662,10 @@ class MistApp(QMainWindow):
             if len(indices) == 0:
                 continue
             xyz = self.store.sources[source_id][indices]
-            projected = self.scene.world_to_screen(xyz)
-            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            projected, valid = self.scene.world_to_screen(xyz)
+            if not valid.any():
+                continue
+            d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
             i = np.argmin(d2)
             if best_dist2 is None or d2[i] < best_dist2:
                 best_dist2 = d2[i]
@@ -697,8 +699,10 @@ class MistApp(QMainWindow):
             if len(indices) == 0:
                 continue
             xyz = self.store.sources[source_id][indices]
-            projected = self.scene.world_to_screen(xyz)
-            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            projected, valid = self.scene.world_to_screen(xyz)
+            if not valid.any():
+                continue
+            d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
             i = np.argmin(d2)
             if best_dist2 is None or d2[i] < best_dist2:
                 best_dist2 = d2[i]
