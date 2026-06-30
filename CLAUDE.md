@@ -36,25 +36,35 @@ core/
                   visibility/clip state
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS, plus a "Camera"
-             group with the "Set Center" pivot button — it relabels to "Set Pivot" once reset).
+             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
+             plus a "ビュー操作" group with the "Set Center" pivot button — it relabels to
+             "Set Pivot" once reset — and an "Identify Point" button below it, see
+             "所属確認 (Identify)"). "Export LAS" opens `ExportSelectionDialog` via
+             `sig_export_las` → `MistApp._on_export_points` (see "Export").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
-             layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Keep In /
-             Keep Out, Undo / Reset, Create Tree. NOTE: the "Keep In"/"Keep Out" labels are
-             intentionally wired to the opposite-sounding signals — "Keep In" emits
-             sig_hide_outside_selection (keep the selection, hide outside) and "Keep Out" emits
-             sig_hide_selected (hide the selection). Module-level _svg_icon() / _png_icon() helpers
+             layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Hide / Invert,
+             Undo / Reset, Create Tree. "Hide" emits sig_hide_selected (hide the selected points)
+             and "Invert" emits sig_invert_selection (invert the current selection); "keep only the
+             selection" is done as Invert→Hide. Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
-             picker, and a name — source rows also show their unclassified-point percentage)
-             plus a single "点群をLAS出力" export button; lists sit in a QSplitter for resizable
-             vertical allocation, communicates upward only via pyqtSignal
+             picker, and a name — source rows also show their unclassified-point percentage);
+             each list's header also has its own _EyeToggle to show/hide everything in that list
+             at once (see "Color customization"); a third "Remain" section (see "Remain
+             classification") sits at the same QSplitter level with a single header _EyeToggle
+             and read-only per-source count rows (no lock/swatch/rename); right-clicking a source
+             row opens a QMenu to transfer its unclassified points to remain; the three sections
+             sit in a QSplitter for resizable vertical allocation, communicates upward only via
+             pyqtSignal. The LAS export button lives in `LeftPanel`, not here (see "Export").
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
-             _ClickableLabel, _InlineEditLabel) used by both side panels.
+             _ClickableLabel, _ClickableRow, _InlineEditLabel) used by both side panels.
              _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn to colorize Tabler SVG assets.
-  export_dialog.py - ExportSelectionDialog: modal dialog (shown from RightPanel's export
+             _ClickableRow is the QWidget each list row is built on (`_make_list_row`); clicking
+             empty space in the row (outside the lock/eye/swatch/label children, which consume
+             their own clicks) also fires the row's `clicked` signal, used for highlighting.
+  export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
@@ -105,9 +115,10 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
 - `TreeStore.source_names: dict[int, str]` — `source_id -> original filename` (e.g. `"a.las"`),
   used for display and as the export filename stem for unclassified points.
 - `TreeStore.tree_assignments: dict[int, np.ndarray]` — `source_id -> int32` array, same length
-  as `sources[source_id]`. `0` = unclassified, `n` = belongs to individual `n`. This is the
-  single source of truth for individual assignment; there is no nested
-  `trees[source][indices]` structure.
+  as `sources[source_id]`. `0` = unclassified, `REMAIN_ID` (`-1`) = remain (intentionally
+  discarded noise/floating points — see "Remain classification" below), `n` (>0) = belongs to
+  individual `n`. This is the single source of truth for individual assignment; there is no
+  nested `trees[source][indices]` structure.
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
 - `TreeStore.source_colors: dict[int, list[float]]` / `TreeStore.tree_colors: dict[int,
   list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
@@ -116,23 +127,25 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   project open.
 - `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — **primary output** (what
   the view reads). `_update_visible_indices()` recomputes and caches this from `clip_indices`
-  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
-  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`),
-  further AND-ed with `height_range` if set. Since `tree_assignments[i]` is either `0` or
-  exactly one `tree_id`, a point can never appear in both buckets — no dedup needed. This
-  recompute runs at the end of every mutator (`add_source`, `set_source_visible`,
-  `set_tree_visible`, `set_source_locked`, `set_tree_locked`, `set_height_range`,
-  `clip_by_indices_exclude`, `clip_by_indices_include`, `undo_clip`, `reset_clip`,
-  `create_tree`) — the view layer just reads `visible_indices` directly, no read-time
-  computation.
+  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`), `tree_visible`
+  (for points belonging to a visible individual, `tree_assignments == tree_id`), and
+  `remain_visible` (for `tree_assignments == REMAIN_ID`), further AND-ed with `height_range` if
+  set. Since `tree_assignments[i]` is exactly one of `0`/`REMAIN_ID`/a single `tree_id`, a point
+  can never appear in more than one bucket — no dedup needed. This recompute runs at the end of
+  every mutator (`add_source`, `set_source_visible`, `set_tree_visible`, `set_remain_visible`,
+  `set_source_locked`, `set_tree_locked`, `set_height_range`, `clip_by_indices_exclude`,
+  `undo_clip`, `reset_clip`, `create_tree`,
+  `transfer_unclassified_to_remain`) — the view layer just reads `visible_indices` directly, no
+  read-time computation.
 - `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — feeds `visible_indices`.
   Indices into `sources[source_id]` that have **not been manually hidden**, regardless of
-  classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (hide
-  selection) and `clip_by_indices_include` (hide everything *outside* the selection) both rewrite
-  this dict without touching `tree_assignments` — hiding works the same whether the selection is
-  unclassified or already part of an individual.
+  classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (the
+  "Hide" operation) removes the selected indices from this dict without touching
+  `tree_assignments` — hiding works the same whether the selection is unclassified or already
+  part of an individual. (There is no "include"/keep-outside primitive — "keep only the
+  selection" is achieved as Invert→Hide in the UI.)
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — feeds `visible_indices` (Undo).
-  Snapshots of `clip_indices`, pushed by `clip_by_indices_exclude` and `clip_by_indices_include`.
+  Snapshots of `clip_indices`, pushed by `clip_by_indices_exclude`.
   `create_tree()` clears this deque (you cannot Undo past an individual-creation point — kept
   simple deliberately).
 - `TreeStore.view_state["source_visible"]: dict[int, bool]` — feeds `visible_indices`.
@@ -141,6 +154,11 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   points).
 - `TreeStore.view_state["tree_visible"]: dict[int, bool]` — feeds `visible_indices`.
   Per-individual show/hide, toggled from the "個体一覧" rows in the right panel.
+- `TreeStore.view_state["remain_visible"]: bool` — feeds `visible_indices`. A single flag (not
+  per-id, unlike `source_visible`/`tree_visible`) toggled from the "Remain" section's header
+  `_EyeToggle` in the right panel — shows/hides every `REMAIN_ID` point across all sources at
+  once. There is no `remain_locked` counterpart: remain points stay in `selectable_indices`
+  whenever visible, so re-selecting and using "Create Tree" is the way to "undo" a transfer.
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`.
   Visible Z range `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
   `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
@@ -151,10 +169,14 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   Recomputed alongside `visible_indices` in the same `_update_visible_indices()` pass.
 - `TreeStore.view_state["source_locked"]: dict[int, bool]` — feeds `selectable_indices`.
   Per-source lock flag, toggled via the `_LockToggle` button. Only affects unclassified points,
-  mirroring `source_visible`. Initialized to `False` — never persisted.
+  mirroring `source_visible`. Initialized to `False` — never persisted. Because a locked source's
+  unclassified points are dropped from `selectable_indices` they can never enter the selection,
+  so the "Hide" operation (`clip_by_indices_exclude`, which only subtracts selected indices) can
+  never hide them — locking thus protects them from being hidden, with no special-case code.
 - `TreeStore.view_state["tree_locked"]: dict[int, bool]` — feeds `selectable_indices`.
   Per-individual lock flag. Locking does not affect `visible_indices` (the point stays rendered);
   it only removes the point from `selectable_indices`. Initialized to `False` — never persisted.
+  Same automatic protection as `source_locked`: unselectable ⇒ never subtracted by "Hide".
 - `TreeStore.unclassified_percent() -> dict[int, float]` — `source_id -> %` of that source's
   points with `tree_assignments == 0`, shown next to each source row in `RightPanel`.
 
@@ -178,18 +200,22 @@ touching selection logic:
      `self._selected` via `np.union1d` (so multiple polygons add to the selection instead of
      replacing it).
    - Calls `MistApp._redraw()` to re-render.
-4. "Keep Out" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
-   removes selected indices from `clip_indices` (snapshotting prior state onto
+4. "Hide" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
+   removes the selected indices from `clip_indices` (snapshotting prior state onto
    `clip_history` for Undo, then recomputing `visible_indices`) → `_redraw()`.
    `tree_assignments` is never touched by this, so hiding part of an already-segmented
-   individual just hides those points without losing their assignment.
-5. "Keep In" → `MistApp._on_hide_outside_selection` →
-   `TreeStore.clip_by_indices_include` is the inverse: it sets `clip_indices` to **only**
-   the selected indices (everything else in `clip_indices` becomes hidden), with the same
-   Undo-snapshot/`_update_visible_indices`/`_redraw()` sequence as step 4.
-6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — both
-   `clip_by_indices_exclude` and `clip_by_indices_include` push onto the same
-   `clip_history` deque, so Undo unwinds either operation.
+   individual just hides those points without losing their assignment. Because locked
+   sources/individuals are excluded from `selectable_indices`, their points can never be in the
+   selection and so are never subtracted here — locking protects them from Hide automatically,
+   with no special-case code. This is the **only** clip primitive (there is no keep-outside
+   operation).
+5. "Invert" → `MistApp._on_invert_selection` rebuilds `self._selected` as
+   `selectable_indices` minus the current selection (per source), so locked/hidden/
+   already-selected points are excluded from the result. It does not touch `clip_indices` (it
+   only changes which points are selected) → `_redraw()`. "Keep only the selection" (the old
+   "Keep In") is therefore done as **Invert then Hide**.
+6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — `clip_by_indices_exclude`
+   pushes onto the `clip_history` deque, so Undo unwinds the last Hide.
 
 ### Individual (tree) creation flow
 
@@ -214,6 +240,93 @@ touching selection logic:
   Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
   → `MistApp._on_tree_renamed` → `TreeStore.rename_tree` + `project_io.save_project_meta`);
   ESC cancels with no change. Empty or whitespace-only input is ignored.
+
+### Remain classification (REMAIN_ID = -1)
+
+A second special `tree_assignments` value, distinct from individuals, that lets a source be
+marked "done": `0` (unclassified) means "not yet processed", while `REMAIN_ID` means "seen and
+intentionally discarded as noise/floating points". Unlike individuals, remain is a single global
+bucket for show/hide purposes (one fixed color, one show/hide toggle, no per-id lock/color/rename)
+but — unlike a normal global bucket — each source's remain points can still be selected, reverted,
+and highlighted individually via the Remain section's per-source breakdown rows.
+
+- Right-clicking a row in the "Source" list opens a `QMenu` (`RightPanel._show_source_context_menu`,
+  wired via `row.customContextMenuRequested` in `update_sources`) with a "未分類点をRemainへ移動"
+  action, disabled when that source's unclassified % is already 0. Selecting it emits
+  `sig_source_transfer_remain(source_id)` → `MistApp._on_source_transfer_remain` →
+  `TreeStore.transfer_unclassified_to_remain(source_id)`, which sets every currently-`0` point in
+  that source's `tree_assignments` to `REMAIN_ID` (points already belonging to an individual are
+  untouched) and recomputes `visible_indices`. This is independent of the current 3D selection
+  (`self._selected` is not read or cleared) — it operates on the source's entire unclassified
+  pool. Since `unclassified_percent()` only counts `== 0`, doing this for every source until each
+  shows 0% is how "completion" is represented (no separate badge/UI for it).
+- The right panel has a third section, "Remain", at the same level as "Source"/"Tree"
+  (`RightPanel._make_remain_section`, added to the same `QSplitter`). Its header has one
+  `_EyeToggle` (`_remain_eye`, emits `sig_remain_visibility(bool)` → `MistApp._on_remain_visibility`
+  → `TreeStore.set_remain_visible`, left-aligned with no lock placeholder since rows below have no
+  per-row lock/visibility) plus a small fixed-color legend square and a right-aligned total-count
+  label (gray, same style as the Source list's "Progress" label, via `_format_point_count` —
+  formats counts as `"<n> pt"`/`"<n/1000:.1f>k pt"`/`"<n/1e6:.1f>M pt"`). The body lists one
+  `_ClickableRow` per source with `count > 0` (name left, count right in the same gray/`pt` format,
+  no colon) — `RightPanel.update_remain(remain_counts, source_names, visible)` rebuilds these into
+  `self._remain_rows: dict[int, QWidget]`, sourced from `TreeStore.remain_counts()`.
+- Remain rows follow the same left-click/right-click split as Source rows: left-click
+  (`_on_remain_row_clicked`) toggles that row's highlight only (no menu); right-click
+  (`_show_remain_context_menu`, same "force-highlight-if-not-already" pattern as
+  `_show_source_context_menu`) opens a `QMenu` with a single "未分類に戻す" action that emits
+  `sig_remain_revert(source_id)` → `MistApp._on_remain_revert` →
+  `TreeStore.revert_remain_to_unclassified(source_id)` (the exact inverse of
+  `transfer_unclassified_to_remain` — sets that source's `REMAIN_ID` points back to `0`).
+- **Three-way exclusive highlight**: Source, Tree, and Remain each have their own
+  `_highlighted_*_id` field in `RightPanel`, but only one is ever non-`None` at a time.
+  Highlighting a Remain row (`_on_remain_row_clicked`/`_show_remain_context_menu`) clears Source/
+  Tree highlight (`_apply_row_highlight(..., None)` + `sig_source_highlighted.emit(-1)` +
+  `sig_tree_highlighted.emit(-1)`) and emits the parallel `sig_remain_highlighted(source_id)`
+  channel; conversely, `_on_source_name_clicked`/`_on_tree_name_clicked`/`_show_source_context_menu`/
+  `set_highlight` all call `RightPanel._clear_remain_highlight()` to clear Remain's highlight (list
+  + `sig_remain_highlighted(-1)`) whenever Source/Tree gets highlighted. `MistApp._highlighted_remain_source_id`
+  mirrors `_highlighted_source_id`/`_highlighted_tree_id` and is set via `_on_remain_highlighted`.
+- Rendering: in `_redraw()`, remain points are split **per source** into `"remain:<source_id>"`
+  Vispy layers (the same pattern as `"tree:<tree_id>"`, not a single cross-source layer), colored
+  `HIGHLIGHT_COLOR` (white) when `source_id == self._highlighted_remain_source_id`, otherwise the
+  fixed `REMAIN_COLOR` (gray, `[0.5, 0.5, 0.5]` — defined in both `main.py` and
+  `ui/right_panel.py` since the legend square needs it independently of the scene). They
+  participate in the same decimation budget as `src:`/`tree:` layers (counted in `total`/`step`).
+- `MistApp._on_identify_pick` reports remain points distinctly: when the picked point's assignment
+  is `REMAIN_ID`, the label reads `"remain / <source name>"` and any existing source/tree
+  highlight is cleared (Identify does not set the Remain highlight channel).
+- Remain points are **excluded from LAS export** with no extra code: `_on_export_points`'s
+  per-source export already filters by `tree_assignments[source_id] == 0`, so transferred points
+  simply stop appearing there. Persistence needs no special handling either — `trees/<id>.npz`
+  stores the raw `tree_assignments` array (including `-1` values) and round-trips through
+  save/load unchanged.
+
+### 所属確認 (Identify)
+
+A click-to-inspect pick mode that reports which source/individual a point belongs to, separate
+from polygon selection:
+
+- "Identify Point" button (`LeftPanel._btn_identify`) → `sig_identify_pick` →
+  `MistApp._on_start_identify`: warns if no sources are loaded yet, otherwise calls
+  `PointCloudScene.start_identify_mode()` and the button relabels to "Pick point... (Esc to
+  cancel)" until a pick completes or is cancelled (`LeftPanel.reset_identify_button()`).
+- The next left-click in the scene calls back `MistApp._on_identify_pick(screen_pt)`, which scans
+  `TreeStore.view_state["visible_indices"]` (same candidate set the camera-pivot pick uses),
+  projects each source's candidate points via `PointCloudScene.world_to_screen` and finds the
+  nearest one within `CENTER_PICK_RADIUS_PX` screen pixels.
+  - If `tree_assignments` is `0` at that point, it highlights the owning source
+    (`self._highlighted_source_id`); otherwise it highlights the owning individual
+    (`self._highlighted_tree_id`) — mirroring the same highlight state the right-panel name-click
+    highlighting uses (`RightPanel.set_highlight`).
+  - `PointCloudScene.show_pick_label(text)` draws a small Qt overlay label ("source / <name>" or
+    "tree / <name>") near the cursor; `hide_pick_label()` removes it.
+  - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color.
+- Escape (see "Keyboard" below) cancels an in-progress pick via
+  `PointCloudScene.cancel_identify_mode()` + `hide_pick_label()` +
+  `LeftPanel.reset_identify_button()`, and additionally — if a pick result is currently shown
+  (`self._identify_active`) — clears the highlight (`_highlighted_source_id`/`_tree_id` reset,
+  `RightPanel.set_highlight(None, None)`) and redraws, so Escape both cancels pending picks and
+  dismisses the last identify result.
 
 ### Color customization
 
@@ -245,6 +358,12 @@ touching selection logic:
 - Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
   so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
   (any manual swatch picks are lost). See "Project persistence" above.
+- Each list's header has its own `_EyeToggle` (`RightPanel._source_eye_all` / `_tree_eye_all`,
+  initialized checked) that shows/hides every row in that list at once, independent of each row's
+  individual `_EyeToggle`. Toggling it emits `sig_source_all_visible(visible)` /
+  `sig_tree_all_visible(visible)` → `MistApp._on_source_all_visible` / `_on_tree_all_visible`,
+  which call `TreeStore.set_source_visible`/`set_tree_visible` for every source/tree id and then
+  refresh `RightPanel`'s row toggles to match before redrawing.
 
 ### Height clip
 
@@ -276,7 +395,8 @@ min <= max.
 
 ### Export
 
-"点群をLAS出力" button (in `RightPanel`) → `sig_export_points` → `MistApp._on_export_points`:
+"Export LAS" button (in `LeftPanel`, below "Import LAS", icon `ti-file-export.svg`) →
+`sig_export_las` → `MistApp._on_export_points`:
 
 - If both `TreeStore.source_names` and `TreeStore.tree_names` are empty, warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
@@ -296,6 +416,9 @@ min <= max.
   are skipped.
 - Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
   retains); tree filenames are the individual name as-is (no sanitization).
+- Remain points (`tree_assignments == REMAIN_ID`) are never exported — the source filter above is
+  `== 0` only, and there's no "remain" entry in `ExportSelectionDialog`, so they're excluded with
+  no extra logic (see "Remain classification").
 
 ### Progress / busy dialogs
 
@@ -304,7 +427,7 @@ frozen:
 - `_open_project` and `_on_import_las` use a **determinate** dialog that advances per file, with
   `_on_import_las` further driving it per chunk via `load_las`'s `on_progress` callback.
 - `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
-  used by polygon-selection projection, Keep In/Keep Out clipping, and Undo/Reset.
+  used by polygon-selection projection, Hide clipping, and Undo/Reset.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
 `dlg.close()` when done.
@@ -318,12 +441,15 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
   all sources (color from `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that
   individual is highlighted)
+- `remain:<source_id>` — non-selected points with `tree_assignments == REMAIN_ID` for that source
+  (fixed `REMAIN_COLOR` gray, or `HIGHLIGHT_COLOR` white when that source's remain points are
+  highlighted via the Remain section — see "Remain classification")
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
 To keep the 3D view responsive on large clouds, `_redraw()` decimates by a uniform stride: if the
-total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:` layer's
-xyz is sliced `[::step]` with `step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
+total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each `src:`/`tree:`/`remain:`
+layer's xyz is sliced `[::step]` with `step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
 selection, clipping, and export all read full-resolution `store.sources`, so the thinning never
 affects results. The `sel` layer is never decimated.
 
@@ -347,6 +473,15 @@ rotation-pivot gizmo (center dot + colored XYZ axis segments + three axis-aligne
 relative to `camera.distance`) is shown at `view.camera.center` (CloudCompare-style); it's hidden
 again on mouse release and during polygon/center-pick mode.
 
+`PointCloudScene.world_to_screen(world_pts)` returns `(canvas_xy, valid)`, not just `canvas_xy`:
+perspective projection gives points behind the camera a negative homogeneous W, and dividing by a
+negative W flips the projected position into the visible screen rect, which used to let
+behind-camera points get falsely picked up. `valid` is `True` only where `W > 0`; all three callers
+— `MistApp._on_polygon_selected` (polygon hit-test), `_on_center_pick` (pivot pick), and
+`_on_identify_pick` (identify pick) — AND/mask their candidate points with `valid` (or set their
+distance to `inf` where invalid) before taking the nearest/inside match, so points currently
+outside the camera's forward view can no longer be selected, picked, or identified.
+
 ### Keyboard
 
 `MistApp.keyPressEvent` owns all keyboard handling. Escape is handled first: it cancels
@@ -361,14 +496,14 @@ the "Selection" group actions (everything except Create Tree) to shortcut keys:
 | Key | Action | Routed to |
 |---|---|---|
 | `Space` | Start (polygon select) | `self.panel._btn_polygon.click()` — uses the button so the red active-state highlight and the "load LAS first" guard both apply |
-| `Q` | Keep In (hide outside selection) | `_on_hide_outside_selection` |
-| `E` | Keep Out (hide selection) | `_on_hide_selected` |
+| `H` | Hide (hide selected points) | `_on_hide_selected` |
+| `I` | Invert (invert selection) | `_on_invert_selection` |
 | `D` | Deselect | `_on_clear_selection` |
 | `R` | Reset clip | `_on_clip_reset` |
 | `Ctrl+Z` | Undo clip | `_on_clip_undo` |
 
 The single-letter keys only fire when `event.modifiers() == Qt.NoModifier` (so `Ctrl+Z` is not
-confused with bare `Z`, etc.). `Q`/`E`/`D` rely on their target slots' own `if not self._selected:
+confused with bare `Z`, etc.). `H`/`D` rely on their target slots' own `if not self._selected:
 return` guard, mirroring the buttons being enabled only when a selection exists — no extra check
 is needed in `keyPressEvent`. The "Selection" `QToolButton`s are created with
 `setFocusPolicy(Qt.NoFocus)` (in `LeftPanel._make_clip_group`'s `_clip_tool_btn`) so a focused

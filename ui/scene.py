@@ -269,6 +269,8 @@ class PointCloudScene:
     # ──────────────────────────────────────
 
     def start_center_pick_mode(self):
+        if self._polygon_mode or self._identify_mode:
+            return
         self._center_pick_mode = True
         self.view.camera.interactive = False
         print("[SCENE] 回転中心ピックモード ON（点をクリック / Escでキャンセル）")
@@ -277,7 +279,7 @@ class PointCloudScene:
         if not self._center_pick_mode:
             return
         self._center_pick_mode = False
-        self.view.camera.interactive = True
+        self.view.camera.interactive = not (self._polygon_mode or self._identify_mode)
         print("[SCENE] 回転中心ピックモード キャンセル")
 
     # ──────────────────────────────────────
@@ -285,6 +287,8 @@ class PointCloudScene:
     # ──────────────────────────────────────
 
     def start_identify_mode(self):
+        if self._polygon_mode or self._center_pick_mode:
+            return
         self._identify_mode = True
         self.view.camera.interactive = False
         self.hide_pick_label()
@@ -294,7 +298,7 @@ class PointCloudScene:
         if not self._identify_mode:
             return
         self._identify_mode = False
-        self.view.camera.interactive = True
+        self.view.camera.interactive = not (self._polygon_mode or self._center_pick_mode)
         print("[SCENE] 所属表示ピックモード キャンセル")
 
     def show_pick_label(self, text: str):
@@ -315,6 +319,8 @@ class PointCloudScene:
     # ──────────────────────────────────────
 
     def start_polygon_selection(self):
+        if self._center_pick_mode or self._identify_mode:
+            return
         self._polygon_mode = True
         self._polygon_pts = []
         self.view.camera.interactive = False
@@ -333,7 +339,7 @@ class PointCloudScene:
         self._polygon_mode = False
         self._polygon_pts = []
         self._clear_polygon_line()
-        self.view.camera.interactive = True
+        self.view.camera.interactive = not (self._center_pick_mode or self._identify_mode)
 
     def _on_mouse_press(self, event):
         if self._center_pick_mode:
@@ -373,6 +379,12 @@ class PointCloudScene:
 
         # 回転操作の開始時のみ回転中心マーカーを表示（パン中はカクカクするため非表示）
         if event.button == 1:
+            # modalダイアログ(_show_busy)等でreleaseが取りこぼされると、vispyのドラッグ開始座標
+            # press_event が前回の押下のまま残り、回転のp1が誤って elevation が±90°(Z軸)に張り付く。
+            # 新しい左押下で必ず作り直させる（直後に base.py:184 が現在の押下で再設定する）。
+            data = getattr(getattr(self.canvas, "_backend", None), "_vispy_mouse_data", None)
+            if data is not None:
+                data["press_event"] = None
             self._show_center_marker()
 
     def _on_mouse_release(self, event):
@@ -462,9 +474,13 @@ class PointCloudScene:
     # ワールド→スクリーン変換
     # ──────────────────────────────────────
 
-    def world_to_screen(self, world_pts: np.ndarray) -> np.ndarray:
+    def world_to_screen(self, world_pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
-        ワールド座標 (N,3) → キャンバス上のスクリーン座標 (N,2)。
+        ワールド座標 (N,3) → キャンバス上のスクリーン座標 (N,2) と有効フラグ (N,)。
+
+        透視投影では同次座標のW成分が負になるカメラ後方の点をW除算すると
+        スクリーン座標が符号反転し、画面内の別の位置に投影されてしまう。
+        有効フラグはカメラ前方にある点（W > 0）のみTrueになる。
         """
         # scene座標系 → canvas座標系 への変換をvispyから直接取得
         tr = self.view.scene.node_transform(self.canvas.scene)
@@ -475,10 +491,14 @@ class PointCloudScene:
 
         mapped = tr.map(pts_h)  # (N,4) homogeneous canvas座標
 
-        # 同次座標 → 2D ピクセル座標
-        canvas_xy = mapped[:, :2] / mapped[:, 3:4]
+        w = mapped[:, 3]
+        valid = w > 0
+        safe_w = np.where(valid, w, 1.0)  # ゼロ除算回避（無効点の値は後で捨てる）
 
-        return canvas_xy
+        # 同次座標 → 2D ピクセル座標
+        canvas_xy = mapped[:, :2] / safe_w[:, None]
+
+        return canvas_xy, valid
 
 
 # ──────────────────────────────────────

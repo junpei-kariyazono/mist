@@ -17,8 +17,8 @@ MistApp._on_export_points    ：　選択したソース(未分類点)・個体�
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
-MistApp._on_hide_selected    ：　選択範囲を非表示にする
-MistApp._on_hide_outside_selection：　選択範囲外を非表示にする
+MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
+MistApp._on_invert_selection ：　選択範囲を反転する（Invert）
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
 MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
@@ -30,6 +30,10 @@ MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
+MistApp._on_source_transfer_remain：　ソースの未分類点をすべてremainへ変換
+MistApp._on_remain_visibility：　remain点群の表示/非表示を一括切り替え
+MistApp._on_remain_revert    ：　ソースのremain点をすべて未分類に戻す
+MistApp._on_remain_highlighted：　Remain行のハイライト対象を3Dビューに反映
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
@@ -51,12 +55,12 @@ from pathlib import Path
 import numpy as np
 
 from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QWidget,
-    QHBoxLayout, QFileDialog, QMessageBox, QInputDialog, QProgressDialog,
+    QApplication, QMainWindow, QWidget, QHBoxLayout,
+    QSplitter, QFileDialog, QMessageBox, QInputDialog, QProgressDialog,
 )
 from PyQt5.QtCore import Qt
 
-from core.tree_store import TreeStore
+from core.tree_store import TreeStore, REMAIN_ID
 from core.las_io import load_las, save_las
 from core import project_io
 from ui.left_panel import LeftPanel
@@ -68,6 +72,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
 MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
@@ -84,6 +89,7 @@ class MistApp(QMainWindow):
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
+        self._highlighted_remain_source_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
 
         self._setup_ui()
@@ -104,13 +110,19 @@ class MistApp(QMainWindow):
 
     def _setup_ui(self):
         central = QWidget()
+        h = QHBoxLayout(central)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
         self.setCentralWidget(central)
-        layout = QHBoxLayout(central)
-        layout.setSpacing(0)
-        layout.setContentsMargins(0, 0, 0, 0)
 
+        # 左パネルは固定幅。スプリッタの外に置き、可変に見えるハンドルを出さない
         self.panel = LeftPanel()
-        layout.addWidget(self.panel)
+        h.addWidget(self.panel)
+
+        # 3Dビューと右パネルだけをスプリッタに入れる（右パネルはリサイズ可能のまま）
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setHandleWidth(4)
+        splitter.setChildrenCollapsible(False)
 
         self.scene = PointCloudScene(
             on_polygon_selected=self._on_polygon_selected,
@@ -118,10 +130,16 @@ class MistApp(QMainWindow):
             on_center_pick=self._on_center_pick,
             on_identify_pick=self._on_identify_pick,
         )
-        layout.addWidget(self.scene.canvas.native, stretch=1)
+        splitter.addWidget(self.scene.canvas.native)
 
         self.right_panel = RightPanel()
-        layout.addWidget(self.right_panel)
+        splitter.addWidget(self.right_panel)
+
+        splitter.setStretchFactor(0, 1)   # scene が伸縮
+        splitter.setStretchFactor(1, 0)   # right_panel は維持
+        splitter.setSizes([800, 220])
+
+        h.addWidget(splitter, 1)
 
         self.setStyleSheet("""
             QMainWindow, QWidget {
@@ -145,11 +163,12 @@ class MistApp(QMainWindow):
         p.sig_open_project.connect(self._on_open_project)
         p.sig_save_project.connect(self._on_save_project)
         p.sig_import_las.connect(self._on_import_las)
+        p.sig_export_las.connect(self._on_export_points)
         p.sig_polygon_select.connect(self._on_start_polygon)
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
         p.sig_hide_selected.connect(self._on_hide_selected)
-        p.sig_hide_outside_selection.connect(self._on_hide_outside_selection)
+        p.sig_invert_selection.connect(self._on_invert_selection)
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
@@ -168,9 +187,12 @@ class MistApp(QMainWindow):
         rp.sig_tree_lock_changed.connect(self._on_tree_lock_changed)
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
-        rp.sig_export_points.connect(self._on_export_points)
         rp.sig_source_all_visible.connect(self._on_source_all_visible)
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
+        rp.sig_source_transfer_remain.connect(self._on_source_transfer_remain)
+        rp.sig_remain_visibility.connect(self._on_remain_visibility)
+        rp.sig_remain_revert.connect(self._on_remain_revert)
+        rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -219,6 +241,7 @@ class MistApp(QMainWindow):
         self._redraw()
         self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         self.panel.set_hide_button_enabled(False)
 
         n_pts = sum(len(v) for v in self.store.sources.values())
@@ -285,6 +308,7 @@ class MistApp(QMainWindow):
         self._redraw()
         self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
@@ -323,11 +347,12 @@ class MistApp(QMainWindow):
         selection = ExportSelectionDialog.get_selected_ids(
             self, self.store.source_names, self.store.source_colors,
             self.store.tree_names, self.store.tree_colors,
+            self.store.remain_counts(),
         )
         if selection is None:
             return
-        selected_source_ids, selected_tree_ids = selection
-        if not selected_source_ids and not selected_tree_ids:
+        selected_source_ids, selected_tree_ids, selected_remain_source_ids = selection
+        if not selected_source_ids and not selected_tree_ids and not selected_remain_source_ids:
             QMessageBox.warning(self, "警告", "出力対象が選択されていません")
             return
 
@@ -364,7 +389,21 @@ class MistApp(QMainWindow):
                 save_las(tree_dir / f"{name}.las", np.vstack(parts))
                 n_trees += 1
 
-        self.panel.set_status(f"{n_sources} ソース・{n_trees} 個体をLAS出力しました: {folder}")
+        n_remain = 0
+        if selected_remain_source_ids:
+            remain_dir = folder / "remain"
+            remain_dir.mkdir(exist_ok=True)
+            for source_id in selected_remain_source_ids:
+                name = self.store.source_names[source_id]
+                idx = np.where(self.store.tree_assignments[source_id] == REMAIN_ID)[0]
+                if len(idx) == 0:
+                    continue
+                save_las(remain_dir / f"{Path(name).stem}.las", self.store.sources[source_id][idx])
+                n_remain += 1
+
+        self.panel.set_status(
+            f"{n_sources} ソース・{n_trees} 個体・{n_remain} remainをLAS出力しました: {folder}"
+        )
 
     # ──────────────────────────────────────
     # シーン更新
@@ -375,6 +414,7 @@ class MistApp(QMainWindow):
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
+        - remain(REMAIN_ID)かつ非選択 → remain:<source_id>（固定グレー、ハイライト中は白）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
 
         描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
@@ -386,6 +426,7 @@ class MistApp(QMainWindow):
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
+        remain_parts: dict[int, np.ndarray] = {}
 
         # 描画対象の総点数からストライド幅を算出（step==1 で実質間引き無し）
         total = sum(len(indices) for indices in candidates.values())
@@ -408,12 +449,20 @@ class MistApp(QMainWindow):
                 if len(idx) > 0:
                     tree_parts.setdefault(tree_id, []).append(self.store.sources[source_id][idx])
 
+            remain_idx = non_sel[non_sel_ids == REMAIN_ID]
+            if len(remain_idx) > 0:
+                remain_parts[source_id] = self.store.sources[source_id][remain_idx]
+
             if len(sel) > 0:
                 sel_parts.append(self.store.sources[source_id][sel])
 
         for tree_id, parts in tree_parts.items():
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
             self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
+
+        for source_id, xyz in remain_parts.items():
+            color = HIGHLIGHT_COLOR if source_id == self._highlighted_remain_source_id else REMAIN_COLOR
+            self.scene.set_layer(f"remain:{source_id}", xyz[::step], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -455,6 +504,39 @@ class MistApp(QMainWindow):
         )
         self._redraw()
 
+    def _on_source_transfer_remain(self, source_id: int):
+        count = self.store.transfer_unclassified_to_remain(source_id)
+        self._redraw()
+        self.right_panel.update_sources(
+            self.store.source_names, self.store.source_colors,
+            self.store.unclassified_percent(), self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
+        name = self.store.source_names[source_id]
+        pct = self.store.unclassified_percent().get(source_id, 0.0)
+        self.panel.set_status(f"{name}: {count:,} 点をRemainへ移動しました（未分類 残り{pct:.0f}%）")
+
+    def _on_remain_visibility(self, visible: bool):
+        self.store.set_remain_visible(visible)
+        self._redraw()
+
+    def _on_remain_revert(self, source_id: int):
+        count = self.store.revert_remain_to_unclassified(source_id)
+        self._redraw()
+        self.right_panel.update_sources(
+            self.store.source_names, self.store.source_colors,
+            self.store.unclassified_percent(), self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+        self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
+        name = self.store.source_names[source_id]
+        self.panel.set_status(f"{name}: {count:,} 点をRemainから未分類に戻しました")
+
+    def _on_remain_highlighted(self, sid: int):
+        self._highlighted_remain_source_id = sid if sid >= 1 else None
+        self._redraw()
+
     def _on_start_polygon(self):
         if not self.store.sources:
             QMessageBox.warning(self, "警告", "LASファイルを先に読み込んでください")
@@ -484,11 +566,11 @@ class MistApp(QMainWindow):
 
             xyz = self.store.sources[source_id][indices]  # (M, 3) ワールド座標
 
-            # ワールド座標 → スクリーン座標に投影
-            projected = self.scene.world_to_screen(xyz)  # (M, 2)
+            # ワールド座標 → スクリーン座標に投影（カメラ後方の点はvalid=Falseになる）
+            projected, valid = self.scene.world_to_screen(xyz)  # (M, 2), (M,)
 
-            # スクリーン空間でポリゴン内判定
-            inside = _points_in_polygon(projected, screen_pts)
+            # スクリーン空間でポリゴン内判定（カメラ後方の点は除外）
+            inside = valid & _points_in_polygon(projected, screen_pts)
 
             if inside.any():
                 new_sel = indices[inside].astype(np.int32)
@@ -521,17 +603,21 @@ class MistApp(QMainWindow):
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
-    def _on_hide_outside_selection(self):
-        if not self._selected:
-            return
-        dlg = self._show_busy("クリップ中...")
-        self.store.clip_by_indices_include(self._selected)
-        self._selected = {}
-        self.panel.set_hide_button_enabled(False)
+    def _on_invert_selection(self):
+        """選択範囲を反転する。selectable_indices（選択可能な点）を母集合とし、
+        現在の選択を差し引いた残りを新しい選択にする。ロック点・非表示点・既選択点は
+        母集合に含まれないため自動的に反転対象外になる。"""
+        candidates = self.store.view_state["selectable_indices"]
+        new_sel = {}
+        for source_id, sel_idx in candidates.items():
+            inv = np.setdiff1d(sel_idx, self._selected.get(source_id, np.array([], dtype=np.int32)))
+            if len(inv) > 0:
+                new_sel[source_id] = inv.astype(np.int32)
+        self._selected = new_sel
+        n = sum(len(v) for v in self._selected.values())
+        self.panel.set_hide_button_enabled(len(self._selected) > 0)
         self._redraw()
-        dlg.close()
-        n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
-        self.panel.set_status(f"選択範囲外を非表示にしました: 残り {n:,} pts")
+        self.panel.set_status(f"選択を反転: {n:,} pts")
 
     def _on_create_tree(self):
         if not self._selected:
@@ -662,8 +748,10 @@ class MistApp(QMainWindow):
             if len(indices) == 0:
                 continue
             xyz = self.store.sources[source_id][indices]
-            projected = self.scene.world_to_screen(xyz)
-            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            projected, valid = self.scene.world_to_screen(xyz)
+            if not valid.any():
+                continue
+            d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
             i = np.argmin(d2)
             if best_dist2 is None or d2[i] < best_dist2:
                 best_dist2 = d2[i]
@@ -697,8 +785,10 @@ class MistApp(QMainWindow):
             if len(indices) == 0:
                 continue
             xyz = self.store.sources[source_id][indices]
-            projected = self.scene.world_to_screen(xyz)
-            d2 = np.sum((projected - screen_pt) ** 2, axis=1)
+            projected, valid = self.scene.world_to_screen(xyz)
+            if not valid.any():
+                continue
+            d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
             i = np.argmin(d2)
             if best_dist2 is None or d2[i] < best_dist2:
                 best_dist2 = d2[i]
@@ -715,6 +805,10 @@ class MistApp(QMainWindow):
         if aid == 0:
             text = f"source / {self.store.source_names[best_source_id]}"
             self._highlighted_source_id = best_source_id
+            self._highlighted_tree_id = None
+        elif aid == REMAIN_ID:
+            text = f"remain / {self.store.source_names[best_source_id]}"
+            self._highlighted_source_id = None
             self._highlighted_tree_id = None
         else:
             text = f"tree / {self.store.tree_names[aid]}"
@@ -766,12 +860,12 @@ class MistApp(QMainWindow):
                 self.panel._btn_polygon.click()
                 event.accept()
                 return
-            if key == Qt.Key_Q:              # Keep In（選択範囲外を非表示）
-                self._on_hide_outside_selection()
+            if key == Qt.Key_H:              # Hide（選択点を非表示）
+                self._on_hide_selected()
                 event.accept()
                 return
-            if key == Qt.Key_E:              # Keep Out（選択を非表示）
-                self._on_hide_selected()
+            if key == Qt.Key_I:              # Invert（選択範囲を反転）
+                self._on_invert_selection()
                 event.accept()
                 return
             if key == Qt.Key_D:              # Deselect（選択解除）
