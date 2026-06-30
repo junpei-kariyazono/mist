@@ -86,8 +86,8 @@ class LeftPanel(QWidget):
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
-    sig_hide_selected     = pyqtSignal()            # 選択範囲を非表示
-    sig_hide_outside_selection = pyqtSignal()       # 選択範囲外を非表示
+    sig_hide_selected     = pyqtSignal()            # 選択点を非表示（Hide）
+    sig_invert_selection  = pyqtSignal()            # 選択範囲を反転（Invert）
     sig_create_tree       = pyqtSignal()            # 選択範囲から個体を作成
     sig_clear_selection   = pyqtSignal()            # 選択を解除
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
@@ -216,25 +216,25 @@ class LeftPanel(QWidget):
         row_start_clear.addWidget(self._btn_clear_selection, 1)
         layout.addLayout(row_start_clear)
 
-        # ラベルに合わせて機能を反転している（Keep In=内側を残す=外側を隠す、
-        # Keep Out=外側を残す=選択を隠す）ため、ボタン名と接続シグナルは意図的にずれている
+        # Hide=選択点を非表示、Invert=選択範囲を反転。
+        # 「選択範囲だけ残す」は Invert→Hide の2手で行う。
         self._btn_hide = _clip_tool_btn()
-        self._btn_hide.setText("Keep In (Q)")
-        self._btn_hide.setToolTip("内側を残す (Q)")
-        self._btn_hide.setIcon(_png_icon("clip_in"))
+        self._btn_hide.setText("Hide (H)")
+        self._btn_hide.setToolTip("選択点を非表示 (H)")
+        self._btn_hide.setIcon(_png_icon("hide"))
         self._btn_hide.setEnabled(False)
-        self._btn_hide.clicked.connect(self.sig_hide_outside_selection.emit)
+        self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
 
-        self._btn_hide_outside = _clip_tool_btn()
-        self._btn_hide_outside.setText("Keep Out (E)")
-        self._btn_hide_outside.setToolTip("選択を隠す (E)")
-        self._btn_hide_outside.setIcon(_png_icon("clip_out"))
-        self._btn_hide_outside.setEnabled(False)
-        self._btn_hide_outside.clicked.connect(self.sig_hide_selected.emit)
+        self._btn_invert = _clip_tool_btn()
+        self._btn_invert.setText("Invert (I)")
+        self._btn_invert.setToolTip("選択範囲を反転 (I)")
+        self._btn_invert.setIcon(_png_icon("invert"))
+        self._btn_invert.setEnabled(False)
+        self._btn_invert.clicked.connect(self.sig_invert_selection.emit)
 
         row_clip = QHBoxLayout()
         row_clip.addWidget(self._btn_hide, 1)
-        row_clip.addWidget(self._btn_hide_outside, 1)
+        row_clip.addWidget(self._btn_invert, 1)
         layout.addLayout(row_clip)
 
         btn_undo = _clip_tool_btn()
@@ -398,7 +398,7 @@ class LeftPanel(QWidget):
 
     def set_hide_button_enabled(self, enabled: bool):
         self._btn_hide.setEnabled(enabled)
-        self._btn_hide_outside.setEnabled(enabled)
+        self._btn_invert.setEnabled(enabled)
         self._btn_create_tree.setEnabled(enabled)
         self._btn_clear_selection.setEnabled(enabled)
 

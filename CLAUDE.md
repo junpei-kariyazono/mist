@@ -42,11 +42,10 @@ ui/
              "所属確認 (Identify)"). "Export LAS" opens `ExportSelectionDialog` via
              `sig_export_las` → `MistApp._on_export_points` (see "Export").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
-             layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Keep In /
-             Keep Out, Undo / Reset, Create Tree. NOTE: the "Keep In"/"Keep Out" labels are
-             intentionally wired to the opposite-sounding signals — "Keep In" emits
-             sig_hide_outside_selection (keep the selection, hide outside) and "Keep Out" emits
-             sig_hide_selected (hide the selection). Module-level _svg_icon() / _png_icon() helpers
+             layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Hide / Invert,
+             Undo / Reset, Create Tree. "Hide" emits sig_hide_selected (hide the selected points)
+             and "Invert" emits sig_invert_selection (invert the current selection); "keep only the
+             selection" is done as Invert→Hide. Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
@@ -135,17 +134,18 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   can never appear in more than one bucket — no dedup needed. This recompute runs at the end of
   every mutator (`add_source`, `set_source_visible`, `set_tree_visible`, `set_remain_visible`,
   `set_source_locked`, `set_tree_locked`, `set_height_range`, `clip_by_indices_exclude`,
-  `clip_by_indices_include`, `undo_clip`, `reset_clip`, `create_tree`,
+  `undo_clip`, `reset_clip`, `create_tree`,
   `transfer_unclassified_to_remain`) — the view layer just reads `visible_indices` directly, no
   read-time computation.
 - `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — feeds `visible_indices`.
   Indices into `sources[source_id]` that have **not been manually hidden**, regardless of
-  classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (hide
-  selection) and `clip_by_indices_include` (hide everything *outside* the selection) both rewrite
-  this dict without touching `tree_assignments` — hiding works the same whether the selection is
-  unclassified or already part of an individual.
+  classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (the
+  "Hide" operation) removes the selected indices from this dict without touching
+  `tree_assignments` — hiding works the same whether the selection is unclassified or already
+  part of an individual. (There is no "include"/keep-outside primitive — "keep only the
+  selection" is achieved as Invert→Hide in the UI.)
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — feeds `visible_indices` (Undo).
-  Snapshots of `clip_indices`, pushed by `clip_by_indices_exclude` and `clip_by_indices_include`.
+  Snapshots of `clip_indices`, pushed by `clip_by_indices_exclude`.
   `create_tree()` clears this deque (you cannot Undo past an individual-creation point — kept
   simple deliberately).
 - `TreeStore.view_state["source_visible"]: dict[int, bool]` — feeds `visible_indices`.
@@ -169,10 +169,14 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   Recomputed alongside `visible_indices` in the same `_update_visible_indices()` pass.
 - `TreeStore.view_state["source_locked"]: dict[int, bool]` — feeds `selectable_indices`.
   Per-source lock flag, toggled via the `_LockToggle` button. Only affects unclassified points,
-  mirroring `source_visible`. Initialized to `False` — never persisted.
+  mirroring `source_visible`. Initialized to `False` — never persisted. Because a locked source's
+  unclassified points are dropped from `selectable_indices` they can never enter the selection,
+  so the "Hide" operation (`clip_by_indices_exclude`, which only subtracts selected indices) can
+  never hide them — locking thus protects them from being hidden, with no special-case code.
 - `TreeStore.view_state["tree_locked"]: dict[int, bool]` — feeds `selectable_indices`.
   Per-individual lock flag. Locking does not affect `visible_indices` (the point stays rendered);
   it only removes the point from `selectable_indices`. Initialized to `False` — never persisted.
+  Same automatic protection as `source_locked`: unselectable ⇒ never subtracted by "Hide".
 - `TreeStore.unclassified_percent() -> dict[int, float]` — `source_id -> %` of that source's
   points with `tree_assignments == 0`, shown next to each source row in `RightPanel`.
 
@@ -196,18 +200,22 @@ touching selection logic:
      `self._selected` via `np.union1d` (so multiple polygons add to the selection instead of
      replacing it).
    - Calls `MistApp._redraw()` to re-render.
-4. "Keep Out" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
-   removes selected indices from `clip_indices` (snapshotting prior state onto
+4. "Hide" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
+   removes the selected indices from `clip_indices` (snapshotting prior state onto
    `clip_history` for Undo, then recomputing `visible_indices`) → `_redraw()`.
    `tree_assignments` is never touched by this, so hiding part of an already-segmented
-   individual just hides those points without losing their assignment.
-5. "Keep In" → `MistApp._on_hide_outside_selection` →
-   `TreeStore.clip_by_indices_include` is the inverse: it sets `clip_indices` to **only**
-   the selected indices (everything else in `clip_indices` becomes hidden), with the same
-   Undo-snapshot/`_update_visible_indices`/`_redraw()` sequence as step 4.
-6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — both
-   `clip_by_indices_exclude` and `clip_by_indices_include` push onto the same
-   `clip_history` deque, so Undo unwinds either operation.
+   individual just hides those points without losing their assignment. Because locked
+   sources/individuals are excluded from `selectable_indices`, their points can never be in the
+   selection and so are never subtracted here — locking protects them from Hide automatically,
+   with no special-case code. This is the **only** clip primitive (there is no keep-outside
+   operation).
+5. "Invert" → `MistApp._on_invert_selection` rebuilds `self._selected` as
+   `selectable_indices` minus the current selection (per source), so locked/hidden/
+   already-selected points are excluded from the result. It does not touch `clip_indices` (it
+   only changes which points are selected) → `_redraw()`. "Keep only the selection" (the old
+   "Keep In") is therefore done as **Invert then Hide**.
+6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — `clip_by_indices_exclude`
+   pushes onto the `clip_history` deque, so Undo unwinds the last Hide.
 
 ### Individual (tree) creation flow
 
@@ -419,7 +427,7 @@ frozen:
 - `_open_project` and `_on_import_las` use a **determinate** dialog that advances per file, with
   `_on_import_las` further driving it per chunk via `load_las`'s `on_progress` callback.
 - `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
-  used by polygon-selection projection, Keep In/Keep Out clipping, and Undo/Reset.
+  used by polygon-selection projection, Hide clipping, and Undo/Reset.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
 `dlg.close()` when done.
@@ -488,14 +496,14 @@ the "Selection" group actions (everything except Create Tree) to shortcut keys:
 | Key | Action | Routed to |
 |---|---|---|
 | `Space` | Start (polygon select) | `self.panel._btn_polygon.click()` — uses the button so the red active-state highlight and the "load LAS first" guard both apply |
-| `Q` | Keep In (hide outside selection) | `_on_hide_outside_selection` |
-| `E` | Keep Out (hide selection) | `_on_hide_selected` |
+| `H` | Hide (hide selected points) | `_on_hide_selected` |
+| `I` | Invert (invert selection) | `_on_invert_selection` |
 | `D` | Deselect | `_on_clear_selection` |
 | `R` | Reset clip | `_on_clip_reset` |
 | `Ctrl+Z` | Undo clip | `_on_clip_undo` |
 
 The single-letter keys only fire when `event.modifiers() == Qt.NoModifier` (so `Ctrl+Z` is not
-confused with bare `Z`, etc.). `Q`/`E`/`D` rely on their target slots' own `if not self._selected:
+confused with bare `Z`, etc.). `H`/`D` rely on their target slots' own `if not self._selected:
 return` guard, mirroring the buttons being enabled only when a selection exists — no extra check
 is needed in `keyPressEvent`. The "Selection" `QToolButton`s are created with
 `setFocusPolicy(Qt.NoFocus)` (in `LeftPanel._make_clip_group`'s `_clip_tool_btn`) so a focused

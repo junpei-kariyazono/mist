@@ -61,10 +61,12 @@ view_state:
         _update_visible_indices() により同時に再計算・キャッシュされる。
     source_locked   : dict[int, bool]                  └─ feeds selectable_indices
         source_id -> ロック中か。ロック中のソースの未分類点はselectable_indicesから
-        除外される（source_visibleと同様、未分類プールのみに影響）。
+        除外される（source_visibleと同様、未分類プールのみに影響）。選択できない＝Hide
+        （clip_by_indices_exclude）でも差し引かれないので、結果的に非表示操作から保護される。
     tree_locked     : dict[int, bool]                  └─ feeds selectable_indices
         tree_id -> ロック中か。ロック中の個体の点はselectable_indicesから除外される
-        （表示は変わらず、ポリゴン選択の対象外になるだけ）。
+        （表示は変わらず、ポリゴン選択の対象外になるだけ）。選択できない＝Hideでも
+        差し引かれないので、結果的に非表示操作から保護される。
 
 
 データ構造例:
@@ -126,8 +128,7 @@ set_tree_visible       ：　個体の表示/非表示を切り替え、visible_
 set_source_locked      ：　ソースのロック状態を切り替え、selectable_indicesを再計算
 set_tree_locked        ：　個体のロック状態を切り替え、selectable_indicesを再計算
 set_height_range       ：　表示するZ座標の区間を設定（Noneで解除）し、visible_indicesを再計算
-clip_by_indices_exclude：　指定インデックスを非表示にする（Undo用スナップショットを記録）
-clip_by_indices_include：　指定インデックスのみを表示状態にする（Undo用スナップショットを記録）
+clip_by_indices_exclude：　指定インデックス（選択点）を非表示にする＝Hide（Undo用スナップショットを記録）
 undo_clip              ：　直前のクリップ状態に戻す
 reset_clip             ：　全点を表示状態に戻す（clip_historyもクリア）
 create_tree            ：　選択範囲を新しい個体として登録する（tree_assignments/tree_names/view_state["tree_visible"]を更新）
@@ -301,17 +302,6 @@ class TreeStore:
         for source_id, ex_indices in excluded.items():
             if source_id in new_clip:
                 new_clip[source_id] = np.setdiff1d(new_clip[source_id], ex_indices).astype(np.int32)
-        self._set_clip_indices(new_clip)
-
-    def clip_by_indices_include(self, included: dict[int, np.ndarray]):
-        """指定インデックスのみを表示状態にする（選択範囲外を非表示）。"""
-        snapshot = {k: v.copy() for k, v in self.view_state["clip_indices"].items()}
-        self.view_state["clip_history"].append(snapshot)
-
-        new_clip = {source_id: np.array([], dtype=np.int32) for source_id in self.sources}
-        for source_id, in_indices in included.items():
-            if source_id in new_clip:
-                new_clip[source_id] = np.asarray(in_indices, dtype=np.int32)
         self._set_clip_indices(new_clip)
 
     def undo_clip(self) -> bool:

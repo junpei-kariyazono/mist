@@ -17,8 +17,8 @@ MistApp._on_export_points    ：　選択したソース(未分類点)・個体�
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
-MistApp._on_hide_selected    ：　選択範囲を非表示にする
-MistApp._on_hide_outside_selection：　選択範囲外を非表示にする
+MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
+MistApp._on_invert_selection ：　選択範囲を反転する（Invert）
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
 MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
@@ -160,7 +160,7 @@ class MistApp(QMainWindow):
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
         p.sig_hide_selected.connect(self._on_hide_selected)
-        p.sig_hide_outside_selection.connect(self._on_hide_outside_selection)
+        p.sig_invert_selection.connect(self._on_invert_selection)
         p.sig_create_tree.connect(self._on_create_tree)
         p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
@@ -595,17 +595,21 @@ class MistApp(QMainWindow):
         n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
         self.panel.set_status(f"非表示にしました: 残り {n:,} pts")
 
-    def _on_hide_outside_selection(self):
-        if not self._selected:
-            return
-        dlg = self._show_busy("クリップ中...")
-        self.store.clip_by_indices_include(self._selected)
-        self._selected = {}
-        self.panel.set_hide_button_enabled(False)
+    def _on_invert_selection(self):
+        """選択範囲を反転する。selectable_indices（選択可能な点）を母集合とし、
+        現在の選択を差し引いた残りを新しい選択にする。ロック点・非表示点・既選択点は
+        母集合に含まれないため自動的に反転対象外になる。"""
+        candidates = self.store.view_state["selectable_indices"]
+        new_sel = {}
+        for source_id, sel_idx in candidates.items():
+            inv = np.setdiff1d(sel_idx, self._selected.get(source_id, np.array([], dtype=np.int32)))
+            if len(inv) > 0:
+                new_sel[source_id] = inv.astype(np.int32)
+        self._selected = new_sel
+        n = sum(len(v) for v in self._selected.values())
+        self.panel.set_hide_button_enabled(len(self._selected) > 0)
         self._redraw()
-        dlg.close()
-        n = sum(len(v) for v in self.store.view_state["visible_indices"].values())
-        self.panel.set_status(f"選択範囲外を非表示にしました: 残り {n:,} pts")
+        self.panel.set_status(f"選択を反転: {n:,} pts")
 
     def _on_create_tree(self):
         if not self._selected:
@@ -848,12 +852,12 @@ class MistApp(QMainWindow):
                 self.panel._btn_polygon.click()
                 event.accept()
                 return
-            if key == Qt.Key_Q:              # Keep In（選択範囲外を非表示）
-                self._on_hide_outside_selection()
+            if key == Qt.Key_H:              # Hide（選択点を非表示）
+                self._on_hide_selected()
                 event.accept()
                 return
-            if key == Qt.Key_E:              # Keep Out（選択を非表示）
-                self._on_hide_selected()
+            if key == Qt.Key_I:              # Invert（選択範囲を反転）
+                self._on_invert_selection()
                 event.accept()
                 return
             if key == Qt.Key_D:              # Deselect（選択解除）
