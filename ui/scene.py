@@ -379,6 +379,12 @@ class PointCloudScene:
 
         # 回転操作の開始時のみ回転中心マーカーを表示（パン中はカクカクするため非表示）
         if event.button == 1:
+            # modalダイアログ(_show_busy)等でreleaseが取りこぼされると、vispyのドラッグ開始座標
+            # press_event が前回の押下のまま残り、回転のp1が誤って elevation が±90°(Z軸)に張り付く。
+            # 新しい左押下で必ず作り直させる（直後に base.py:184 が現在の押下で再設定する）。
+            data = getattr(getattr(self.canvas, "_backend", None), "_vispy_mouse_data", None)
+            if data is not None:
+                data["press_event"] = None
             self._show_center_marker()
 
     def _on_mouse_release(self, event):
