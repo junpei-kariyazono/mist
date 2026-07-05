@@ -643,7 +643,7 @@ class MistApp(QMainWindow):
         remain_near:<source_id>（オレンジ）とremain_far:<source_id>（グレー）に分けて描画する。
         """
         if self._target_source_id is None:
-            QMessageBox.warning(self, "警告", "ターゲットにSourceを選択してください")
+            QMessageBox.warning(self, "警告", "ターゲットを選択してください")
             return
         target_id = self._target_source_id
         target_xyz = self.store.sources[target_id]

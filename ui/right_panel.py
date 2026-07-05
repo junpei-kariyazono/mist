@@ -177,14 +177,12 @@ class RightPanel(QWidget):
         self._target_source_id = source_id
         source_names = self._last_source_args[0]
         self._target_btn.setText(Path(source_names[source_id]).stem)
-        self._extract_btn.setEnabled(True)
         self.sig_target_source_changed.emit(source_id)
 
     def reset_target(self):
         """プロジェクト再読み込み/LASインポート時にターゲット選択をクリアする。"""
         self._target_source_id = None
         self._target_btn.setText("(未選択)")
-        self._extract_btn.setEnabled(False)
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -324,7 +322,6 @@ class RightPanel(QWidget):
         )
         title_h.addWidget(self._remain_threshold_spin)
         self._extract_btn = QPushButton("抽出")
-        self._extract_btn.setEnabled(False)
         self._extract_btn.setCursor(Qt.PointingHandCursor)
         self._extract_btn.setStyleSheet("background-color: #333; color: #ccc; border: none; padding: 2px 8px;")
         self._extract_btn.clicked.connect(
