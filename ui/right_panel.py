@@ -103,6 +103,27 @@ def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
     return container
 
 
+def _group_header(text: str, trailing: QWidget | None = None) -> QWidget:
+    """セクション内のサブグループ見出し。薄色キャプション（＋任意で右寄せウィジェット）の
+    行と区切り線を縦に並べ、グループ同士を上下に分ける。"""
+    container = QWidget()
+    v = QVBoxLayout(container)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(2)
+    row = QWidget()
+    h = QHBoxLayout(row)
+    h.setContentsMargins(2, 0, 2, 0)
+    h.setSpacing(4)
+    caption = QLabel(text)
+    caption.setStyleSheet("color: #888; font-size: 10px;")
+    h.addWidget(caption)
+    h.addStretch()
+    if trailing is not None:
+        h.addWidget(trailing)
+    v.addWidget(row)
+    v.addWidget(_make_separator())
+    return container
+
 
 class RightPanel(QWidget):
 
@@ -346,36 +367,10 @@ class RightPanel(QWidget):
 
         v.addWidget(_section_label("Remain", "ti-cloud-question.svg"))
 
-        header = QWidget()
-        h = QHBoxLayout(header)
-        h.setContentsMargins(2, 0, 0, 0)
-        h.setSpacing(4)
-        # 近傍(-2)/範囲外(-1)それぞれに独立した表示トグルを置く。
-        self._remain_near_eye = _EyeToggle(checked=True)
-        self._remain_near_eye.toggled.connect(self.sig_remain_near_visibility.emit)
-        self._remain_eye = _EyeToggle(checked=True)
-        self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
-        for i, (eye, color, label) in enumerate((
-            (self._remain_near_eye, REMAIN_NEAR_COLOR, "Near"),
-            (self._remain_eye, REMAIN_COLOR, "Far"),
-        )):
-            if i > 0:
-                h.addWidget(_DiagonalSeparator())  # 近傍と範囲外の間に斜め区切り線
-            h.addWidget(eye)
-            legend = QWidget()
-            legend.setFixedSize(10, 10)
-            r, g, b = (int(c * 255) for c in color)
-            legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
-            h.addWidget(legend)
-            legend_lbl = QLabel(label)
-            legend_lbl.setStyleSheet("color: #ccc;")
-            h.addWidget(legend_lbl)
-        h.addStretch()
+        # ── content グループ: ソース別件数一覧（読み取り専用の表示）＋合計 ──
         self._remain_total_lbl = QLabel(_format_point_count(0))
         self._remain_total_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
-        h.addWidget(self._remain_total_lbl)
-        v.addWidget(header)
-        v.addWidget(_make_separator())
+        v.addWidget(_group_header("content", trailing=self._remain_total_lbl))
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -387,7 +382,35 @@ class RightPanel(QWidget):
         scroll.setWidget(self._remain_container)
         v.addWidget(scroll)
 
-        # 範囲指定スピン＋抽出ボタンをセクション最下部の操作行にまとめる。
+        # ── range clip グループ: 表示/非表示トグル（2 段）＋範囲指定＋抽出 ──
+        v.addWidget(_group_header("range clip"))
+
+        # 近傍(-2)/範囲外(-1)それぞれに独立した表示トグルを 2 段（Near 上段 / Far 下段）で置く。
+        self._remain_near_eye = _EyeToggle(checked=True)
+        self._remain_near_eye.toggled.connect(self.sig_remain_near_visibility.emit)
+        self._remain_eye = _EyeToggle(checked=True)
+        self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
+        for eye, color, label in (
+            (self._remain_near_eye, REMAIN_NEAR_COLOR, "Near"),
+            (self._remain_eye, REMAIN_COLOR, "Far"),
+        ):
+            toggle_row = QWidget()
+            th = QHBoxLayout(toggle_row)
+            th.setContentsMargins(2, 0, 0, 0)
+            th.setSpacing(4)
+            th.addWidget(eye)
+            legend = QWidget()
+            legend.setFixedSize(10, 10)
+            r, g, b = (int(c * 255) for c in color)
+            legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
+            th.addWidget(legend)
+            legend_lbl = QLabel(label)
+            legend_lbl.setStyleSheet("color: #ccc;")
+            th.addWidget(legend_lbl)
+            th.addStretch()
+            v.addWidget(toggle_row)
+
+        # 範囲指定スピン＋抽出ボタンをグループ最下部の操作行にまとめる。
         self._remain_threshold_spin = QDoubleSpinBox()
         self._remain_threshold_spin.setRange(0.0, 1000.0)
         self._remain_threshold_spin.setDecimals(2)
