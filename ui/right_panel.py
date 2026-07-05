@@ -151,9 +151,9 @@ class RightPanel(QWidget):
 
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self._make_source_section())
-        splitter.addWidget(self._make_tree_section())
         splitter.addWidget(self._make_remain_section())
-        splitter.setSizes([400, 400, 150])
+        splitter.addWidget(self._make_tree_section())
+        splitter.setSizes([400, 150, 400])
         layout.addWidget(splitter, stretch=1)
 
     def _make_target_section(self) -> QWidget:
