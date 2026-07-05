@@ -50,7 +50,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea, QPushButton, QDoubleSpinBox,
-    QSplitter, QFrame, QMenu, QLineEdit,
+    QSplitter, QFrame, QMenu, QComboBox,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
@@ -171,46 +171,53 @@ class RightPanel(QWidget):
         prefix_lbl = QLabel("Source:")
         prefix_lbl.setStyleSheet("color: #ccc;")
         select_h.addWidget(prefix_lbl)
-        # 見た目だけ入力欄風（読み取り専用）。選択は右の Select ボタン/ポップアップから。
-        self._target_lbl = QLineEdit()
-        self._target_lbl.setReadOnly(True)
-        self._target_lbl.setPlaceholderText("unselected")
-        self._target_lbl.setStyleSheet(
-            "QLineEdit { background-color: #2a2a2a; color: #eee; border: 1px solid #555;"
+        # プルダウンで source を直接選択する（先頭は未選択プレースホルダ）。
+        self._target_combo = QComboBox()
+        self._target_combo.setFocusPolicy(Qt.NoFocus)
+        self._target_combo.setCursor(Qt.PointingHandCursor)
+        self._target_combo.setStyleSheet(
+            "QComboBox { background-color: #2a2a2a; color: #eee; border: 1px solid #555;"
             " border-radius: 3px; padding: 3px 8px; }"
-            " QLineEdit:focus { border: 1px solid #4a9eff; }"
+            " QComboBox:focus { border: 1px solid #4a9eff; }"
+            " QComboBox QAbstractItemView { background-color: #2a2a2a; color: #eee;"
+            " selection-background-color: #4a9eff; }"
         )
-        select_h.addWidget(self._target_lbl, stretch=1)
-        self._target_btn = QPushButton("Select")
-        self._target_btn.setFocusPolicy(Qt.NoFocus)
-        self._target_btn.setCursor(Qt.PointingHandCursor)
-        self._target_btn.clicked.connect(self._show_target_select_popup)
-        select_h.addWidget(self._target_btn)  # 一番右
+        self._target_combo.addItem("unselected", None)  # index 0 = 未選択
+        self._target_combo.setCurrentIndex(0)
+        self._target_combo.activated.connect(self._on_target_combo_changed)
+        select_h.addWidget(self._target_combo, stretch=1)
         v.addWidget(select_row)
 
         return container
 
-    def _show_target_select_popup(self):
+    def _populate_target_combo(self):
+        """source 一覧に合わせてプルダウンを再構築する（選択状態は維持）。"""
         source_names = self._last_source_args[0] if self._last_source_args else {}
-        if not source_names:
-            return
-        menu = QMenu(self)
-        menu.addSection("Source")
+        self._target_combo.blockSignals(True)
+        self._target_combo.clear()
+        self._target_combo.addItem("unselected", None)  # index 0 = 未選択
         for sid in sorted(source_names.keys(), key=lambda s: Path(source_names[s]).stem):
-            action = menu.addAction(Path(source_names[sid]).stem)
-            action.triggered.connect(lambda checked=False, s=sid: self._set_target_source(s))
-        menu.exec_(self._target_btn.mapToGlobal(self._target_btn.rect().bottomLeft()))
+            self._target_combo.addItem(Path(source_names[sid]).stem, sid)
+        idx = self._target_combo.findData(self._target_source_id)
+        if idx < 0:
+            idx = 0  # 対象が消えた場合は未選択（index 0）に戻す
+            self._target_source_id = None
+        self._target_combo.setCurrentIndex(idx)
+        self._target_combo.blockSignals(False)
 
-    def _set_target_source(self, source_id: int):
+    def _on_target_combo_changed(self, index: int):
+        source_id = self._target_combo.itemData(index)
+        if source_id is None:  # unselected 項目を選んでも何もしない
+            return
         self._target_source_id = source_id
-        source_names = self._last_source_args[0]
-        self._target_lbl.setText(Path(source_names[source_id]).stem)
         self.sig_target_source_changed.emit(source_id)
 
     def reset_target(self):
         """プロジェクト再読み込み/LASインポート時にターゲット選択をクリアする。"""
         self._target_source_id = None
-        self._target_lbl.clear()  # placeholder "unselected" が表示される
+        self._target_combo.blockSignals(True)
+        self._target_combo.setCurrentIndex(0)  # unselected
+        self._target_combo.blockSignals(False)
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -413,6 +420,7 @@ class RightPanel(QWidget):
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool],
                         source_visible: dict[int, bool] | None = None):
         self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked, source_visible)
+        self._populate_target_combo()
         _clear_layout(self._source_layout)
         self._source_rows = {}
         if self._source_sort_mode == "progress":
