@@ -71,7 +71,7 @@ def _section_label(text: str) -> QLabel:
     """セクション見出し用のQLabel。背景色を付けて本文行と視覚的に区別する。"""
     lbl = QLabel(text)
     lbl.setStyleSheet(
-        "background-color: #333; font-weight: bold; color: #ccc; font-size: 11px; padding: 4px 6px;"
+        "background-color: #333; font-weight: bold; color: #ccc; padding: 4px 6px;"
     )
     return lbl
 
