@@ -63,7 +63,7 @@ from PyQt5.QtCore import Qt
 from core.tree_store import TreeStore, REMAIN_ID
 from core.las_io import load_las, save_las
 from core import project_io
-from core.distance import nearest_neighbor_min_distances
+from core.distance import nearest_neighbor_min_distances, classify_by_distance
 from ui.distance_table_dialog import DistanceTableDialog
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
@@ -74,7 +74,8 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
-REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー、範囲外）
+REMAIN_NEAR_COLOR = [1.0, 0.55, 0.0]  # 抽出で近傍と判定されたremain点の色（オレンジ）
 MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
@@ -95,6 +96,7 @@ class MistApp(QMainWindow):
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
         self._target_source_id: int | None = None
         self._source_distances: dict[int, float] = {}  # source_id -> ターゲットとの最小距離
+        self._remain_near_mask: dict[int, np.ndarray] = {}  # source_id -> bool配列（直近の抽出で近傍と判定された点）
 
         self._setup_ui()
 
@@ -198,8 +200,8 @@ class MistApp(QMainWindow):
         rp.sig_remain_revert.connect(self._on_remain_revert)
         rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
         rp.sig_target_source_changed.connect(self._on_target_source_changed)
-        rp.sig_compute_distances_clicked.connect(self._on_compute_distances_clicked)
         rp.sig_show_distance_table_clicked.connect(self._on_show_distance_table_clicked)
+        rp.sig_extract_remain_neighbors_clicked.connect(self._on_extract_remain_neighbors_clicked)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -247,6 +249,7 @@ class MistApp(QMainWindow):
         self._selected = {}
         self._target_source_id = None
         self._source_distances = {}
+        self._remain_near_mask = {}
         self.right_panel.reset_target()
         self._redraw()
         self._refresh_source_panel()
@@ -317,6 +320,7 @@ class MistApp(QMainWindow):
         self._selected = {}
         self._target_source_id = None
         self._source_distances = {}
+        self._remain_near_mask = {}
         self.right_panel.reset_target()
         self._redraw()
         self._refresh_source_panel()
@@ -427,7 +431,9 @@ class MistApp(QMainWindow):
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
-        - remain(REMAIN_ID)かつ非選択 → remain:<source_id>（固定グレー、ハイライト中は白）
+        - remain(REMAIN_ID)かつ非選択・ハイライト中 → remain:<source_id>（白）
+        - remain(REMAIN_ID)かつ非選択・非ハイライト → self._remain_near_maskで近傍/範囲外に分割し
+          remain_near:<source_id>（オレンジ）/ remain_far:<source_id>（グレー）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
 
         描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
@@ -464,7 +470,7 @@ class MistApp(QMainWindow):
 
             remain_idx = non_sel[non_sel_ids == REMAIN_ID]
             if len(remain_idx) > 0:
-                remain_parts[source_id] = self.store.sources[source_id][remain_idx]
+                remain_parts[source_id] = remain_idx
 
             if len(sel) > 0:
                 sel_parts.append(self.store.sources[source_id][sel])
@@ -473,9 +479,19 @@ class MistApp(QMainWindow):
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
             self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
 
-        for source_id, xyz in remain_parts.items():
-            color = HIGHLIGHT_COLOR if source_id == self._highlighted_remain_source_id else REMAIN_COLOR
-            self.scene.set_layer(f"remain:{source_id}", xyz[::step], color, point_size=POINT_SIZE)
+        for source_id, remain_idx in remain_parts.items():
+            src_xyz = self.store.sources[source_id]
+            if source_id == self._highlighted_remain_source_id:
+                self.scene.set_layer(f"remain:{source_id}", src_xyz[remain_idx][::step], HIGHLIGHT_COLOR, point_size=POINT_SIZE)
+                continue
+            near_mask_full = self._remain_near_mask.get(source_id)
+            near_mask = near_mask_full[remain_idx] if near_mask_full is not None else np.zeros(len(remain_idx), dtype=bool)
+            near_idx = remain_idx[near_mask]
+            far_idx = remain_idx[~near_mask]
+            if len(near_idx) > 0:
+                self.scene.set_layer(f"remain_near:{source_id}", src_xyz[near_idx][::step], REMAIN_NEAR_COLOR, point_size=POINT_SIZE)
+            if len(far_idx) > 0:
+                self.scene.set_layer(f"remain_far:{source_id}", src_xyz[far_idx][::step], REMAIN_COLOR, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -522,17 +538,25 @@ class MistApp(QMainWindow):
 
     def _on_target_source_changed(self, source_id: int):
         self._target_source_id = source_id
+        self._remain_near_mask = {}  # 古いTargetに対する色分けを引き継がない
+        self._redraw()
 
-    def _on_compute_distances_clicked(self):
+    def _compute_target_distances(self, parent: QWidget) -> bool:
+        """ターゲットSourceを基準に他の全Sourceとの最近傍距離を計算する。
+
+        DistanceTableDialogの「計算」ボタンから呼ばれる。progressダイアログはdialog側に
+        重ねて表示したいので、parentとしてダイアログを受け取る（モーダルの子として正しく
+        前面に出す＆モーダルブロックするため、self(メインウィンドウ)ではなくdialogを渡す）。
+        """
         if self._target_source_id is None:
-            QMessageBox.warning(self, "警告", "ターゲットSourceを選択してください")
-            return
+            QMessageBox.warning(parent, "警告", "ターゲットSourceを選択してください")
+            return False
         target_id = self._target_source_id
         others = {sid: xyz for sid, xyz in self.store.sources.items() if sid != target_id}
         if not others:
-            QMessageBox.information(self, "情報", "比較対象の他のSourceがありません")
-            return
-        progress = QProgressDialog("距離を計算中...", None, 0, len(others), self)
+            QMessageBox.information(parent, "情報", "比較対象の他のSourceがありません")
+            return False
+        progress = QProgressDialog("距離を計算中...", None, 0, len(others), parent)
         progress.setWindowTitle("処理中")
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)
@@ -552,11 +576,10 @@ class MistApp(QMainWindow):
         self._refresh_source_panel()
         name = self.store.source_names[target_id]
         self.panel.set_status(f"{name} を基準に {len(others)} 件のSourceとの距離を計算しました")
+        return True
 
-    def _on_show_distance_table_clicked(self):
-        if not self.store.sources:
-            QMessageBox.information(self, "情報", "Sourceが読み込まれていません")
-            return
+    def _build_distance_rows(self):
+        """DistanceTableDialog用の行データと、タイトルに使うターゲット名を組み立てる。"""
         unclassified = self.store.unclassified_percent()
         rows = []
         for source_id, name in self.store.source_names.items():
@@ -574,7 +597,69 @@ class MistApp(QMainWindow):
             Path(self.store.source_names[self._target_source_id]).stem
             if self._target_source_id is not None else None
         )
-        DistanceTableDialog(self, target_name, rows).exec_()
+        return rows, target_name
+
+    def _on_show_distance_table_clicked(self):
+        if not self.store.sources:
+            QMessageBox.information(self, "情報", "Sourceが読み込まれていません")
+            return
+        rows, target_name = self._build_distance_rows()
+        dialog = DistanceTableDialog(self, target_name, rows)
+
+        def _on_compute():
+            if self._compute_target_distances(dialog):
+                new_rows, _ = self._build_distance_rows()
+                dialog.update_rows(new_rows)
+
+        dialog.sig_compute_clicked.connect(_on_compute)
+        dialog.exec_()
+
+    def _on_extract_remain_neighbors_clicked(self, threshold: float):
+        """ターゲットSourceの近傍○○m以内のRemain点を「近傍」「範囲外」の2グループに色分けする。
+
+        判定対象は全ソース（ターゲット自身を含む）のRemain点（tree_assignments基準、
+        可視/ロック状態を無視）。選択状態(self._selected)には触れず、self._remain_near_mask
+        （source_id -> bool配列）に判定結果を丸ごと置き換える（積み増しではなく、しきい値変更の
+        たびに作り直す一発計算）。_redraw()がこれを見てremain点をremain_near:<source_id>
+        （オレンジ）とremain_far:<source_id>（グレー）の2レイヤーに分けて描画する。
+        """
+        if self._target_source_id is None:
+            QMessageBox.warning(self, "警告", "ターゲットにSourceを選択してください")
+            return
+        target_id = self._target_source_id
+        target_xyz = self.store.sources[target_id]
+
+        remain_idx_by_source = {
+            sid: np.where(self.store.tree_assignments[sid] == REMAIN_ID)[0]
+            for sid in self.store.sources
+        }
+        remain_xyz_by_source = {sid: self.store.sources[sid][idx] for sid, idx in remain_idx_by_source.items()}
+        if not any(len(xyz) > 0 for xyz in remain_xyz_by_source.values()):
+            QMessageBox.information(self, "情報", "Remain点がありません")
+            return
+
+        dlg = self._show_busy("Remainから抽出中...")
+        near_mask_by_source = classify_by_distance(target_xyz, remain_xyz_by_source, threshold)
+
+        new_remain_near_mask: dict[int, np.ndarray] = {}
+        n_near = 0
+        n_far = 0
+        for sid, mask in near_mask_by_source.items():
+            idx = remain_idx_by_source[sid]
+            n_near += int(mask.sum())
+            n_far += len(idx) - int(mask.sum())
+            full_mask = np.zeros(len(self.store.sources[sid]), dtype=bool)
+            full_mask[idx] = mask
+            new_remain_near_mask[sid] = full_mask
+
+        self._remain_near_mask = new_remain_near_mask
+        self._redraw()
+        dlg.close()
+
+        source_name = Path(self.store.source_names[target_id]).stem
+        self.panel.set_status(
+            f"{source_name} から {threshold:g}m 以内のRemain点を近傍 {n_near:,} 点／範囲外 {n_far:,} 点に分類しました"
+        )
 
     def _on_source_transfer_remain(self, source_id: int):
         count = self.store.transfer_unclassified_to_remain(source_id)

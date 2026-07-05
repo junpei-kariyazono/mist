@@ -30,9 +30,10 @@ sig_source_transfer_remain：　ソース行の右クリックメニューから
 sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
 sig_remain_revert       ：　Remain行の右クリックメニューからremain点を未分類に戻す (source_id)
 sig_remain_highlighted  ：　Remain行のハイライト対象を3Dビューに伝える (≥1=ハイライト, -1=解除)
-sig_target_source_changed：　Targetセクションでターゲットに選んだ source_id
-sig_compute_distances_clicked：　Targetセクションの「計算」ボタン押下
-sig_show_distance_table_clicked：　Targetセクションの「詳細」ボタン押下
+sig_target_source_changed：　Targetセクションでターゲットに選んだ source_id（Targetは常にSource）
+sig_show_distance_table_clicked：　Sourceセクションの「詳細」ボタン押下（計算ボタンは
+                                  DistanceTableDialog側にある。詳しくはmain.pyを参照）
+sig_extract_remain_neighbors_clicked：　Remainセクションの「抽出」ボタン押下（しきい値[m]）
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
@@ -47,7 +48,7 @@ from pathlib import Path
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QScrollArea, QPushButton,
+    QScrollArea, QPushButton, QDoubleSpinBox,
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
@@ -55,7 +56,8 @@ from PyQt5.QtGui import QColor
 
 from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon, _stretch_name_label
 
-REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（範囲外）の固定色（main.pyのREMAIN_COLORと一致させる）
+REMAIN_NEAR_COLOR = [1.0, 0.55, 0.0]  # remain（近傍）の固定色（main.pyのREMAIN_NEAR_COLORと一致させる）
 
 
 def _format_point_count(n: int) -> str:
@@ -67,13 +69,23 @@ def _format_point_count(n: int) -> str:
     return f"{n} pt"
 
 
-def _section_label(text: str) -> QLabel:
-    """セクション見出し用のQLabel。背景色を付けて本文行と視覚的に区別する。"""
-    lbl = QLabel(text)
-    lbl.setStyleSheet(
-        "background-color: #333; font-weight: bold; color: #ccc; padding: 4px 6px;"
-    )
-    return lbl
+def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
+    """セクション見出し用のウィジェット。アイコン（任意）＋テキストを横並びにし、
+    背景色を付けて本文行と視覚的に区別する。"""
+    container = QWidget()
+    container.setStyleSheet("background-color: #333;")
+    h = QHBoxLayout(container)
+    h.setContentsMargins(6, 4, 6, 4)
+    h.setSpacing(4)
+    if icon_filename is not None:
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(_load_svg_icon(icon_filename, QColor("#ccc"), size=14).pixmap(14, 14))
+        h.addWidget(icon_lbl)
+    text_lbl = QLabel(text)
+    text_lbl.setStyleSheet("font-weight: bold; color: #ccc;")
+    h.addWidget(text_lbl)
+    h.addStretch()
+    return container
 
 
 
@@ -96,8 +108,8 @@ class RightPanel(QWidget):
     sig_remain_revert          = pyqtSignal(int)       # (source_id) remain点を未分類に戻す
     sig_remain_highlighted     = pyqtSignal(int)       # ≥1=ハイライト, -1=解除
     sig_target_source_changed     = pyqtSignal(int)    # ターゲットに選んだ source_id
-    sig_compute_distances_clicked = pyqtSignal()       # 「計算」ボタン押下
     sig_show_distance_table_clicked = pyqtSignal()     # 「詳細」ボタン押下
+    sig_extract_remain_neighbors_clicked = pyqtSignal(float)  # 「抽出」ボタン押下（しきい値[m]）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -130,7 +142,7 @@ class RightPanel(QWidget):
 
     def _make_target_section(self) -> QWidget:
         container = QWidget()
-        container.setFixedHeight(78)
+        container.setFixedHeight(48)
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
@@ -146,30 +158,14 @@ class RightPanel(QWidget):
         select_h.addWidget(self._target_btn, stretch=1)
         v.addWidget(select_row)
 
-        action_row = QWidget()
-        action_h = QHBoxLayout(action_row)
-        action_h.setContentsMargins(2, 0, 2, 0)
-        action_h.setSpacing(4)
-        self._compute_btn = QPushButton("計算")
-        self._compute_btn.setEnabled(False)
-        self._compute_btn.setCursor(Qt.PointingHandCursor)
-        self._compute_btn.clicked.connect(self.sig_compute_distances_clicked.emit)
-        action_h.addWidget(self._compute_btn)
-        self._details_btn = QPushButton("詳細")
-        self._details_btn.setCursor(Qt.PointingHandCursor)
-        self._details_btn.clicked.connect(self.sig_show_distance_table_clicked.emit)
-        action_h.addWidget(self._details_btn)
-        v.addWidget(action_row)
-
         return container
 
     def _show_target_select_popup(self):
-        if self._last_source_args is None:
-            return
-        source_names = self._last_source_args[0]
+        source_names = self._last_source_args[0] if self._last_source_args else {}
         if not source_names:
             return
         menu = QMenu(self)
+        menu.addSection("Source")
         for sid in sorted(source_names.keys(), key=lambda s: Path(source_names[s]).stem):
             action = menu.addAction(Path(source_names[sid]).stem)
             action.triggered.connect(lambda checked=False, s=sid: self._set_target_source(s))
@@ -179,14 +175,14 @@ class RightPanel(QWidget):
         self._target_source_id = source_id
         source_names = self._last_source_args[0]
         self._target_btn.setText(Path(source_names[source_id]).stem)
-        self._compute_btn.setEnabled(True)
+        self._extract_btn.setEnabled(True)
         self.sig_target_source_changed.emit(source_id)
 
     def reset_target(self):
         """プロジェクト再読み込み/LASインポート時にターゲット選択をクリアする。"""
         self._target_source_id = None
         self._target_btn.setText("(未選択)")
-        self._compute_btn.setEnabled(False)
+        self._extract_btn.setEnabled(False)
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -198,7 +194,12 @@ class RightPanel(QWidget):
         title_h = QHBoxLayout(title_row)
         title_h.setContentsMargins(0, 0, 0, 0)
         title_h.setSpacing(0)
-        title_h.addWidget(_section_label("Source"), stretch=1)
+        title_h.addWidget(_section_label("Source", "ti-cloud.svg"), stretch=1)
+        self._details_btn = QPushButton("詳細")
+        self._details_btn.setCursor(Qt.PointingHandCursor)
+        self._details_btn.setStyleSheet("background-color: #333; color: #ccc; border: none; padding: 2px 8px;")
+        self._details_btn.clicked.connect(self.sig_show_distance_table_clicked.emit)
+        title_h.addWidget(self._details_btn)
         self._source_sort_btn = QPushButton()
         self._source_sort_btn.setFlat(True)
         self._source_sort_btn.setFixedSize(22, 22)
@@ -267,7 +268,7 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        v.addWidget(_section_label("Tree"))
+        v.addWidget(_section_label("Tree", "ti-tree.svg"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -304,7 +305,31 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        v.addWidget(_section_label("Remain"))
+        title_row = QWidget()
+        title_h = QHBoxLayout(title_row)
+        title_h.setContentsMargins(0, 0, 0, 0)
+        title_h.setSpacing(4)
+        title_h.addWidget(_section_label("Remain", "ti-chart-dots-3.svg"), stretch=1)
+        self._remain_threshold_spin = QDoubleSpinBox()
+        self._remain_threshold_spin.setRange(0.0, 1000.0)
+        self._remain_threshold_spin.setDecimals(2)
+        self._remain_threshold_spin.setSingleStep(0.1)
+        self._remain_threshold_spin.setValue(1.0)
+        self._remain_threshold_spin.setSuffix(" m")
+        self._remain_threshold_spin.setFixedWidth(80)
+        self._remain_threshold_spin.setStyleSheet(
+            "background-color: #333; color: #ccc; border: none; padding: 2px;"
+        )
+        title_h.addWidget(self._remain_threshold_spin)
+        self._extract_btn = QPushButton("抽出")
+        self._extract_btn.setEnabled(False)
+        self._extract_btn.setCursor(Qt.PointingHandCursor)
+        self._extract_btn.setStyleSheet("background-color: #333; color: #ccc; border: none; padding: 2px 8px;")
+        self._extract_btn.clicked.connect(
+            lambda: self.sig_extract_remain_neighbors_clicked.emit(self._remain_threshold_spin.value())
+        )
+        title_h.addWidget(self._extract_btn)
+        v.addWidget(title_row)
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -313,11 +338,15 @@ class RightPanel(QWidget):
         self._remain_eye = _EyeToggle(checked=True)
         self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
         h.addWidget(self._remain_eye)
-        legend = QWidget()
-        legend.setFixedSize(14, 14)
-        r, g, b = (int(c * 255) for c in REMAIN_COLOR)
-        legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
-        h.addWidget(legend)
+        for color, label in ((REMAIN_NEAR_COLOR, "近傍"), (REMAIN_COLOR, "範囲外")):
+            legend = QWidget()
+            legend.setFixedSize(10, 10)
+            r, g, b = (int(c * 255) for c in color)
+            legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
+            h.addWidget(legend)
+            legend_lbl = QLabel(label)
+            legend_lbl.setStyleSheet("color: #ccc;")
+            h.addWidget(legend_lbl)
         h.addStretch()
         self._remain_total_lbl = QLabel(_format_point_count(0))
         self._remain_total_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")

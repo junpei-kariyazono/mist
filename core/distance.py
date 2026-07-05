@@ -7,6 +7,7 @@ distance.py
 ──────────────────────────────────────
 nearest_neighbor_min_distances：　ターゲットの生データ全点と、他の各Sourceの生データ全点との
                                    最小距離を計算する
+classify_by_distance：　ターゲット点群からのしきい値以内/以外で、他の各点群の点を分類する
 """
 
 from __future__ import annotations
@@ -41,4 +42,26 @@ def nearest_neighbor_min_distances(
             continue
         dists, _ = tree.query(xyz, k=1)
         result[source_id] = float(dists.min())
+    return result
+
+
+def classify_by_distance(
+    target_xyz: np.ndarray,
+    points: dict[int, np.ndarray],
+    threshold: float,
+) -> dict[int, np.ndarray]:
+    """target_xyz からKD木を構築し、points[source_id] の各点との最近傍距離を求め、
+    threshold以下かどうかの真偽値配列（points[source_id]と同じ長さ）を返す。
+    target_xyzが空の場合は全てFalseを返す。
+    """
+    tree = cKDTree(target_xyz) if len(target_xyz) > 0 else None
+    result: dict[int, np.ndarray] = {}
+    for source_id, xyz in points.items():
+        if len(xyz) == 0:
+            result[source_id] = np.zeros(0, dtype=bool)
+        elif tree is None:
+            result[source_id] = np.zeros(len(xyz), dtype=bool)
+        else:
+            dists, _ = tree.query(xyz, k=1)
+            result[source_id] = dists <= threshold
     return result
