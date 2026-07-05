@@ -50,7 +50,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea, QPushButton, QDoubleSpinBox,
-    QSplitter, QFrame, QMenu,
+    QSplitter, QFrame, QMenu, QLineEdit,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
@@ -163,15 +163,29 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        v.addWidget(_section_label("Target"))
+        v.addWidget(_section_label("Target", "ti-target.svg"))
 
         select_row = QWidget()
         select_h = QHBoxLayout(select_row)
         select_h.setContentsMargins(2, 4, 2, 0)
-        self._target_btn = QPushButton("(未選択)")
+        prefix_lbl = QLabel("Source:")
+        prefix_lbl.setStyleSheet("color: #ccc;")
+        select_h.addWidget(prefix_lbl)
+        # 見た目だけ入力欄風（読み取り専用）。選択は右の Select ボタン/ポップアップから。
+        self._target_lbl = QLineEdit()
+        self._target_lbl.setReadOnly(True)
+        self._target_lbl.setPlaceholderText("unselected")
+        self._target_lbl.setStyleSheet(
+            "QLineEdit { background-color: #2a2a2a; color: #eee; border: 1px solid #555;"
+            " border-radius: 3px; padding: 3px 8px; }"
+            " QLineEdit:focus { border: 1px solid #4a9eff; }"
+        )
+        select_h.addWidget(self._target_lbl, stretch=1)
+        self._target_btn = QPushButton("Select")
+        self._target_btn.setFocusPolicy(Qt.NoFocus)
         self._target_btn.setCursor(Qt.PointingHandCursor)
         self._target_btn.clicked.connect(self._show_target_select_popup)
-        select_h.addWidget(self._target_btn, stretch=1)
+        select_h.addWidget(self._target_btn)  # 一番右
         v.addWidget(select_row)
 
         return container
@@ -190,13 +204,13 @@ class RightPanel(QWidget):
     def _set_target_source(self, source_id: int):
         self._target_source_id = source_id
         source_names = self._last_source_args[0]
-        self._target_btn.setText(Path(source_names[source_id]).stem)
+        self._target_lbl.setText(Path(source_names[source_id]).stem)
         self.sig_target_source_changed.emit(source_id)
 
     def reset_target(self):
         """プロジェクト再読み込み/LASインポート時にターゲット選択をクリアする。"""
         self._target_source_id = None
-        self._target_btn.setText("(未選択)")
+        self._target_lbl.clear()  # placeholder "unselected" が表示される
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -319,30 +333,7 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        title_row = QWidget()
-        title_h = QHBoxLayout(title_row)
-        title_h.setContentsMargins(0, 0, 0, 0)
-        title_h.setSpacing(4)
-        title_h.addWidget(_section_label("Remain", "ti-chart-dots-3.svg"), stretch=1)
-        self._remain_threshold_spin = QDoubleSpinBox()
-        self._remain_threshold_spin.setRange(0.0, 1000.0)
-        self._remain_threshold_spin.setDecimals(2)
-        self._remain_threshold_spin.setSingleStep(0.1)
-        self._remain_threshold_spin.setValue(1.0)
-        self._remain_threshold_spin.setSuffix(" m")
-        self._remain_threshold_spin.setFixedWidth(80)
-        self._remain_threshold_spin.setStyleSheet(
-            "background-color: #333; color: #ccc; border: none; padding: 2px;"
-        )
-        title_h.addWidget(self._remain_threshold_spin)
-        self._extract_btn = QPushButton("抽出")
-        self._extract_btn.setCursor(Qt.PointingHandCursor)
-        self._extract_btn.setStyleSheet("background-color: #333; color: #ccc; border: none; padding: 2px 8px;")
-        self._extract_btn.clicked.connect(
-            lambda: self.sig_extract_remain_neighbors_clicked.emit(self._remain_threshold_spin.value())
-        )
-        title_h.addWidget(self._extract_btn)
-        v.addWidget(title_row)
+        v.addWidget(_section_label("Remain", "ti-chart-dots-3.svg"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -384,6 +375,33 @@ class RightPanel(QWidget):
         self._remain_layout.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(self._remain_container)
         v.addWidget(scroll)
+
+        # 範囲指定スピン＋抽出ボタンをセクション最下部の操作行にまとめる。
+        self._remain_threshold_spin = QDoubleSpinBox()
+        self._remain_threshold_spin.setRange(0.0, 1000.0)
+        self._remain_threshold_spin.setDecimals(2)
+        self._remain_threshold_spin.setSingleStep(0.1)
+        self._remain_threshold_spin.setValue(1.0)
+        self._remain_threshold_spin.setSuffix(" m")
+        self._remain_threshold_spin.setFixedWidth(80)
+        self._remain_threshold_spin.setStyleSheet(
+            "background-color: #333; color: #ccc; border: none; padding: 2px;"
+        )
+        self._extract_btn = QPushButton("Extract")
+        self._extract_btn.setFocusPolicy(Qt.NoFocus)  # 左パネルのApply等と同じデフォルトボタンスタイル
+        self._extract_btn.clicked.connect(
+            lambda: self.sig_extract_remain_neighbors_clicked.emit(self._remain_threshold_spin.value())
+        )
+        bottom_row = QWidget()
+        bottom_h = QHBoxLayout(bottom_row)
+        bottom_h.setContentsMargins(2, 2, 2, 0)
+        bottom_h.setSpacing(4)
+        range_lbl = QLabel("Range")
+        range_lbl.setStyleSheet("color: #ccc;")
+        bottom_h.addWidget(range_lbl)                     # 範囲指定の意味を示すラベル
+        bottom_h.addWidget(self._remain_threshold_spin)   # 範囲指定
+        bottom_h.addWidget(self._extract_btn, stretch=1)  # 抽出（残り幅いっぱい）
+        v.addWidget(bottom_row)
 
         return container
 
