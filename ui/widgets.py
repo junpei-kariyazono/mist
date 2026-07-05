@@ -339,7 +339,7 @@ def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatc
     layout.addWidget(name_label, 1)
     if extra_text is not None:
         extra_label = QLabel(extra_text)
-        extra_label.setStyleSheet("color: #888; padding-right: 4px;")
+        extra_label.setStyleSheet("color: #ccc; padding-right: 4px;")
         layout.addWidget(extra_label)
     if on_name_click is not None:
         row.clicked.connect(on_name_click)

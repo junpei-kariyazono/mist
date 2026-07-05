@@ -30,6 +30,9 @@ sig_source_transfer_remain：　ソース行の右クリックメニューから
 sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
 sig_remain_revert       ：　Remain行の右クリックメニューからremain点を未分類に戻す (source_id)
 sig_remain_highlighted  ：　Remain行のハイライト対象を3Dビューに伝える (≥1=ハイライト, -1=解除)
+sig_target_source_changed：　Targetセクションでターゲットに選んだ source_id
+sig_compute_distances_clicked：　Targetセクションの「計算」ボタン押下
+sig_show_distance_table_clicked：　Targetセクションの「詳細」ボタン押下
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
@@ -92,6 +95,9 @@ class RightPanel(QWidget):
     sig_remain_visibility      = pyqtSignal(bool)      # remain点群の表示/非表示（一括）
     sig_remain_revert          = pyqtSignal(int)       # (source_id) remain点を未分類に戻す
     sig_remain_highlighted     = pyqtSignal(int)       # ≥1=ハイライト, -1=解除
+    sig_target_source_changed     = pyqtSignal(int)    # ターゲットに選んだ source_id
+    sig_compute_distances_clicked = pyqtSignal()       # 「計算」ボタン押下
+    sig_show_distance_table_clicked = pyqtSignal()     # 「詳細」ボタン押下
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,6 +106,7 @@ class RightPanel(QWidget):
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._highlighted_remain_source_id: int | None = None
+        self._target_source_id: int | None = None
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
         self._remain_rows: dict[int, QWidget] = {}
@@ -112,12 +119,74 @@ class RightPanel(QWidget):
         layout.setSpacing(6)
         layout.setContentsMargins(8, 8, 8, 8)
 
+        layout.addWidget(self._make_target_section())
+
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self._make_source_section())
         splitter.addWidget(self._make_tree_section())
         splitter.addWidget(self._make_remain_section())
         splitter.setSizes([400, 400, 150])
         layout.addWidget(splitter, stretch=1)
+
+    def _make_target_section(self) -> QWidget:
+        container = QWidget()
+        container.setFixedHeight(78)
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+
+        v.addWidget(_section_label("Target"))
+
+        select_row = QWidget()
+        select_h = QHBoxLayout(select_row)
+        select_h.setContentsMargins(2, 4, 2, 0)
+        self._target_btn = QPushButton("(未選択)")
+        self._target_btn.setCursor(Qt.PointingHandCursor)
+        self._target_btn.clicked.connect(self._show_target_select_popup)
+        select_h.addWidget(self._target_btn, stretch=1)
+        v.addWidget(select_row)
+
+        action_row = QWidget()
+        action_h = QHBoxLayout(action_row)
+        action_h.setContentsMargins(2, 0, 2, 0)
+        action_h.setSpacing(4)
+        self._compute_btn = QPushButton("計算")
+        self._compute_btn.setEnabled(False)
+        self._compute_btn.setCursor(Qt.PointingHandCursor)
+        self._compute_btn.clicked.connect(self.sig_compute_distances_clicked.emit)
+        action_h.addWidget(self._compute_btn)
+        self._details_btn = QPushButton("詳細")
+        self._details_btn.setCursor(Qt.PointingHandCursor)
+        self._details_btn.clicked.connect(self.sig_show_distance_table_clicked.emit)
+        action_h.addWidget(self._details_btn)
+        v.addWidget(action_row)
+
+        return container
+
+    def _show_target_select_popup(self):
+        if self._last_source_args is None:
+            return
+        source_names = self._last_source_args[0]
+        if not source_names:
+            return
+        menu = QMenu(self)
+        for sid in sorted(source_names.keys(), key=lambda s: Path(source_names[s]).stem):
+            action = menu.addAction(Path(source_names[sid]).stem)
+            action.triggered.connect(lambda checked=False, s=sid: self._set_target_source(s))
+        menu.exec_(self._target_btn.mapToGlobal(self._target_btn.rect().bottomLeft()))
+
+    def _set_target_source(self, source_id: int):
+        self._target_source_id = source_id
+        source_names = self._last_source_args[0]
+        self._target_btn.setText(Path(source_names[source_id]).stem)
+        self._compute_btn.setEnabled(True)
+        self.sig_target_source_changed.emit(source_id)
+
+    def reset_target(self):
+        """プロジェクト再読み込み/LASインポート時にターゲット選択をクリアする。"""
+        self._target_source_id = None
+        self._target_btn.setText("(未選択)")
+        self._compute_btn.setEnabled(False)
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -156,7 +225,7 @@ class RightPanel(QWidget):
         h.addWidget(swatch_ph)
         h.addStretch()
         progress_lbl = QLabel("Prog.")
-        progress_lbl.setStyleSheet("color: #888; padding-right: 4px;")
+        progress_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
         h.addWidget(progress_lbl)
         v.addWidget(header)
         v.addWidget(_make_separator())
@@ -251,7 +320,7 @@ class RightPanel(QWidget):
         h.addWidget(legend)
         h.addStretch()
         self._remain_total_lbl = QLabel(_format_point_count(0))
-        self._remain_total_lbl.setStyleSheet("color: #888; padding-right: 4px;")
+        self._remain_total_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
         h.addWidget(self._remain_total_lbl)
         v.addWidget(header)
         v.addWidget(_make_separator())
@@ -361,7 +430,7 @@ class RightPanel(QWidget):
             _stretch_name_label(name_lbl, name)
             row_h.addWidget(name_lbl, 1)
             count_lbl = QLabel(_format_point_count(count))
-            count_lbl.setStyleSheet("color: #888;")
+            count_lbl.setStyleSheet("color: #ccc;")
             row_h.addWidget(count_lbl)
             row.clicked.connect(lambda sid=source_id: self._on_remain_row_clicked(sid))
             row.setContextMenuPolicy(Qt.CustomContextMenu)

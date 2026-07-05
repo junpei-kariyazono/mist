@@ -63,6 +63,8 @@ from PyQt5.QtCore import Qt
 from core.tree_store import TreeStore, REMAIN_ID
 from core.las_io import load_las, save_las
 from core import project_io
+from core.distance import nearest_neighbor_min_distances
+from ui.distance_table_dialog import DistanceTableDialog
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.export_dialog import ExportSelectionDialog
@@ -91,6 +93,8 @@ class MistApp(QMainWindow):
         self._highlighted_tree_id: int | None = None
         self._highlighted_remain_source_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
+        self._target_source_id: int | None = None
+        self._source_distances: dict[int, float] = {}  # source_id -> ターゲットとの最小距離
 
         self._setup_ui()
 
@@ -193,6 +197,9 @@ class MistApp(QMainWindow):
         rp.sig_remain_visibility.connect(self._on_remain_visibility)
         rp.sig_remain_revert.connect(self._on_remain_revert)
         rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
+        rp.sig_target_source_changed.connect(self._on_target_source_changed)
+        rp.sig_compute_distances_clicked.connect(self._on_compute_distances_clicked)
+        rp.sig_show_distance_table_clicked.connect(self._on_show_distance_table_clicked)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -238,8 +245,11 @@ class MistApp(QMainWindow):
 
         self.project_folder = folder
         self._selected = {}
+        self._target_source_id = None
+        self._source_distances = {}
+        self.right_panel.reset_target()
         self._redraw()
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
+        self._refresh_source_panel()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
         self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         self.panel.set_hide_button_enabled(False)
@@ -305,8 +315,11 @@ class MistApp(QMainWindow):
         )
 
         self._selected = {}
+        self._target_source_id = None
+        self._source_distances = {}
+        self.right_panel.reset_target()
         self._redraw()
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
+        self._refresh_source_panel()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
         self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         self.panel.set_hide_button_enabled(False)
@@ -482,13 +495,7 @@ class MistApp(QMainWindow):
             self.store.set_source_visible(source_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self.right_panel.update_sources(
-            self.store.source_names,
-            self.store.source_colors,
-            self.store.unclassified_percent(),
-            self.store.view_state["source_locked"],
-            self.store.view_state["source_visible"],
-        )
+        self._refresh_source_panel()
         self._redraw()
 
     def _on_tree_all_visible(self, visible: bool):
@@ -504,14 +511,75 @@ class MistApp(QMainWindow):
         )
         self._redraw()
 
+    def _refresh_source_panel(self):
+        self.right_panel.update_sources(
+            self.store.source_names,
+            self.store.source_colors,
+            self.store.unclassified_percent(),
+            self.store.view_state["source_locked"],
+            self.store.view_state["source_visible"],
+        )
+
+    def _on_target_source_changed(self, source_id: int):
+        self._target_source_id = source_id
+
+    def _on_compute_distances_clicked(self):
+        if self._target_source_id is None:
+            QMessageBox.warning(self, "警告", "ターゲットSourceを選択してください")
+            return
+        target_id = self._target_source_id
+        others = {sid: xyz for sid, xyz in self.store.sources.items() if sid != target_id}
+        if not others:
+            QMessageBox.information(self, "情報", "比較対象の他のSourceがありません")
+            return
+        progress = QProgressDialog("距離を計算中...", None, 0, len(others), self)
+        progress.setWindowTitle("処理中")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setCancelButton(None)
+
+        def _cb(done, total, source_id):
+            name = self.store.source_names[source_id]
+            progress.setLabelText(f"計算中: {name}  ({done + 1} / {total})")
+            progress.setValue(done)
+            QApplication.processEvents()
+
+        self._source_distances = nearest_neighbor_min_distances(
+            self.store.sources[target_id], others, on_progress=_cb
+        )
+        progress.setValue(len(others))
+        progress.close()
+        self._refresh_source_panel()
+        name = self.store.source_names[target_id]
+        self.panel.set_status(f"{name} を基準に {len(others)} 件のSourceとの距離を計算しました")
+
+    def _on_show_distance_table_clicked(self):
+        if not self.store.sources:
+            QMessageBox.information(self, "情報", "Sourceが読み込まれていません")
+            return
+        unclassified = self.store.unclassified_percent()
+        rows = []
+        for source_id, name in self.store.source_names.items():
+            display_name = Path(name).stem
+            if source_id == self._target_source_id:
+                display_name = f"★ {display_name}"
+            rows.append((
+                source_id,
+                display_name,
+                len(self.store.sources[source_id]),
+                unclassified.get(source_id, 0.0),
+                self._source_distances.get(source_id),
+            ))
+        target_name = (
+            Path(self.store.source_names[self._target_source_id]).stem
+            if self._target_source_id is not None else None
+        )
+        DistanceTableDialog(self, target_name, rows).exec_()
+
     def _on_source_transfer_remain(self, source_id: int):
         count = self.store.transfer_unclassified_to_remain(source_id)
         self._redraw()
-        self.right_panel.update_sources(
-            self.store.source_names, self.store.source_colors,
-            self.store.unclassified_percent(), self.store.view_state["source_locked"],
-            self.store.view_state["source_visible"],
-        )
+        self._refresh_source_panel()
         self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         name = self.store.source_names[source_id]
         pct = self.store.unclassified_percent().get(source_id, 0.0)
@@ -524,11 +592,7 @@ class MistApp(QMainWindow):
     def _on_remain_revert(self, source_id: int):
         count = self.store.revert_remain_to_unclassified(source_id)
         self._redraw()
-        self.right_panel.update_sources(
-            self.store.source_names, self.store.source_colors,
-            self.store.unclassified_percent(), self.store.view_state["source_locked"],
-            self.store.view_state["source_visible"],
-        )
+        self._refresh_source_panel()
         self.right_panel.update_remain(self.store.remain_counts(), self.store.source_names, self.store.view_state["remain_visible"])
         name = self.store.source_names[source_id]
         self.panel.set_status(f"{name}: {count:,} 点をRemainから未分類に戻しました")
@@ -633,7 +697,7 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._redraw()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
+        self._refresh_source_panel()
         self.panel.set_status(f"{name} を作成しました（計{len(self.store.tree_names)}個体）")
 
     def _on_clear_selection(self):
@@ -653,7 +717,7 @@ class MistApp(QMainWindow):
 
     def _on_source_color_changed(self, source_id: int, color: list):
         self.store.set_source_color(source_id, color)
-        self.right_panel.update_sources(self.store.source_names, self.store.source_colors, self.store.unclassified_percent(), self.store.view_state["source_locked"])
+        self._refresh_source_panel()
         self._redraw()
 
     def _on_tree_color_changed(self, tree_id: int, color: list):
