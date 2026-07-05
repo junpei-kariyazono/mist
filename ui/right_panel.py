@@ -53,12 +53,26 @@ from PyQt5.QtWidgets import (
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QColor, QPainter, QPen
 
 from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon, _stretch_name_label
 
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（範囲外）の固定色（main.pyのREMAIN_COLORと一致させる）
 REMAIN_NEAR_COLOR = [1.0, 0.55, 0.0]  # remain（近傍）の固定色（main.pyのREMAIN_NEAR_COLORと一致させる）
+
+
+class _DiagonalSeparator(QWidget):
+    """Remainヘッダーの凡例間に入れる斜めの区切り線。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(10, 16)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor("#666"), 1))
+        w, h = self.width(), self.height()
+        p.drawLine(w - 2, 2, 2, h - 2)  # 右上→左下
 
 
 def _format_point_count(n: int) -> str:
@@ -339,10 +353,12 @@ class RightPanel(QWidget):
         self._remain_near_eye.toggled.connect(self.sig_remain_near_visibility.emit)
         self._remain_eye = _EyeToggle(checked=True)
         self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
-        for eye, color, label in (
-            (self._remain_near_eye, REMAIN_NEAR_COLOR, "近傍"),
-            (self._remain_eye, REMAIN_COLOR, "範囲外"),
-        ):
+        for i, (eye, color, label) in enumerate((
+            (self._remain_near_eye, REMAIN_NEAR_COLOR, "Near"),
+            (self._remain_eye, REMAIN_COLOR, "Far"),
+        )):
+            if i > 0:
+                h.addWidget(_DiagonalSeparator())  # 近傍と範囲外の間に斜め区切り線
             h.addWidget(eye)
             legend = QWidget()
             legend.setFixedSize(10, 10)
