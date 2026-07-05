@@ -31,9 +31,8 @@ MistApp._on_height_range_preview：　高さクリップスライダー操作中
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
 MistApp._on_source_transfer_remain：　ソースの未分類点をすべてremainへ変換
-MistApp._on_remain_visibility：　remain（範囲外）点群の表示/非表示を一括切り替え
-MistApp._on_remain_near_visibility：　remain（近傍）点群の表示/非表示を一括切り替え
-MistApp._on_remain_revert    ：　ソースのremain点（近傍/範囲外）をすべて未分類に戻す
+MistApp._on_remain_visibility：　remain点群の表示/非表示を一括切り替え
+MistApp._on_remain_revert    ：　ソースのremain点をすべて未分類に戻す
 MistApp._on_remain_highlighted：　Remain行のハイライト対象を3Dビューに反映
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
@@ -61,10 +60,10 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from core.tree_store import TreeStore, REMAIN_ID, REMAIN_NEAR_ID
+from core.tree_store import TreeStore, REMAIN_ID
 from core.las_io import load_las, save_las
 from core import project_io
-from core.distance import nearest_neighbor_min_distances, classify_by_distance
+from core.distance import nearest_neighbor_min_distances
 from ui.distance_table_dialog import DistanceTableDialog
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
@@ -75,8 +74,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
-REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー、範囲外）
-REMAIN_NEAR_COLOR = [1.0, 0.55, 0.0]  # 抽出で近傍と判定されたremain点の色（オレンジ）
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
 MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
@@ -197,12 +195,10 @@ class MistApp(QMainWindow):
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
         rp.sig_source_transfer_remain.connect(self._on_source_transfer_remain)
         rp.sig_remain_visibility.connect(self._on_remain_visibility)
-        rp.sig_remain_near_visibility.connect(self._on_remain_near_visibility)
         rp.sig_remain_revert.connect(self._on_remain_revert)
         rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
         rp.sig_target_source_changed.connect(self._on_target_source_changed)
         rp.sig_show_distance_table_clicked.connect(self._on_show_distance_table_clicked)
-        rp.sig_extract_remain_neighbors_clicked.connect(self._on_extract_remain_neighbors_clicked)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -360,16 +356,10 @@ class MistApp(QMainWindow):
             QMessageBox.warning(self, "警告", "出力可能な点群がありません")
             return
 
-        far_counts = self.store.remain_counts()
-        near_counts = self.store.remain_near_counts()
-        combined_remain_counts = {
-            sid: far_counts.get(sid, 0) + near_counts.get(sid, 0)
-            for sid in set(far_counts) | set(near_counts)
-        }
         selection = ExportSelectionDialog.get_selected_ids(
             self, self.store.source_names, self.store.source_colors,
             self.store.tree_names, self.store.tree_colors,
-            combined_remain_counts,
+            self.store.remain_counts(),
         )
         if selection is None:
             return
@@ -412,26 +402,19 @@ class MistApp(QMainWindow):
                 n_trees += 1
 
         n_remain = 0
-        n_remain_near = 0
         if selected_remain_source_ids:
             for source_id in selected_remain_source_ids:
                 assignments = self.store.tree_assignments[source_id]
                 name = Path(self.store.source_names[source_id]).stem
-                far_idx = np.where(assignments == REMAIN_ID)[0]
-                if len(far_idx) > 0:
+                idx = np.where(assignments == REMAIN_ID)[0]
+                if len(idx) > 0:
                     remain_dir = folder / "remain"
                     remain_dir.mkdir(exist_ok=True)
-                    save_las(remain_dir / f"{name}.las", self.store.sources[source_id][far_idx])
+                    save_las(remain_dir / f"{name}.las", self.store.sources[source_id][idx])
                     n_remain += 1
-                near_idx = np.where(assignments == REMAIN_NEAR_ID)[0]
-                if len(near_idx) > 0:
-                    near_dir = folder / "remain_near"
-                    near_dir.mkdir(exist_ok=True)
-                    save_las(near_dir / f"{name}.las", self.store.sources[source_id][near_idx])
-                    n_remain_near += 1
 
         self.panel.set_status(
-            f"{n_sources} ソース・{n_trees} 個体・{n_remain} remain・{n_remain_near} remain(近傍)をLAS出力しました: {folder}"
+            f"{n_sources} ソース・{n_trees} 個体・{n_remain} remainをLAS出力しました: {folder}"
         )
 
     # ──────────────────────────────────────
@@ -443,9 +426,8 @@ class MistApp(QMainWindow):
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
-        - remain(REMAIN_ID/REMAIN_NEAR_ID)かつ非選択・ハイライト中 → remain:<source_id>（白、近傍/範囲外まとめて）
-        - remain かつ非選択・非ハイライト → tree_assignmentsの値で近傍/範囲外に分割し
-          remain_near:<source_id>（REMAIN_NEAR_ID、オレンジ）/ remain_far:<source_id>（REMAIN_ID、グレー）
+        - remain(REMAIN_ID)かつ非選択・ハイライト中 → remain:<source_id>（白）
+        - remain かつ非選択・非ハイライト → remain_far:<source_id>（REMAIN_ID、グレー）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
 
         描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
@@ -480,7 +462,7 @@ class MistApp(QMainWindow):
                 if len(idx) > 0:
                     tree_parts.setdefault(tree_id, []).append(self.store.sources[source_id][idx])
 
-            remain_idx = non_sel[(non_sel_ids == REMAIN_ID) | (non_sel_ids == REMAIN_NEAR_ID)]
+            remain_idx = non_sel[non_sel_ids == REMAIN_ID]
             if len(remain_idx) > 0:
                 remain_parts[source_id] = remain_idx
 
@@ -493,16 +475,8 @@ class MistApp(QMainWindow):
 
         for source_id, remain_idx in remain_parts.items():
             src_xyz = self.store.sources[source_id]
-            if source_id == self._highlighted_remain_source_id:
-                self.scene.set_layer(f"remain:{source_id}", src_xyz[remain_idx][::step], HIGHLIGHT_COLOR, point_size=POINT_SIZE)
-                continue
-            sub_ids = self.store.tree_assignments[source_id][remain_idx]
-            near_idx = remain_idx[sub_ids == REMAIN_NEAR_ID]
-            far_idx = remain_idx[sub_ids == REMAIN_ID]
-            if len(near_idx) > 0:
-                self.scene.set_layer(f"remain_near:{source_id}", src_xyz[near_idx][::step], REMAIN_NEAR_COLOR, point_size=POINT_SIZE)
-            if len(far_idx) > 0:
-                self.scene.set_layer(f"remain_far:{source_id}", src_xyz[far_idx][::step], REMAIN_COLOR, point_size=POINT_SIZE)
+            color = HIGHLIGHT_COLOR if source_id == self._highlighted_remain_source_id else REMAIN_COLOR
+            self.scene.set_layer(f"remain_far:{source_id}", src_xyz[remain_idx][::step], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -550,10 +524,8 @@ class MistApp(QMainWindow):
     def _refresh_remain_panel(self):
         self.right_panel.update_remain(
             self.store.remain_counts(),
-            self.store.remain_near_counts(),
             self.store.source_names,
             self.store.view_state["remain_visible"],
-            self.store.view_state["remain_near_visible"],
         )
 
     def _on_target_source_changed(self, source_id: int):
@@ -633,57 +605,6 @@ class MistApp(QMainWindow):
         dialog.sig_compute_clicked.connect(_on_compute)
         dialog.exec_()
 
-    def _on_extract_remain_neighbors_clicked(self, threshold: float):
-        """ターゲットSourceの近傍○○m以内のRemain点を近傍(REMAIN_NEAR_ID)/範囲外(REMAIN_ID)に再分類する。
-
-        判定対象は全ソース（ターゲット自身を含む）の現在のRemain点（範囲外・近傍を問わず
-        tree_assignments が REMAIN_ID または REMAIN_NEAR_ID、可視/ロック状態は無視）。選択状態
-        (self._selected)には触れない。TreeStore.apply_remain_near が tree_assignments を冪等に
-        書き換える（しきい値変更のたびにRemainプール全体を再分類）。_redraw()がその値を見て
-        remain_near:<source_id>（オレンジ）とremain_far:<source_id>（グレー）に分けて描画する。
-        """
-        if self._target_source_id is None:
-            QMessageBox.warning(self, "警告", "ターゲットを選択してください")
-            return
-        target_id = self._target_source_id
-        target_xyz = self.store.sources[target_id]
-
-        remain_idx_by_source = {
-            sid: np.where(
-                (self.store.tree_assignments[sid] == REMAIN_ID)
-                | (self.store.tree_assignments[sid] == REMAIN_NEAR_ID)
-            )[0]
-            for sid in self.store.sources
-        }
-        remain_xyz_by_source = {sid: self.store.sources[sid][idx] for sid, idx in remain_idx_by_source.items()}
-        if not any(len(xyz) > 0 for xyz in remain_xyz_by_source.values()):
-            QMessageBox.information(self, "情報", "Remain点がありません")
-            return
-
-        dlg = self._show_busy("Remainから抽出中...")
-        near_mask_by_source = classify_by_distance(target_xyz, remain_xyz_by_source, threshold)
-
-        full_near_mask_by_source: dict[int, np.ndarray] = {}
-        n_near = 0
-        n_far = 0
-        for sid, mask in near_mask_by_source.items():
-            idx = remain_idx_by_source[sid]
-            n_near += int(mask.sum())
-            n_far += len(idx) - int(mask.sum())
-            full_mask = np.zeros(len(self.store.sources[sid]), dtype=bool)
-            full_mask[idx] = mask
-            full_near_mask_by_source[sid] = full_mask
-
-        self.store.apply_remain_near(full_near_mask_by_source)
-        self._refresh_remain_panel()
-        self._redraw()
-        dlg.close()
-
-        source_name = Path(self.store.source_names[target_id]).stem
-        self.panel.set_status(
-            f"{source_name} から {threshold:g}m 以内のRemain点を近傍 {n_near:,} 点／範囲外 {n_far:,} 点に分類しました"
-        )
-
     def _on_source_transfer_remain(self, source_id: int):
         count = self.store.transfer_unclassified_to_remain(source_id)
         self._redraw()
@@ -695,10 +616,6 @@ class MistApp(QMainWindow):
 
     def _on_remain_visibility(self, visible: bool):
         self.store.set_remain_visible(visible)
-        self._redraw()
-
-    def _on_remain_near_visibility(self, visible: bool):
-        self.store.set_remain_near_visible(visible)
         self._redraw()
 
     def _on_remain_revert(self, source_id: int):
@@ -984,10 +901,6 @@ class MistApp(QMainWindow):
             self._highlighted_tree_id = None
         elif aid == REMAIN_ID:
             text = f"remain / {self.store.source_names[best_source_id]}"
-            self._highlighted_source_id = None
-            self._highlighted_tree_id = None
-        elif aid == REMAIN_NEAR_ID:
-            text = f"remain(近傍) / {self.store.source_names[best_source_id]}"
             self._highlighted_source_id = None
             self._highlighted_tree_id = None
         else:
