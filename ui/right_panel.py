@@ -27,7 +27,8 @@ sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, vi
 sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
 sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
 sig_source_transfer_remain：　ソース行の右クリックメニューから未分類点をremainへ移動 (source_id)
-sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
+sig_remain_visibility   ：　remain（範囲外）点群の表示/非表示を一括切り替え (visible)
+sig_remain_near_visibility：　remain（近傍）点群の表示/非表示を一括切り替え (visible)
 sig_remain_revert       ：　Remain行の右クリックメニューからremain点を未分類に戻す (source_id)
 sig_remain_highlighted  ：　Remain行のハイライト対象を3Dビューに伝える (≥1=ハイライト, -1=解除)
 sig_target_source_changed：　Targetセクションでターゲットに選んだ source_id（Targetは常にSource）
@@ -38,7 +39,7 @@ sig_extract_remain_neighbors_clicked：　Remainセクションの「抽出」�
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
 RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
-RightPanel.update_remain   ：　Remainセクション（ソース別件数の内訳+一括表示トグル）を再構築
+RightPanel.update_remain   ：　Remainセクション（ソース別の近傍/範囲外件数の内訳+一括表示トグル×2）を再構築
 RightPanel.set_highlight   ：　外部（Identify）からハイライト対象を設定し行背景を同期
 """
 
@@ -104,7 +105,8 @@ class RightPanel(QWidget):
     sig_source_all_visible    = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_source_transfer_remain = pyqtSignal(int)       # (source_id) 未分類点をremainへ移動
-    sig_remain_visibility      = pyqtSignal(bool)      # remain点群の表示/非表示（一括）
+    sig_remain_visibility      = pyqtSignal(bool)      # remain（範囲外）点群の表示/非表示（一括）
+    sig_remain_near_visibility = pyqtSignal(bool)      # remain（近傍）点群の表示/非表示（一括）
     sig_remain_revert          = pyqtSignal(int)       # (source_id) remain点を未分類に戻す
     sig_remain_highlighted     = pyqtSignal(int)       # ≥1=ハイライト, -1=解除
     sig_target_source_changed     = pyqtSignal(int)    # ターゲットに選んだ source_id
@@ -335,10 +337,16 @@ class RightPanel(QWidget):
         h = QHBoxLayout(header)
         h.setContentsMargins(2, 0, 0, 0)
         h.setSpacing(4)
+        # 近傍(-2)/範囲外(-1)それぞれに独立した表示トグルを置く。
+        self._remain_near_eye = _EyeToggle(checked=True)
+        self._remain_near_eye.toggled.connect(self.sig_remain_near_visibility.emit)
         self._remain_eye = _EyeToggle(checked=True)
         self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
-        h.addWidget(self._remain_eye)
-        for color, label in ((REMAIN_NEAR_COLOR, "近傍"), (REMAIN_COLOR, "範囲外")):
+        for eye, color, label in (
+            (self._remain_near_eye, REMAIN_NEAR_COLOR, "近傍"),
+            (self._remain_eye, REMAIN_COLOR, "範囲外"),
+        ):
+            h.addWidget(eye)
             legend = QWidget()
             legend.setFixedSize(10, 10)
             r, g, b = (int(c * 255) for c in color)
@@ -442,15 +450,19 @@ class RightPanel(QWidget):
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
         self._tree_layout.addStretch()
 
-    def update_remain(self, remain_counts: dict[int, int], source_names: dict[int, str], visible: bool):
-        """Remainセクション（ソース別件数の内訳、クリックでハイライト+メニュー）を再構築する。"""
+    def update_remain(self, remain_counts: dict[int, int], remain_near_counts: dict[int, int],
+                      source_names: dict[int, str], visible: bool, near_visible: bool):
+        """Remainセクション（ソース別の近傍/範囲外件数、クリックでハイライト+メニュー）を再構築する。"""
         _clear_layout(self._remain_layout)
         self._remain_rows = {}
         total = 0
-        for source_id, count in remain_counts.items():
-            if count <= 0:
+        source_ids = sorted(set(remain_counts) | set(remain_near_counts))
+        for source_id in source_ids:
+            far = remain_counts.get(source_id, 0)
+            near = remain_near_counts.get(source_id, 0)
+            if far + near <= 0:
                 continue
-            total += count
+            total += far + near
             name = Path(source_names.get(source_id, str(source_id))).stem
             row = _ClickableRow()
             row_h = QHBoxLayout(row)
@@ -458,9 +470,16 @@ class RightPanel(QWidget):
             name_lbl = QLabel(name)
             _stretch_name_label(name_lbl, name)
             row_h.addWidget(name_lbl, 1)
-            count_lbl = QLabel(_format_point_count(count))
-            count_lbl.setStyleSheet("color: #ccc;")
-            row_h.addWidget(count_lbl)
+            near_lbl = QLabel(_format_point_count(near))
+            nr, ng, nb = (int(c * 255) for c in REMAIN_NEAR_COLOR)
+            near_lbl.setStyleSheet(f"color: rgb({nr},{ng},{nb});")
+            row_h.addWidget(near_lbl)
+            slash_lbl = QLabel("/")
+            slash_lbl.setStyleSheet("color: #777;")
+            row_h.addWidget(slash_lbl)
+            far_lbl = QLabel(_format_point_count(far))
+            far_lbl.setStyleSheet("color: #ccc;")
+            row_h.addWidget(far_lbl)
             row.clicked.connect(lambda sid=source_id: self._on_remain_row_clicked(sid))
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(
@@ -471,9 +490,10 @@ class RightPanel(QWidget):
         self._remain_layout.addStretch()
         self._remain_total_lbl.setText(_format_point_count(total))
         self._apply_row_highlight(self._remain_rows, self._highlighted_remain_source_id)
-        self._remain_eye.blockSignals(True)
-        self._remain_eye.setChecked(visible)
-        self._remain_eye.blockSignals(False)
+        for eye, checked in ((self._remain_eye, visible), (self._remain_near_eye, near_visible)):
+            eye.blockSignals(True)
+            eye.setChecked(checked)
+            eye.blockSignals(False)
 
     def _show_source_context_menu(self, row: QWidget, pos, source_id: int, unclassified_pct: float):
         # どのソースに対するメニューか分かるよう、開く前にハイライトをこの行へ移動する

@@ -16,7 +16,9 @@ tree_names : dict[int, str]
 
 tree_assignments : dict[int, np.ndarray]
     source_id -> sources と同じ長さのint32配列。各点がどの個体に属するかを示す
-    （0=未分類、REMAIN_ID(-1)=remain＝意図的に捨てた点、n>0=個体nに属する）。
+    （0=未分類、REMAIN_ID(-1)=remain（範囲外）＝意図的に捨てた点、
+    REMAIN_NEAR_ID(-2)=remain（近傍）＝抽出でターゲット近傍と判定されたRemain点、
+    n>0=個体nに属する）。
 
 source_colors : dict[int, list[float]]
     source_id -> RGB色（add_source時にPALETTE_COLORSからid順に割り当て）。保存はしない
@@ -52,9 +54,12 @@ view_state:
         clip_indices/tree_visible/source_visibleとは独立した追加フィルタとして
         visible_indices にAND条件で適用される。
     remain_visible  : bool                              └─ feeds visible_indices
-        remain（tree_assignments==REMAIN_ID）点群の表示/非表示。source_visible/tree_visibleと
-        異なりid別ではなく単一フラグ（全ソース横断で一括）。専用のロック概念は持たない
-        （表示中なら常にselectable_indicesにも含まれる）。
+        remain（範囲外、tree_assignments==REMAIN_ID）点群の表示/非表示。source_visible/
+        tree_visibleと異なりid別ではなく単一フラグ（全ソース横断で一括）。専用のロック概念は
+        持たない（表示中なら常にselectable_indicesにも含まれる）。
+    remain_near_visible : bool                          └─ feeds visible_indices
+        remain（近傍、tree_assignments==REMAIN_NEAR_ID）点群の表示/非表示。remain_visibleと
+        独立した単一フラグ（全ソース横断で一括）。同様にロック概念なし。
     selectable_indices : dict[int, np.ndarray]         ★ 二次アウトプット
         ポリゴン選択の対象にできる点のインデックス。visible_indices を
         source_locked / tree_locked でさらに絞り込んだ結果で、
@@ -137,9 +142,12 @@ set_source_color       ：　source_colors[source_id]を手動で変更する
 set_tree_color         ：　tree_colors[tree_id]を手動で変更する
 unclassified_percent   ：　各ソースの未分類点(tree_assignments==0)が占める割合(%)を返す
 transfer_unclassified_to_remain：　指定ソースの未分類点(==0)をすべてremain(REMAIN_ID)に変換する
-revert_remain_to_unclassified：　指定ソースのremain点(==REMAIN_ID)をすべて未分類(0)に戻す
-set_remain_visible     ：　remain点群の表示/非表示を切り替え、visible_indicesを再計算
-remain_counts          ：　各ソースのremain点(tree_assignments==REMAIN_ID)の件数を返す
+revert_remain_to_unclassified：　指定ソースのremain点(==REMAIN_ID/REMAIN_NEAR_ID)をすべて未分類(0)に戻す
+apply_remain_near      ：　各ソースのRemain点を近傍(REMAIN_NEAR_ID)/範囲外(REMAIN_ID)に冪等に再分類する
+set_remain_visible     ：　remain（範囲外）点群の表示/非表示を切り替え、visible_indicesを再計算
+set_remain_near_visible：　remain（近傍）点群の表示/非表示を切り替え、visible_indicesを再計算
+remain_counts          ：　各ソースのremain（範囲外）点(tree_assignments==REMAIN_ID)の件数を返す
+remain_near_counts     ：　各ソースのremain（近傍）点(tree_assignments==REMAIN_NEAR_ID)の件数を返す
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_view_flag         ：　view_state["tree_visible"/"source_visible"/"tree_locked"/"source_locked"]の1エントリを設定し、visible_indices/selectable_indicesを再計算する
@@ -152,7 +160,8 @@ from collections import deque
 import numpy as np
 
 
-REMAIN_ID = -1  # 意図的に捨てた点（noise/floating）を示す特殊な個体ID
+REMAIN_ID = -1       # 意図的に捨てた点（noise/floating、範囲外）を示す特殊な個体ID
+REMAIN_NEAR_ID = -2  # 抽出でターゲット近傍と判定されたRemain点を示す第二の特殊ID
 
 
 PALETTE_COLORS: list[list[float]] = [
@@ -191,7 +200,8 @@ class TreeStore:
             "source_visible": {},     #   └─ feeds visible: source_id -> 表示/非表示
             "tree_visible": {},       #   └─ feeds visible: tree_id -> 表示/非表示
             "height_range": None,     #   └─ feeds visible: (z_min, z_max) | None
-            "remain_visible": True,   #   └─ feeds visible: remain点群の表示/非表示（一括）
+            "remain_visible": True,   #   └─ feeds visible: remain(範囲外/-1)点群の表示/非表示（一括）
+            "remain_near_visible": True,  # └─ feeds visible: remain近傍(-2)点群の表示/非表示（一括）
             "selectable_indices": {},  # ★二次アウトプット: visible_indices + lock flags から導出（都度更新）
             "source_locked": {},      #   └─ feeds selectable: source_id -> ロック中か
             "tree_locked": {},        #   └─ feeds selectable: tree_id -> ロック中か
@@ -231,8 +241,13 @@ class TreeStore:
         self._update_visible_indices()
 
     def set_remain_visible(self, visible: bool):
-        """remain点群（tree_assignments==REMAIN_ID）の表示/非表示を一括で切り替える。"""
+        """remain（範囲外）点群（tree_assignments==REMAIN_ID）の表示/非表示を一括で切り替える。"""
         self.view_state["remain_visible"] = visible
+        self._update_visible_indices()
+
+    def set_remain_near_visible(self, visible: bool):
+        """remain近傍点群（tree_assignments==REMAIN_NEAR_ID）の表示/非表示を一括で切り替える。"""
+        self.view_state["remain_near_visible"] = visible
         self._update_visible_indices()
 
     # ──────────────────────────────────────
@@ -272,6 +287,8 @@ class TreeStore:
                     mask |= (ids == tree_id)
             if self.view_state.get("remain_visible", True):
                 mask |= (ids == REMAIN_ID)
+            if self.view_state.get("remain_near_visible", True):
+                mask |= (ids == REMAIN_NEAR_ID)
             if height_range is not None:
                 z = self.sources[source_id][clip, 2]
                 mask &= (z >= height_range[0]) & (z <= height_range[1])
@@ -400,21 +417,45 @@ class TreeStore:
         return count
 
     def revert_remain_to_unclassified(self, source_id: int) -> int:
-        """指定ソースのremain点(==REMAIN_ID)をすべて未分類(0)に戻す。変換した点数を返す。
+        """指定ソースのremain点(範囲外==REMAIN_ID / 近傍==REMAIN_NEAR_ID)をすべて未分類(0)に
+        戻す。変換した点数を返す。
 
-        transfer_unclassified_to_remainの逆操作。clip_indicesは変更しない。
+        transfer_unclassified_to_remainの逆操作（近傍抽出結果もまとめて戻す）。
+        clip_indicesは変更しない。
         """
         assignments = self.tree_assignments[source_id]
-        mask = assignments == REMAIN_ID
+        mask = (assignments == REMAIN_ID) | (assignments == REMAIN_NEAR_ID)
         count = int(np.count_nonzero(mask))
         if count > 0:
             assignments[mask] = 0
             self._update_visible_indices()
         return count
 
+    def apply_remain_near(self, near_mask_by_source: dict[int, np.ndarray]):
+        """各ソースの現在のRemain点(範囲外/近傍を問わず == REMAIN_ID or REMAIN_NEAR_ID)を、
+        near_mask に従って近傍(REMAIN_NEAR_ID)/範囲外(REMAIN_ID)に再分類する。
+
+        near_mask_by_source は source_id -> sources[source_id] と同じ長さのbool配列
+        （Trueが近傍）。しきい値変更のたびに冪等に呼べるよう、Remainプール全体を
+        毎回作り直す（積み増しではない）。最後にvisible_indicesを再計算する。
+        """
+        for source_id, near_mask in near_mask_by_source.items():
+            assignments = self.tree_assignments[source_id]
+            remain_mask = (assignments == REMAIN_ID) | (assignments == REMAIN_NEAR_ID)
+            assignments[remain_mask & near_mask] = REMAIN_NEAR_ID
+            assignments[remain_mask & ~near_mask] = REMAIN_ID
+        self._update_visible_indices()
+
     def remain_counts(self) -> dict[int, int]:
-        """各ソースについて、remain点(tree_assignments==REMAIN_ID)の件数を返す。"""
+        """各ソースについて、remain（範囲外）点(tree_assignments==REMAIN_ID)の件数を返す。"""
         return {
             source_id: int(np.count_nonzero(assignments == REMAIN_ID))
+            for source_id, assignments in self.tree_assignments.items()
+        }
+
+    def remain_near_counts(self) -> dict[int, int]:
+        """各ソースについて、remain近傍点(tree_assignments==REMAIN_NEAR_ID)の件数を返す。"""
+        return {
+            source_id: int(np.count_nonzero(assignments == REMAIN_NEAR_ID))
             for source_id, assignments in self.tree_assignments.items()
         }
