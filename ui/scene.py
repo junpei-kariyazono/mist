@@ -132,7 +132,7 @@ class PointCloudScene:
             "border: 1px solid #888;"
             "border-radius: 4px;"
             "padding: 2px 6px;"
-            "font-size: 13px;"
+            "font-size: 10pt;"
             "font-weight: bold;"
         )
         self._pick_label.setAttribute(Qt.WA_TransparentForMouseEvents)

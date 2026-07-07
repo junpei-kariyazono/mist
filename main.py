@@ -1000,8 +1000,17 @@ def _points_in_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
 
 
 def main():
+    # High-DPIスケーリングを有効化（QApplication生成前に設定する必要がある）。
+    # 環境ごとのディスプレイ拡大率の違いによるフォントサイズのばらつきを揃える。
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    # 既定フォントのポイントサイズを底上げ（フォント種類は環境の既定を維持）。
+    # px指定と違いptは論理DPI基準なので、環境間で物理サイズが揃う。
+    _font = app.font()
+    _font.setPointSize(10)   # 従来の既定(約9pt)より一段大きく
+    app.setFont(_font)
     window = MistApp()
     window.show()
 
