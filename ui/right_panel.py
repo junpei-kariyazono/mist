@@ -129,7 +129,7 @@ class RightPanel(QWidget):
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
         self._remain_rows: dict[int, QWidget] = {}
-        self._source_sort_mode: str = "name"  # "name" or "progress"
+        self._source_sort_mode: str = "name"  # "name" / "progress" / "distance"
         self._last_source_args: tuple | None = None
         self._setup_ui()
 
@@ -216,6 +216,9 @@ class RightPanel(QWidget):
         progress_action = menu.addAction("Prog.")
         progress_action.setCheckable(True)
         progress_action.setChecked(self._source_sort_mode == "progress")
+        distance_action = menu.addAction("Dist.")
+        distance_action.setCheckable(True)
+        distance_action.setChecked(self._source_sort_mode == "distance")
 
         def _select(mode: str):
             if self._source_sort_mode != mode:
@@ -225,6 +228,7 @@ class RightPanel(QWidget):
 
         name_action.triggered.connect(lambda: _select("name"))
         progress_action.triggered.connect(lambda: _select("progress"))
+        distance_action.triggered.connect(lambda: _select("distance"))
         menu.exec_(self._source_sort_btn.mapToGlobal(self._source_sort_btn.rect().bottomLeft()))
 
     def _make_tree_section(self) -> QWidget:
@@ -310,14 +314,21 @@ class RightPanel(QWidget):
 
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool],
-                        source_visible: dict[int, bool] | None = None):
-        self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked, source_visible)
+                        source_visible: dict[int, bool] | None = None,
+                        distances: dict[int, float] | None = None):
+        self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked,
+                                   source_visible, distances)
         _clear_layout(self._source_layout)
         self._source_rows = {}
         if self._source_sort_mode == "progress":
             ordered_ids = sorted(
                 source_names.keys(),
                 key=lambda sid: unclassified_pct.get(sid, 0), reverse=True,
+            )
+        elif self._source_sort_mode == "distance":
+            ordered_ids = sorted(
+                source_names.keys(),
+                key=lambda sid: (distances or {}).get(sid, float("inf")),
             )
         else:
             ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem)

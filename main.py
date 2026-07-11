@@ -524,6 +524,7 @@ class MistApp(QMainWindow):
             self.store.unclassified_percent(),
             self.store.view_state["source_locked"],
             self.store.view_state["source_visible"],
+            self._source_distances,
         )
 
     def _refresh_remain_panel(self):
