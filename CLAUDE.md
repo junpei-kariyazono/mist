@@ -146,7 +146,9 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   part of an individual. (There is no "include"/keep-outside primitive — "keep only the
   selection" is achieved as Invert→Hide in the UI.)
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — feeds `visible_indices` (Undo).
-  Snapshots of `clip_indices`, pushed by `clip_by_indices_exclude`.
+  **Deltas, not snapshots**: each entry is `{source_id: removed_indices}` (only the indices that
+  Hide actually removed from `clip_indices`), pushed by `clip_by_indices_exclude` — so history
+  memory scales with selection size, not source size. `undo_clip` re-adds the popped delta.
   `create_tree()` clears this deque (you cannot Undo past an individual-creation point — kept
   simple deliberately).
 - `TreeStore.view_state["source_visible"]: dict[int, bool]` — feeds `visible_indices`.
@@ -194,16 +196,25 @@ touching selection logic:
    - Reads `TreeStore.view_state["selectable_indices"]` to get the current candidate point set
      (unclassified points from visible, unlocked sources + points belonging to visible, unlocked
      individuals).
-   - Projects each source's candidate xyz to screen space via `PointCloudScene.world_to_screen`
-     (uses Vispy's actual `node_transform`, not a hand-rolled MVP matrix — this was a deliberate
-     fix for selection drift caused by camera angle/FOV math).
-   - Runs `_points_in_polygon` (ray casting) in screen space and accumulates hits into
-     `self._selected` via `np.union1d` (so multiple polygons add to the selection instead of
-     replacing it).
+   - Fetches the composed scene→canvas homogeneous matrix once via
+     `PointCloudScene.screen_projection_matrix()` and validates it against Vispy's actual chain
+     transform on a ≤1024-point sample (`verify_projection_matrix`); on mismatch it falls back to
+     the per-source `world_to_screen` path. (Never hand-roll MVP math here — a hand-rolled matrix
+     once caused selection drift; the sample check exists to keep the single-matmul fast path
+     honest against Vispy.)
+   - Runs `_select_in_polygon` (module-level helper in `main.py`): chunked (2M-point) gather +
+     single matmul projection, drops behind-camera points (`w <= 0`), prefilters by the polygon's
+     screen bbox, then ray-casts (`_points_in_polygon`) only the bbox survivors.
+   - Accumulates hits into `self._selected` — a **per-source bool mask** of full source length
+     (`mask[indices[inside]] = True`), so multiple polygons add to the selection with no sorting.
+     Invariant: only masks with ≥1 True are stored, so `if not self._selected:` means "no
+     selection". `_selected_as_indices()` converts masks to index arrays at the TreeStore API
+     boundary (Hide, Create Tree); `_selection_count()` sums mask bits for status text.
    - Calls `MistApp._redraw()` to re-render.
 4. "Hide" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
-   removes the selected indices from `clip_indices` (snapshotting prior state onto
-   `clip_history` for Undo, then recomputing `visible_indices`) → `_redraw()`.
+   removes the selected indices from `clip_indices` via a scatter mask (no sorting; pushes only
+   the **removed-index delta** onto `clip_history` for Undo, then recomputes `visible_indices`)
+   → `_redraw()`.
    `tree_assignments` is never touched by this, so hiding part of an already-segmented
    individual just hides those points without losing their assignment. Because locked
    sources/individuals are excluded from `selectable_indices`, their points can never be in the
@@ -211,12 +222,14 @@ touching selection logic:
    with no special-case code. This is the **only** clip primitive (there is no keep-outside
    operation).
 5. "Invert" → `MistApp._on_invert_selection` rebuilds `self._selected` as
-   `selectable_indices` minus the current selection (per source), so locked/hidden/
+   `selectable_indices` minus the current selection (per source, as mask ops:
+   scatter `selectable` into a fresh mask then `&= ~old`), so locked/hidden/
    already-selected points are excluded from the result. It does not touch `clip_indices` (it
    only changes which points are selected) → `_redraw()`. "Keep only the selection" (the old
    "Keep In") is therefore done as **Invert then Hide**.
 6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — `clip_by_indices_exclude`
-   pushes onto the `clip_history` deque, so Undo unwinds the last Hide.
+   pushes the removed-index delta onto the `clip_history` deque; `undo_clip` re-adds that delta
+   to `clip_indices` (keep-mask + `flatnonzero`), so Undo unwinds the last Hide.
 
 ### Individual (tree) creation flow
 
@@ -453,12 +466,13 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
-To keep the 3D view responsive on large clouds, `_redraw()` decimates by a uniform stride: if the
-total visible point count exceeds `MAX_DISPLAY_POINTS` (2,000,000), each
-`src:`/`tree:`/`remain_far:` layer's xyz is sliced `[::step]` with
-`step = ceil(total / MAX_DISPLAY_POINTS)`. This is **display-only** —
-selection, clipping, and export all read full-resolution `store.sources`, so the thinning never
-affects results. The `sel` layer is never decimated.
+All layers are drawn at full resolution (an earlier `MAX_DISPLAY_POINTS` stride decimation was
+removed — it only thinned the final GPU upload while every CPU pass still ran full-res, so it
+had no perceptible effect). Per source, `_redraw` buckets `visible_indices` by assignment id in
+one pass (stable `argsort` + `np.unique(return_index=True)` — no per-tree full scans) and
+subtracts the selection with mask indexing, not `setdiff1d`. If GPU-side rendering itself proves
+to be a bottleneck on very large clouds, reintroduce a display budget as a separate, documented
+design — do not bolt `[::step]` back onto the gathers.
 
 `clear_all_layers()` / `set_layer()` are the only ways layers should be manipulated; don't reach
 into `_markers` directly from `main.py`. The rotation-pivot gizmo (`_center_marker` + axis lines +
@@ -483,11 +497,17 @@ again on mouse release and during polygon/center-pick mode.
 `PointCloudScene.world_to_screen(world_pts)` returns `(canvas_xy, valid)`, not just `canvas_xy`:
 perspective projection gives points behind the camera a negative homogeneous W, and dividing by a
 negative W flips the projected position into the visible screen rect, which used to let
-behind-camera points get falsely picked up. `valid` is `True` only where `W > 0`; all three callers
-— `MistApp._on_polygon_selected` (polygon hit-test), `_on_center_pick` (pivot pick), and
+behind-camera points get falsely picked up. `valid` is `True` only where `W > 0`; all callers
+— `MistApp._on_polygon_selected` (polygon hit-test, via `_select_in_polygon`'s equivalent `w > 0`
+check), `_on_center_pick` (pivot pick), and
 `_on_identify_pick` (identify pick) — AND/mask their candidate points with `valid` (or set their
 distance to `inf` where invalid) before taking the nearest/inside match, so points currently
 outside the camera's forward view can no longer be selected, picked, or identified.
+
+Internally `world_to_screen` projects with the composed 4×4 matrix from
+`screen_projection_matrix()` (one matmul, no per-link ChainTransform intermediates), verified per
+call against the chain transform on a ≤1024-point sample (`verify_projection_matrix`); on
+mismatch it transparently falls back to the chain path (`_map_via_chain`). The API is unchanged.
 
 ### Keyboard
 

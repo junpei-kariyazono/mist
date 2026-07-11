@@ -75,7 +75,6 @@ CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
-MAX_DISPLAY_POINTS = 2_000_000  # 3DViewに描画する点数の上限（常時間引きバジェット）
 
 
 class MistApp(QMainWindow):
@@ -86,7 +85,10 @@ class MistApp(QMainWindow):
         self.resize(1400, 900)
 
         self.store = TreeStore()
-        self._selected: dict[int, np.ndarray] = {}  # source_id -> 選択中インデックス
+        # source_id -> ソース全長のboolマスク（選択中の点がTrue）。
+        # True が1つ以上あるマスクだけを格納する（空マスクは格納しない）ので、
+        # `if not self._selected:` で「選択なし」を判定できる。
+        self._selected: dict[int, np.ndarray] = {}
         self.project_folder: Path | None = None
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
         self._highlighted_source_id: int | None = None
@@ -97,6 +99,14 @@ class MistApp(QMainWindow):
         self._source_distances: dict[int, float] = {}  # source_id -> ターゲットとの最小距離
 
         self._setup_ui()
+
+    def _selection_count(self) -> int:
+        """現在選択中の総点数を返す。"""
+        return sum(int(m.sum()) for m in self._selected.values())
+
+    def _selected_as_indices(self) -> dict[int, np.ndarray]:
+        """選択マスクをインデックス配列に変換する（TreeStoreのAPI境界用）。"""
+        return {sid: np.flatnonzero(m).astype(np.int32) for sid, m in self._selected.items()}
 
     def _show_busy(self, message: str) -> QProgressDialog:
         dlg = QProgressDialog(message, None, 0, 0, self)
@@ -429,11 +439,6 @@ class MistApp(QMainWindow):
         - remain(REMAIN_ID)かつ非選択・ハイライト中 → remain:<source_id>（白）
         - remain かつ非選択・非ハイライト → remain_far:<source_id>（REMAIN_ID、グレー）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
-
-        描画点数が MAX_DISPLAY_POINTS を超えるときは xyz をストライド間引きして常に上限以下に抑える
-        （3DViewを軽くするための表示専用の間引き）。選択・クリップ・出力はフル解像度の
-        store.sources を使うため、間引きは見た目だけに作用し、結果には影響しない。
-        選択レイヤー(sel)は間引かない。
         """
         candidates = self.store.view_state["visible_indices"]
         self.scene.clear_all_layers()
@@ -441,42 +446,42 @@ class MistApp(QMainWindow):
         tree_parts: dict[int, list[np.ndarray]] = {}
         remain_parts: dict[int, np.ndarray] = {}
 
-        # 描画対象の総点数からストライド幅を算出（step==1 で実質間引き無し）
-        total = sum(len(indices) for indices in candidates.values())
-        step = 1 if total <= MAX_DISPLAY_POINTS else -(-total // MAX_DISPLAY_POINTS)  # ceil
-
         for source_id, indices in candidates.items():
-            sel = self._selected.get(source_id, np.array([], dtype=np.int32))
-            non_sel = np.setdiff1d(indices, sel, assume_unique=True)
+            sel_mask = self._selected.get(source_id)
+            non_sel = indices if sel_mask is None else indices[~sel_mask[indices]]
             ids = self.store.tree_assignments[source_id]
             non_sel_ids = ids[non_sel]
 
-            unclassified = non_sel[non_sel_ids == 0]
-            if len(unclassified) > 0:
-                color = HIGHLIGHT_COLOR if source_id == self._highlighted_source_id else self.store.source_colors[source_id]
-                self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][unclassified][::step],
-                                      color, point_size=POINT_SIZE)
+            # 所属id（REMAIN_ID/0/個体id）ごとのバケツ分けを1パスで行う。
+            # 個体ごとに全点比較する（O(個体数×N)）代わりに、stableソートで
+            # 同じidの点を連続領域にまとめて切り出す（O(N log N)、id内の並びは維持）。
+            order = np.argsort(non_sel_ids, kind="stable")
+            sorted_ids = non_sel_ids[order]
+            uniq, starts = np.unique(sorted_ids, return_index=True)
+            ends = np.append(starts[1:], len(sorted_ids))
+            for uid, a, b in zip(uniq, starts, ends):
+                uid = int(uid)
+                grp = non_sel[order[a:b]]
+                if uid == 0:
+                    color = HIGHLIGHT_COLOR if source_id == self._highlighted_source_id else self.store.source_colors[source_id]
+                    self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][grp],
+                                          color, point_size=POINT_SIZE)
+                elif uid == REMAIN_ID:
+                    remain_parts[source_id] = grp
+                else:
+                    tree_parts.setdefault(uid, []).append(self.store.sources[source_id][grp])
 
-            for tree_id in self.store.tree_names:
-                idx = non_sel[non_sel_ids == tree_id]
-                if len(idx) > 0:
-                    tree_parts.setdefault(tree_id, []).append(self.store.sources[source_id][idx])
-
-            remain_idx = non_sel[non_sel_ids == REMAIN_ID]
-            if len(remain_idx) > 0:
-                remain_parts[source_id] = remain_idx
-
-            if len(sel) > 0:
-                sel_parts.append(self.store.sources[source_id][sel])
+            if sel_mask is not None:
+                sel_parts.append(self.store.sources[source_id][sel_mask])
 
         for tree_id, parts in tree_parts.items():
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
-            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts)[::step], color, point_size=POINT_SIZE)
+            self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=POINT_SIZE)
 
         for source_id, remain_idx in remain_parts.items():
             src_xyz = self.store.sources[source_id]
             color = HIGHLIGHT_COLOR if source_id == self._highlighted_remain_source_id else REMAIN_COLOR
-            self.scene.set_layer(f"remain_far:{source_id}", src_xyz[remain_idx][::step], color, point_size=POINT_SIZE)
+            self.scene.set_layer(f"remain_far:{source_id}", src_xyz[remain_idx], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -652,27 +657,39 @@ class MistApp(QMainWindow):
         dlg = self._show_busy("選択範囲を計算中...")
 
         candidates = self.store.view_state["selectable_indices"]
+        screen_pts = np.asarray(screen_pts, dtype=np.float64)
+
+        # 合成投影行列を1回だけ取得し、先頭ソースのサンプル点でvispyチェーン変換との
+        # 一致を検証（過去に手計算の投影で選択ズレを起こした経緯があるため、
+        # 不一致時は従来のworld_to_screen経路にフォールバックする）
+        M = self.scene.screen_projection_matrix()
+        use_matrix = True
+        for source_id, indices in candidates.items():
+            if len(indices) > 0:
+                sample = self.store.sources[source_id][indices[:1024]]
+                use_matrix = self.scene.verify_projection_matrix(M, sample)
+                break
 
         for source_id, indices in candidates.items():
             if len(indices) == 0:
                 continue
 
-            xyz = self.store.sources[source_id][indices]  # (M, 3) ワールド座標
-
-            # ワールド座標 → スクリーン座標に投影（カメラ後方の点はvalid=Falseになる）
-            projected, valid = self.scene.world_to_screen(xyz)  # (M, 2), (M,)
-
-            # スクリーン空間でポリゴン内判定（カメラ後方の点は除外）
-            inside = valid & _points_in_polygon(projected, screen_pts)
+            if use_matrix:
+                # チャンク投影 + スクリーンbbox絞り込み（カメラ後方の点は除外）
+                inside = _select_in_polygon(self.store.sources[source_id], indices, M, screen_pts)
+            else:
+                xyz = self.store.sources[source_id][indices]  # (M, 3) ワールド座標
+                projected, valid = self.scene.world_to_screen(xyz)  # (M, 2), (M,)
+                inside = valid & _points_in_polygon(projected, screen_pts)
 
             if inside.any():
-                new_sel = indices[inside].astype(np.int32)
-                if source_id in self._selected:
-                    self._selected[source_id] = np.union1d(self._selected[source_id], new_sel).astype(np.int32)
-                else:
-                    self._selected[source_id] = new_sel
+                m = self._selected.get(source_id)
+                if m is None:
+                    m = np.zeros(len(self.store.sources[source_id]), dtype=bool)
+                    self._selected[source_id] = m
+                m[indices[inside]] = True
 
-        n_sel = sum(len(v) for v in self._selected.values())
+        n_sel = self._selection_count()
         print(f"[MAIN] selected: {n_sel} pts")
 
         self._redraw()
@@ -688,7 +705,7 @@ class MistApp(QMainWindow):
         if not self._selected:
             return
         dlg = self._show_busy("クリップ中...")
-        self.store.clip_by_indices_exclude(self._selected)
+        self.store.clip_by_indices_exclude(self._selected_as_indices())
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
@@ -703,11 +720,15 @@ class MistApp(QMainWindow):
         candidates = self.store.view_state["selectable_indices"]
         new_sel = {}
         for source_id, sel_idx in candidates.items():
-            inv = np.setdiff1d(sel_idx, self._selected.get(source_id, np.array([], dtype=np.int32)))
-            if len(inv) > 0:
-                new_sel[source_id] = inv.astype(np.int32)
+            m = np.zeros(len(self.store.sources[source_id]), dtype=bool)
+            m[sel_idx] = True
+            old = self._selected.get(source_id)
+            if old is not None:
+                m &= ~old
+            if m.any():
+                new_sel[source_id] = m
         self._selected = new_sel
-        n = sum(len(v) for v in self._selected.values())
+        n = self._selection_count()
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
         self._redraw()
         self.panel.set_status(f"選択を反転: {n:,} pts")
@@ -721,7 +742,7 @@ class MistApp(QMainWindow):
             return
         name = name.strip() or default_name
 
-        self.store.create_tree(name, self._selected)
+        self.store.create_tree(name, self._selected_as_indices())
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
@@ -996,6 +1017,50 @@ def _points_in_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
         x_intersect = (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi
         inside ^= cond1 & (px < x_intersect)
         j = i
+    return inside
+
+
+_PROJECT_CHUNK = 2_000_000  # _select_in_polygonの1チャンクあたりの点数
+
+
+def _select_in_polygon(src_xyz: np.ndarray, indices: np.ndarray,
+                       M: np.ndarray, polygon: np.ndarray) -> np.ndarray:
+    """
+    候補点のうちスクリーン上のポリゴン内に投影される点を返す。
+
+    数千万点規模でも破綻しないよう、
+    - チャンク単位で gather → 投影するので、全候補分の (N,3) コピーを作らない
+    - 投影は合成行列 M の単一matmul（呼び出し側で verify_projection_matrix 済みであること）
+    - ポリゴンのスクリーンbboxで絞り込んでから、生存点のみレイキャスト判定にかける
+
+    Parameters
+    ----------
+    src_xyz : (N, 3)  ソース全点のxyz
+    indices : (K,)    候補点のインデックス（src_xyzへの添字）
+    M       : (4, 4)  scene→canvasの合成同次変換行列（行ベクトル規約）
+    polygon : (P, 2)  ポリゴン頂点（スクリーン座標）
+
+    Returns
+    -------
+    inside : (K,) bool配列（indicesと同じ並び）
+    """
+    bx0, by0 = polygon.min(axis=0)
+    bx1, by1 = polygon.max(axis=0)
+    A = M[:3, :]
+    b = M[3, :]  # 同次w=1の展開: pts_h @ M == xyz @ A + b
+    inside = np.zeros(len(indices), dtype=bool)
+    for s in range(0, len(indices), _PROJECT_CHUNK):
+        idx = indices[s:s + _PROJECT_CHUNK]
+        h = src_xyz[idx] @ A + b  # (C, 4) 同次canvas座標
+        w = h[:, 3]
+        valid = w > 0  # カメラ後方の点を除外（world_to_screenと同じセマンティクス）
+        xy = h[:, :2] / np.where(valid, w, 1.0)[:, None]
+        cand = valid & (xy[:, 0] >= bx0) & (xy[:, 0] <= bx1) \
+                     & (xy[:, 1] >= by0) & (xy[:, 1] <= by1)
+        if cand.any():
+            sub = np.zeros(len(idx), dtype=bool)
+            sub[cand] = _points_in_polygon(xy[cand], polygon)
+            inside[s:s + len(idx)] = sub
     return inside
 
 

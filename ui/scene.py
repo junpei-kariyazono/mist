@@ -28,6 +28,8 @@ PointCloudScene.hide_height_clip_preview：　プレビュー平面を非表示
 PointCloudScene.reset_camera     ：　点群全体に合わせてカメラ位置・距離をリセット
 PointCloudScene.set_camera_center：　回転中心（カメラcenter）を設定
 PointCloudScene.world_to_screen  ：　ワールド座標→スクリーン座標への変換
+PointCloudScene.screen_projection_matrix：　ワールド→スクリーンの合成同次変換行列(4,4)を取得
+PointCloudScene.verify_projection_matrix ：　合成行列とvispyチェーン変換の一致をサンプル検証
 
 [公開API：モード切替（main.pyから呼ばれる）]
 PointCloudScene.start_center_pick_mode  ：　回転中心ピックモード開始
@@ -474,6 +476,56 @@ class PointCloudScene:
     # ワールド→スクリーン変換
     # ──────────────────────────────────────
 
+    # 行列とチェーン変換の許容誤差（px）とサンプル点数（verify_projection_matrix用）
+    _PROJ_VERIFY_ATOL_PX = 0.25
+    _PROJ_VERIFY_SAMPLES = 1024
+
+    def screen_projection_matrix(self) -> np.ndarray:
+        """
+        scene座標系 → canvas座標系 の合成同次変換行列 (4,4) を返す。
+
+        行ベクトル規約: 同次座標 (N,4) に対して tr.map(pts_h) == pts_h @ M。
+        scene→canvasのチェーン（カメラのview/projection + viewboxのSTTransform）は
+        すべて同次座標で線形なので、単位行列の4行（同次基底）をmapすれば
+        合成行列そのものが厳密に得られる。ChainTransform.mapのように
+        変換リンクごとに (N,4) 中間配列を生成せず、単一のmatmulで投影できる。
+
+        チェーンに非線形な変換が混ざった場合は行列では表現できないため、
+        使用前に verify_projection_matrix でサンプル検証すること。
+        """
+        tr = self.view.scene.node_transform(self.canvas.scene)
+        return np.asarray(tr.map(np.eye(4)), dtype=np.float64)
+
+    def _map_via_chain(self, world_pts: np.ndarray) -> np.ndarray:
+        """ワールド座標 (N,3) → 同次canvas座標 (N,4)。vispyのチェーン変換をそのまま使う
+        リファレンス経路（行列経路の検証用・フォールバック用）。"""
+        tr = self.view.scene.node_transform(self.canvas.scene)
+        N = len(world_pts)
+        ones = np.ones((N, 1), dtype=np.float64)
+        pts_h = np.hstack([world_pts.astype(np.float64), ones])  # (N,4)
+        return tr.map(pts_h)
+
+    def verify_projection_matrix(self, M: np.ndarray, world_pts: np.ndarray) -> bool:
+        """行列経路とチェーン経路の投影結果がサンプル点で一致するか検証する。
+
+        一致すれば行列（単一matmul）で全点を安全に投影できる。不一致は
+        チェーンに非線形変換が混ざったことを意味するのでチェーン経路を使うこと。
+        """
+        sample = np.asarray(world_pts, dtype=np.float64)[: self._PROJ_VERIFY_SAMPLES]
+        if len(sample) == 0:
+            return True
+        by_mat = sample @ M[:3, :] + M[3, :]
+        by_chain = self._map_via_chain(sample)
+        w_mat, w_chain = by_mat[:, 3], by_chain[:, 3]
+        if not np.array_equal(w_mat > 0, w_chain > 0):
+            return False
+        valid = w_mat > 0
+        if not valid.any():
+            return True
+        xy_mat = by_mat[valid, :2] / w_mat[valid, None]
+        xy_chain = by_chain[valid, :2] / w_chain[valid, None]
+        return bool(np.allclose(xy_mat, xy_chain, atol=self._PROJ_VERIFY_ATOL_PX))
+
     def world_to_screen(self, world_pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
         ワールド座標 (N,3) → キャンバス上のスクリーン座標 (N,2) と有効フラグ (N,)。
@@ -481,15 +533,18 @@ class PointCloudScene:
         透視投影では同次座標のW成分が負になるカメラ後方の点をW除算すると
         スクリーン座標が符号反転し、画面内の別の位置に投影されてしまう。
         有効フラグはカメラ前方にある点（W > 0）のみTrueになる。
+
+        投影は合成行列の単一matmul（サンプル検証つき）。検証に失敗した場合のみ
+        vispyのチェーン変換で全点を投影する。
         """
-        # scene座標系 → canvas座標系 への変換をvispyから直接取得
-        tr = self.view.scene.node_transform(self.canvas.scene)
+        M = self.screen_projection_matrix()
 
-        N = len(world_pts)
-        ones = np.ones((N, 1), dtype=np.float64)
-        pts_h = np.hstack([world_pts.astype(np.float64), ones])  # (N,4)
-
-        mapped = tr.map(pts_h)  # (N,4) homogeneous canvas座標
+        if self.verify_projection_matrix(M, world_pts):
+            # 同次w=1の展開: pts_h @ M == xyz @ M[:3] + M[3]（(N,1)のones結合が不要）
+            mapped = world_pts @ M[:3, :] + M[3, :]  # (N,4) homogeneous canvas座標
+        else:
+            print("[SCENE] projection matrix mismatch -> chain transform fallback")
+            mapped = self._map_via_chain(world_pts)
 
         w = mapped[:, 3]
         valid = w > 0
