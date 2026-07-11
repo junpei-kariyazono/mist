@@ -63,7 +63,7 @@ from PyQt5.QtCore import Qt
 from core.tree_store import TreeStore, REMAIN_ID
 from core.las_io import load_las, save_las
 from core import project_io
-from core.distance import nearest_neighbor_min_distances
+from core.distance import nearest_neighbor_min_distances, unclassified_downsampled
 from ui.distance_table_dialog import DistanceTableDialog
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
@@ -545,9 +545,19 @@ class MistApp(QMainWindow):
             QMessageBox.warning(parent, "警告", "ターゲットSourceを選択してください")
             return False
         target_id = self._target_source_id
-        others = {sid: xyz for sid, xyz in self.store.sources.items() if sid != target_id}
+        target_xyz = unclassified_downsampled(
+            self.store.sources[target_id], self.store.tree_assignments[target_id]
+        )
+        if len(target_xyz) == 0:
+            QMessageBox.information(parent, "情報", "ターゲットに未分類点がありません")
+            return False
+        others = {
+            sid: unclassified_downsampled(xyz, self.store.tree_assignments[sid])
+            for sid, xyz in self.store.sources.items() if sid != target_id
+        }
+        others = {sid: xyz for sid, xyz in others.items() if len(xyz) > 0}
         if not others:
-            QMessageBox.information(parent, "情報", "比較対象の他のSourceがありません")
+            QMessageBox.information(parent, "情報", "比較対象の未分類点があるSourceがありません")
             return False
         progress = QProgressDialog("距離を計算中...", None, 0, len(others), parent)
         progress.setWindowTitle("処理中")
@@ -562,7 +572,7 @@ class MistApp(QMainWindow):
             QApplication.processEvents()
 
         self._source_distances = nearest_neighbor_min_distances(
-            self.store.sources[target_id], others, on_progress=_cb
+            target_xyz, others, on_progress=_cb
         )
         progress.setValue(len(others))
         progress.close()

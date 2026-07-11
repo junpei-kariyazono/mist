@@ -5,8 +5,10 @@ distance.py
 
 関数一覧：
 ──────────────────────────────────────
-nearest_neighbor_min_distances：　ターゲットの生データ全点と、他の各Sourceの生データ全点との
-                                   最小距離を計算する
+unclassified_downsampled：　未分類点(assignments==0)のみを抽出し、間引きして返す
+                             （距離計算対象を絞り込み高速化するための前処理）
+nearest_neighbor_min_distances：　target_xyz と others[source_id] の各点群との最近傍点間の
+                                   最小距離を計算する（渡された点群をそのまま使う）
 """
 
 from __future__ import annotations
@@ -15,6 +17,15 @@ from typing import Callable
 
 import numpy as np
 from scipy.spatial import cKDTree
+
+DOWNSAMPLE_STEP = 10  # 間引きストライド（10 ≒ 約10%を計算対象にする）
+
+
+def unclassified_downsampled(xyz: np.ndarray, assignments: np.ndarray,
+                              step: int = DOWNSAMPLE_STEP) -> np.ndarray:
+    """未分類点(assignments==0)のみを抽出し、step間引きして返す（距離計算の高速化用）。"""
+    filtered = xyz[assignments == 0]
+    return filtered[::step] if step > 1 else filtered
 
 
 def nearest_neighbor_min_distances(
