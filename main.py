@@ -737,6 +737,7 @@ class MistApp(QMainWindow):
         """選択範囲を反転する。selectable_indices（選択可能な点）を母集合とし、
         現在の選択を差し引いた残りを新しい選択にする。ロック点・非表示点・既選択点は
         母集合に含まれないため自動的に反転対象外になる。"""
+        dlg = self._show_busy("処理中...")
         candidates = self.store.view_state["selectable_indices"]
         new_sel = {}
         for source_id, sel_idx in candidates.items():
@@ -751,6 +752,7 @@ class MistApp(QMainWindow):
         n = self._selection_count()
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
         self._redraw()
+        dlg.close()
         self.panel.set_status(f"選択を反転: {n:,} pts")
 
     def _on_create_tree(self):
