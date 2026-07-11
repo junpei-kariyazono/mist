@@ -68,7 +68,9 @@ class DistanceTableDialog(QDialog):
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(
+            self._table.columnCount() - 1, QHeaderView.Stretch
+        )
         self._populate(rows)
         layout.addWidget(self._table)
 
