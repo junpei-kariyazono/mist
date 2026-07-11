@@ -350,7 +350,7 @@ class RightPanel(QWidget):
                 )
             )
             pct = unclassified_pct.get(source_id, 0)
-            pct_text = f"{pct:.0f}%"
+            pct_text = "Done" if pct == 0 else f"{pct:.1f}%"
             display_name = Path(name).stem
             row = _make_list_row(lock, toggle, display_name, swatch, extra_text=pct_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))

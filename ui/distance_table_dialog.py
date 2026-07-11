@@ -19,6 +19,7 @@ DistanceTableDialog.update_target：　ターゲット変更後にmain.pyから�
 [シグナル]
 sig_compute_clicked：　「計算」ボタン押下（実際の距離計算はmain.py側が行う）
 sig_target_changed：　ターゲット選択プルダウンで新しい source_id を選んだ
+sig_source_visibility：　表左端の目アイコン列で表示/非表示を切り替えた (source_id, visible)
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from PyQt5.QtWidgets import (
     QTableWidget, QTableWidgetItem,
     QDialogButtonBox, QHeaderView, QAbstractItemView,
 )
+
+from ui.widgets import _EyeToggle
 
 
 class _NumericTableItem(QTableWidgetItem):
@@ -51,26 +54,31 @@ class DistanceTableDialog(QDialog):
 
     sig_compute_clicked = pyqtSignal()  # 「計算」ボタン押下（実際の計算はmain.py側が行う）
     sig_target_changed = pyqtSignal(int)  # ターゲットに選んだ source_id
+    sig_source_visibility = pyqtSignal(int, bool)  # (source_id, visible)
 
     def __init__(self, parent, source_names: dict[int, str], target_source_id: int | None,
                  target_name: str | None,
-                 rows: list[tuple[int, str, int, float, float | None]]):
+                 rows: list[tuple[int, str, int, float, float | None]],
+                 source_visible: dict[int, bool]):
         super().__init__(parent)
         self._source_names = source_names
         self._target_source_id = target_source_id
+        self._source_visible = dict(source_visible)
         self.setWindowTitle(self._title_for(target_name))
         self.resize(520, 400)
 
         layout = QVBoxLayout(self)
 
-        self._table = QTableWidget(0, 4, self)
-        self._table.setHorizontalHeaderLabels(["Source", "点数", "未分類%", "ターゲットとの距離"])
+        self._table = QTableWidget(0, 5, self)
+        self._table.setHorizontalHeaderLabels(["", "Source", "Point num.", "Progress", "Cloud to Cloud"])
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self._table.horizontalHeader().setSectionResizeMode(
-            self._table.columnCount() - 1, QHeaderView.Stretch
-        )
+        header = self._table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        self._table.setColumnWidth(0, 28)
+        header.setSectionResizeMode(self._table.columnCount() - 1, QHeaderView.Stretch)
+        header.sortIndicatorChanged.connect(self._reattach_visibility_widgets)
         self._populate(rows)
         layout.addWidget(self._table)
 
@@ -88,7 +96,7 @@ class DistanceTableDialog(QDialog):
         layout.addWidget(target_row)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        self._compute_btn = buttons.addButton("計算", QDialogButtonBox.ActionRole)
+        self._compute_btn = buttons.addButton("Calculate C2C", QDialogButtonBox.ActionRole)
         self._compute_btn.setEnabled(target_name is not None)
         self._compute_btn.clicked.connect(self.sig_compute_clicked.emit)
         buttons.rejected.connect(self.reject)
@@ -96,9 +104,9 @@ class DistanceTableDialog(QDialog):
         layout.addWidget(buttons)
 
     def _title_for(self, target_name: str | None) -> str:
-        title = "Source統計・距離一覧"
+        title = "Source Statistics / Distance Table"
         if target_name is not None:
-            title += f"（ターゲット: {target_name}）"
+            title += f" (Target: {target_name})"
         return title
 
     def _populate_target_combo(self):
@@ -118,32 +126,56 @@ class DistanceTableDialog(QDialog):
         self._target_source_id = source_id
         self.sig_target_changed.emit(source_id)
 
+    def _set_visibility_widget(self, row: int, source_id: int):
+        toggle = _EyeToggle(checked=self._source_visible.get(source_id, True))
+        toggle.toggled.connect(
+            lambda checked, sid=source_id: self.sig_source_visibility.emit(sid, checked)
+        )
+        self._table.setCellWidget(row, 0, toggle)
+
+    def _reattach_visibility_widgets(self, *_args):
+        """ソート直後、setCellWidgetのウィジェットはビュー上の行位置に残ったままズレるため、
+        列1(Source)に保持したsource_idを頼りに現在の行順で作り直す（Qtの既知の挙動対策）。"""
+        for r in range(self._table.rowCount()):
+            item = self._table.item(r, 1)
+            if item is None:
+                continue
+            self._set_visibility_widget(r, item.data(Qt.UserRole))
+
     def _populate(self, rows: list[tuple[int, str, int, float, float | None]]):
         self._table.setSortingEnabled(False)
         self._table.setRowCount(len(rows))
         # setSortingEnabled(True) は全行を埋め終えてから呼ぶこと。埋めている途中で
         # 有効にすると、行を追加するたびに再ソートが走り、まだ他の列を設定していない
         # 行がずれて空セルが残る（Qtの既知の挙動）。
-        for r, (_source_id, name, points, pct, dist) in enumerate(rows):
-            self._table.setItem(r, 0, QTableWidgetItem(name))
-            self._table.setItem(r, 1, _NumericTableItem(points, f"{points:,}"))
-            self._table.setItem(r, 2, _NumericTableItem(pct, f"{pct:.0f}%"))
+        for r, (source_id, name, points, pct, dist) in enumerate(rows):
+            self._table.setItem(r, 0, QTableWidgetItem(""))  # ウィジェット埋め込み用プレースホルダ
+            self._set_visibility_widget(r, source_id)
+            name_item = QTableWidgetItem(name)
+            name_item.setData(Qt.UserRole, source_id)  # ソート後にトグルを再紐付けするため保持
+            self._table.setItem(r, 1, name_item)
+            self._table.setItem(r, 2, _NumericTableItem(points, f"{points:,}"))
+            self._table.setItem(r, 3, _NumericTableItem(pct, "Done" if pct == 0 else f"{pct:.1f}%"))
             dist_value = dist if dist is not None else float("inf")
             dist_text = f"{dist:.2f}" if dist is not None else "-"
-            self._table.setItem(r, 3, _NumericTableItem(dist_value, dist_text))
+            self._table.setItem(r, 4, _NumericTableItem(dist_value, dist_text))
 
         self._table.setSortingEnabled(True)
-        # setSortingEnabled(True) 直後はQtの既定でcolumn 0降順になるため、
+        # setSortingEnabled(True) 直後はQtの既定で列1降順になるため、
         # 初期表示はSource名の昇順に明示し直す。
-        self._table.sortByColumn(0, Qt.AscendingOrder)
+        self._table.sortByColumn(1, Qt.AscendingOrder)
 
-    def update_rows(self, rows: list[tuple[int, str, int, float, float | None]]):
+    def update_rows(self, rows: list[tuple[int, str, int, float, float | None]],
+                     source_visible: dict[int, bool]):
         """「計算」実行後にmain.pyから呼ばれ、テーブルの内容を再構築する。"""
+        self._source_visible = dict(source_visible)
         self._populate(rows)
 
     def update_target(self, target_name: str | None,
-                       rows: list[tuple[int, str, int, float, float | None]]):
+                       rows: list[tuple[int, str, int, float, float | None]],
+                       source_visible: dict[int, bool]):
         """ターゲット変更後にmain.pyから呼ばれ、タイトル・計算ボタン・テーブルを更新する。"""
+        self._source_visible = dict(source_visible)
         self.setWindowTitle(self._title_for(target_name))
         self._compute_btn.setEnabled(target_name is not None)
         self._populate(rows)

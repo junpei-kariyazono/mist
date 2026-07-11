@@ -608,7 +608,8 @@ class MistApp(QMainWindow):
             return
         rows, target_name = self._build_distance_rows()
         dialog = DistanceTableDialog(
-            self, self.store.source_names, self._target_source_id, target_name, rows
+            self, self.store.source_names, self._target_source_id, target_name, rows,
+            self.store.view_state["source_visible"],
         )
 
         def _on_target_changed(source_id):
@@ -616,15 +617,17 @@ class MistApp(QMainWindow):
             self._source_distances = {}  # ターゲットが変わったら既存の距離結果は無効化
             self._redraw()
             new_rows, new_target_name = self._build_distance_rows()
-            dialog.update_target(new_target_name, new_rows)
+            dialog.update_target(new_target_name, new_rows, self.store.view_state["source_visible"])
 
         def _on_compute():
             if self._compute_target_distances(dialog):
                 new_rows, _ = self._build_distance_rows()
-                dialog.update_rows(new_rows)
+                dialog.update_rows(new_rows, self.store.view_state["source_visible"])
 
         dialog.sig_target_changed.connect(_on_target_changed)
         dialog.sig_compute_clicked.connect(_on_compute)
+        dialog.sig_source_visibility.connect(self._on_source_visibility)
+        dialog.sig_source_visibility.connect(lambda *_: self._refresh_source_panel())
         dialog.exec_()
 
     def _on_source_transfer_remain(self, source_id: int):
