@@ -72,7 +72,7 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 
 
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
-POINT_SIZE = 1
+POINT_SIZE = 0.5
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
 
