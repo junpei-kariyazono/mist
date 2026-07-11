@@ -164,7 +164,7 @@ class _EyeToggle(QPushButton):
         super().__init__()
         if _EyeToggle._ICON_VISIBLE is None:
             _EyeToggle._ICON_VISIBLE = _load_icon("eye.png", QColor("#eee"))
-            _EyeToggle._ICON_HIDDEN = _load_icon("eye.png", QColor("#666"))
+            _EyeToggle._ICON_HIDDEN = _load_icon("eye.png", QColor("#444"))
 
         self.setCheckable(True)
         self.setChecked(checked)
@@ -190,7 +190,7 @@ class _LockToggle(QPushButton):
         super().__init__()
         if _LockToggle._ICON_LOCKED is None:
             _LockToggle._ICON_LOCKED = _load_icon("lock.png", QColor("#eee"))
-            _LockToggle._ICON_UNLOCKED = _load_icon("lock.png", QColor("#666"))
+            _LockToggle._ICON_UNLOCKED = _load_icon("lock.png", QColor("#444"))
 
         self.setCheckable(True)
         self.setChecked(checked)

@@ -52,7 +52,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon, _stretch_name_label
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _ClickableLabel, _load_svg_icon, _stretch_name_label
 
 REMAIN_COLOR = [0.5, 0.5, 0.5]  # remainの固定色（main.pyのREMAIN_COLORと一致させる）
 
@@ -129,7 +129,9 @@ class RightPanel(QWidget):
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
         self._remain_rows: dict[int, QWidget] = {}
-        self._source_sort_mode: str = "name"  # "name" / "progress" / "distance"
+        self._source_sort_field: str = "name"  # "name" / "metric"
+        self._source_sort_ascending: bool = True
+        self._source_metric: str = "progress"  # "progress" / "distance"
         self._last_source_args: tuple | None = None
         self._setup_ui()
 
@@ -165,15 +167,15 @@ class RightPanel(QWidget):
         self._details_btn.setToolTip("詳細")
         self._details_btn.clicked.connect(self.sig_show_distance_table_clicked.emit)
         title_h.addWidget(self._details_btn)
-        self._source_sort_btn = QPushButton()
-        self._source_sort_btn.setFlat(True)
-        self._source_sort_btn.setFixedSize(22, 22)
-        self._source_sort_btn.setIcon(_load_svg_icon("ti-arrows-sort.svg", QColor("#ccc"), size=14))
-        self._source_sort_btn.setCursor(Qt.PointingHandCursor)
-        self._source_sort_btn.setStyleSheet("background-color: #333; border: none;")
-        self._source_sort_btn.setToolTip("表示順を変更")
-        self._source_sort_btn.clicked.connect(self._show_source_sort_menu)
-        title_h.addWidget(self._source_sort_btn)
+        self._source_metric_toggle_btn = QPushButton()
+        self._source_metric_toggle_btn.setFlat(True)
+        self._source_metric_toggle_btn.setFixedSize(22, 22)
+        self._source_metric_toggle_btn.setIcon(_load_svg_icon("ti-filter-lines.svg", QColor("#ccc"), size=14))
+        self._source_metric_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self._source_metric_toggle_btn.setStyleSheet("background-color: #333; border: none;")
+        self._source_metric_toggle_btn.setToolTip("Prog./Dist.表示切替")
+        self._source_metric_toggle_btn.clicked.connect(self._show_source_metric_menu)
+        title_h.addWidget(self._source_metric_toggle_btn)
         v.addWidget(title_row)
 
         header = QWidget()
@@ -189,12 +191,17 @@ class RightPanel(QWidget):
         swatch_ph = QWidget()
         swatch_ph.setFixedSize(14, 14)
         h.addWidget(swatch_ph)
-        h.addStretch()
-        progress_lbl = QLabel("Prog.")
-        progress_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
-        h.addWidget(progress_lbl)
+        self._source_name_header = _ClickableLabel("Name")
+        self._source_name_header.setStyleSheet("color: #ccc;")
+        self._source_name_header.clicked.connect(self._on_source_name_header_clicked)
+        h.addWidget(self._source_name_header, 1)
+        self._source_metric_header = _ClickableLabel("Prog.")
+        self._source_metric_header.setStyleSheet("color: #ccc; padding-right: 4px;")
+        self._source_metric_header.clicked.connect(self._on_source_metric_header_clicked)
+        h.addWidget(self._source_metric_header)
         v.addWidget(header)
         v.addWidget(_make_separator())
+        self._update_source_header_labels()
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -208,28 +215,53 @@ class RightPanel(QWidget):
 
         return container
 
-    def _show_source_sort_menu(self):
+    def _update_source_header_labels(self):
+        arrow = " ▴" if self._source_sort_ascending else " ▾"
+        name_text = "Name" + (arrow if self._source_sort_field == "name" else "")
+        metric_label = "Prog." if self._source_metric == "progress" else "Dist."
+        metric_text = metric_label + (arrow if self._source_sort_field == "metric" else "")
+        self._source_name_header.setText(name_text)
+        self._source_metric_header.setText(metric_text)
+
+    def _on_source_name_header_clicked(self):
+        if self._source_sort_field == "name":
+            self._source_sort_ascending = not self._source_sort_ascending
+        else:
+            self._source_sort_field = "name"
+            self._source_sort_ascending = True
+        self._resort_sources()
+
+    def _on_source_metric_header_clicked(self):
+        if self._source_sort_field == "metric":
+            self._source_sort_ascending = not self._source_sort_ascending
+        else:
+            self._source_sort_field = "metric"
+            self._source_sort_ascending = True
+        self._resort_sources()
+
+    def _show_source_metric_menu(self):
         menu = QMenu(self)
-        name_action = menu.addAction("Name")
-        name_action.setCheckable(True)
-        name_action.setChecked(self._source_sort_mode == "name")
         progress_action = menu.addAction("Prog.")
         progress_action.setCheckable(True)
-        progress_action.setChecked(self._source_sort_mode == "progress")
+        progress_action.setChecked(self._source_metric == "progress")
         distance_action = menu.addAction("Dist.")
         distance_action.setCheckable(True)
-        distance_action.setChecked(self._source_sort_mode == "distance")
+        distance_action.setChecked(self._source_metric == "distance")
 
-        def _select(mode: str):
-            if self._source_sort_mode != mode:
-                self._source_sort_mode = mode
-                if self._last_source_args is not None:
-                    self.update_sources(*self._last_source_args)
+        def _select(metric):
+            if self._source_metric != metric:
+                self._source_metric = metric
+                self._resort_sources()
 
-        name_action.triggered.connect(lambda: _select("name"))
         progress_action.triggered.connect(lambda: _select("progress"))
         distance_action.triggered.connect(lambda: _select("distance"))
-        menu.exec_(self._source_sort_btn.mapToGlobal(self._source_sort_btn.rect().bottomLeft()))
+        menu.exec_(self._source_metric_toggle_btn.mapToGlobal(
+            self._source_metric_toggle_btn.rect().bottomLeft()))
+
+    def _resort_sources(self):
+        self._update_source_header_labels()
+        if self._last_source_args is not None:
+            self.update_sources(*self._last_source_args)
 
     def _make_tree_section(self) -> QWidget:
         container = QWidget()
@@ -320,18 +352,17 @@ class RightPanel(QWidget):
                                    source_visible, distances)
         _clear_layout(self._source_layout)
         self._source_rows = {}
-        if self._source_sort_mode == "progress":
-            ordered_ids = sorted(
-                source_names.keys(),
-                key=lambda sid: unclassified_pct.get(sid, 0), reverse=True,
-            )
-        elif self._source_sort_mode == "distance":
-            ordered_ids = sorted(
-                source_names.keys(),
-                key=lambda sid: (distances or {}).get(sid, float("inf")),
-            )
+        if self._source_sort_field == "metric":
+            if self._source_metric == "progress":
+                metric_key = lambda sid: unclassified_pct.get(sid, 0)
+            else:
+                dist_map = distances or {}
+                metric_key = lambda sid: (v if (v := dist_map.get(sid)) is not None else float("inf"))
+            ordered_ids = sorted(source_names.keys(), key=metric_key,
+                                  reverse=not self._source_sort_ascending)
         else:
-            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem)
+            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem,
+                                  reverse=not self._source_sort_ascending)
         for source_id in ordered_ids:
             name = source_names[source_id]
             lock = _LockToggle(checked=source_locked.get(source_id, False))
@@ -350,9 +381,13 @@ class RightPanel(QWidget):
                 )
             )
             pct = unclassified_pct.get(source_id, 0)
-            pct_text = "Done" if pct == 0 else f"{pct:.1f}%"
+            if self._source_metric == "progress":
+                metric_text = "Done" if pct == 0 else f"{pct:.1f}%"
+            else:
+                dist = (distances or {}).get(source_id)
+                metric_text = f"{dist:.2f}" if dist is not None else "-"
             display_name = Path(name).stem
-            row = _make_list_row(lock, toggle, display_name, swatch, extra_text=pct_text,
+            row = _make_list_row(lock, toggle, display_name, swatch, extra_text=metric_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(

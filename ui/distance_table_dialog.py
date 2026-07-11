@@ -73,7 +73,7 @@ class DistanceTableDialog(QDialog):
         self._table.setHorizontalHeaderLabels(["", "Source", "Point num.", "Progress", "Cloud to Cloud"])
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.NoSelection)
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Fixed)
         self._table.setColumnWidth(0, 28)
@@ -85,7 +85,7 @@ class DistanceTableDialog(QDialog):
         target_row = QWidget()
         target_h = QHBoxLayout(target_row)
         target_h.setContentsMargins(0, 0, 0, 0)
-        target_lbl = QLabel("Target:")
+        target_lbl = QLabel("Target (★):")
         target_h.addWidget(target_lbl)
         # プルダウンで target source を直接選択する（先頭は未選択プレースホルダ）。
         self._target_combo = QComboBox()
@@ -131,7 +131,13 @@ class DistanceTableDialog(QDialog):
         toggle.toggled.connect(
             lambda checked, sid=source_id: self.sig_source_visibility.emit(sid, checked)
         )
-        self._table.setCellWidget(row, 0, toggle)
+        # setCellWidgetはセル矩形の左上を原点に固定サイズのウィジェットを置くため、
+        # 中央揃えのラッパーを挟んで縦方向の見た目を揃える。
+        wrapper = QWidget()
+        wrapper_layout = QHBoxLayout(wrapper)
+        wrapper_layout.setContentsMargins(0, 0, 0, 0)
+        wrapper_layout.addWidget(toggle, alignment=Qt.AlignCenter)
+        self._table.setCellWidget(row, 0, wrapper)
 
     def _reattach_visibility_widgets(self, *_args):
         """ソート直後、setCellWidgetのウィジェットはビュー上の行位置に残ったままズレるため、
