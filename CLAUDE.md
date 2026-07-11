@@ -466,16 +466,32 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 
-All layers are drawn at full resolution (an earlier `MAX_DISPLAY_POINTS` stride decimation was
-removed — it only thinned the final GPU upload while every CPU pass still ran full-res, so it
-had no perceptible effect). Per source, `_redraw` buckets `visible_indices` by assignment id in
+Per source, `_redraw` buckets `visible_indices` by assignment id in
 one pass (stable `argsort` + `np.unique(return_index=True)` — no per-tree full scans) and
-subtracts the selection with mask indexing, not `setdiff1d`. If GPU-side rendering itself proves
-to be a bottleneck on very large clouds, reintroduce a display budget as a separate, documented
-design — do not bolt `[::step]` back onto the gathers.
+subtracts the selection with mask indexing, not `setdiff1d`.
 
-`clear_all_layers()` / `set_layer()` are the only ways layers should be manipulated; don't reach
-into `_markers` directly from `main.py`. The rotation-pivot gizmo (`_center_marker` + axis lines +
+**Interaction LOD (dual pre-uploaded buffers, CloudCompare-style)** — display-only; selection/
+clip/export read TreeStore, never the display layers. `set_layer()` only *registers* a layer's
+content; `commit_layers()` (called once at the end of `_redraw`, after all `set_layer` calls —
+mandatory) uploads each layer into **two** `Markers` sets with a global stride
+`step = ceil(total_visible / budget)`: a static set capped at `STATIC_BUDGET` (8M, idle
+display + VRAM cap) and a LOD set capped at `INTERACTIVE_BUDGET` (1M, shown during camera
+interaction). Both budgets are constants at the top of `ui/scene.py`, and their defaults are
+**sized for integrated-GPU machines (no dedicated GPU)** — raise them for stronger GPUs. When
+`total <= INTERACTIVE_BUDGET` no LOD buffers are created at all (`_lod_needed=False`). Camera
+interaction (left/right drag via `_on_mouse_press`/`_on_mouse_release`, wheel zoom via a
+`mouse_wheel` subscription + 0.3 s one-shot `Timer`, and the `set_camera_center` animation)
+flips between the two sets with `.visible` only — zero uploads during interaction, so drag
+start/stop has no hitch (hidden visuals are skipped early in vispy's draw traversal).
+`_apply_layer_visibility()` is the single place visibility is decided
+(`_active_layers` × `_lod_active` × `_lod_needed`). `commit_layers` skips re-uploading a layer
+when xyz/color/size *and both strides* match the previous upload (cache includes the steps, so
+crossing a budget threshold correctly re-uploads everything). This differs from the removed
+`MAX_DISPLAY_POINTS` decimation deliberately: decimation only during interaction, full quality
+(up to `STATIC_BUDGET`) when idle, and buffers are pre-uploaded rather than re-sliced per redraw.
+
+`clear_all_layers()` / `set_layer()` + `commit_layers()` are the only ways layers should be
+manipulated; don't reach into `_markers`/`_lod_markers` directly from `main.py`. The rotation-pivot gizmo (`_center_marker` + axis lines +
 circles) and the height-clip preview planes (`_height_planes`) are separate Vispy visuals, not
 part of `_markers`.
 

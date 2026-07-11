@@ -486,6 +486,9 @@ class MistApp(QMainWindow):
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
 
+        # 登録したレイヤーを静止用/LOD用バッファへ一括反映（操作中LODはscene側で完結）
+        self.scene.commit_layers()
+
     # ──────────────────────────────────────
     # ハンドラ
     # ──────────────────────────────────────

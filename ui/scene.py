@@ -16,9 +16,17 @@ vispyを使った3D点群ビューア。
 関数一覧：
 ──────────────────────────────────────
 [公開API：点群レイヤー管理（main.pyから呼ばれる）]
-PointCloudScene.set_layer       ：　点群レイヤーを追加・更新（前回と同じxyz/色/サイズなら再送信をスキップ）
+PointCloudScene.set_layer       ：　点群レイヤーの内容を登録する（登録のみ。反映はcommit_layers）
+PointCloudScene.commit_layers   ：　登録済みレイヤーを静止用/LOD用の2組のMarkersへ反映
+                                    （全set_layerの後に1回呼ぶ。同一内容ならアップロードをスキップ）
 PointCloudScene.remove_layer    ：　指定レイヤーを削除
 PointCloudScene.clear_all_layers：　全レイヤーを非表示にする（再利用のためインスタンスは保持）
+
+[操作中LOD（クラス内部で完結）]
+カメラ操作（回転/パン/ズーム/中心移動アニメ）中はINTERACTIVE_BUDGETに間引いたLODバッファを、
+静止時はSTATIC_BUDGETに収めた静止用バッファを表示する。両バッファはcommit_layersで事前に
+GPUへアップロード済みで、切替は_enter_lod/_exit_lodによるvisibleフラグの反転のみ（即時）。
+表示専用の仕組みで、選択・クリップ・エクスポート（TreeStore側）には影響しない。
 
 [公開API：高さクリップ プレビュー平面（main.pyから呼ばれる）]
 PointCloudScene.set_height_clip_preview ：　Z min/max平面を表示・更新
@@ -96,6 +104,18 @@ AXIS_COLORS = {
 }
 CENTER_GIZMO_RADIUS_RATIO = 0.15  # camera.distance に対する軸長・円半径の比率
 
+# ── 操作中LOD（Level of Detail）の描画バジェット ──
+# 「カメラ操作中（回転/パン/ズーム）は間引き表示、静止したら高解像度表示」の2段構え。
+# 静止用・操作中用の2組のバッファを commit_layers() で事前にGPUへアップロードしておき、
+# 切替は visible フラグの反転のみ（操作開始時のアップロードによる引っかかりがない）。
+# step = ceil(総表示点数 / バジェット) を全レイヤー共通ストライドとして適用する。
+# 表示専用の仕組みであり、選択・クリップ・エクスポート（TreeStoreを読む）には影響しない。
+# 既定値は内蔵GPU（Intel UHD等、専用GPUなし）のPCを基準にしている。
+# 強力なGPUで動かす場合は引き上げてよい（表示品質にのみ影響し、結果には影響しない）。
+INTERACTIVE_BUDGET = 1_000_000   # カメラ操作中に描画する点数の上限（フレームレート優先）
+STATIC_BUDGET = 8_000_000        # 静止時に描画する点数の上限（VRAM保護・アップロード時間の上限）
+LOD_WHEEL_LINGER_SEC = 0.3       # ホイールズーム後、LOD表示を維持する時間（秒）
+
 
 class PointCloudScene:
 
@@ -116,8 +136,19 @@ class PointCloudScene:
         self.view = self.canvas.central_widget.add_view()
         self.view.camera = _PanRightCamera(fov=45, distance=50, elevation=30, azimuth=45)
 
+        # レイヤー管理（2重バッファLOD）:
+        #   _markers     = 静止用（STATIC_BUDGET でストライド）
+        #   _lod_markers = カメラ操作中用（INTERACTIVE_BUDGET でストライド）
+        # set_layer() は _pending への登録のみ。commit_layers() が両バッファを更新する。
         self._markers: dict[str, Markers] = {}
-        self._layer_cache: dict[str, tuple[np.ndarray, list, float]] = {}
+        self._lod_markers: dict[str, Markers] = {}
+        self._pending: dict[str, tuple[np.ndarray, list, float]] = {}  # id -> (xyz, rgba, size)
+        self._active_layers: set[str] = set()
+        # id -> (xyz, rgba, size, static_step, lod_step)。アップロード済み内容の記録
+        self._layer_cache: dict[str, tuple[np.ndarray, list, float, int, int]] = {}
+        self._lod_active = False    # カメラ操作中か（LOD表示中か）
+        self._lod_needed = False    # 総点数がINTERACTIVE_BUDGETを超え、LODバッファを使う状態か
+        self._wheel_lod_timer: Optional[Timer] = None
         self._height_planes: dict[str, Plane] = {}
         self._polygon_mode = False
         self._polygon_pts: list[list[float]] = []
@@ -156,9 +187,12 @@ class PointCloudScene:
         self._center_anim_t0 = 0.0
         self._center_anim_duration = 0.3
 
+        self._dragging = False  # 左/右ボタンでのカメラドラッグ中か（ホイールLODタイマーとの競合回避用）
+
         self.canvas.events.mouse_press.connect(self._on_mouse_press)
         self.canvas.events.mouse_release.connect(self._on_mouse_release)
         self.canvas.events.mouse_move.connect(self._on_mouse_move)
+        self.canvas.events.mouse_wheel.connect(self._on_mouse_wheel)
 
     # ──────────────────────────────────────
     # 点群レイヤー管理
@@ -166,38 +200,102 @@ class PointCloudScene:
 
     def set_layer(self, layer_id: str, xyz: np.ndarray,
                   color: list = None, point_size: float = 2.0):
+        """レイヤーの内容を登録する（登録のみ。GPUへの反映は commit_layers() が行う）。"""
         if color is None:
             color = SOURCE_COLOR
         rgba = color + [1.0] if len(color) == 3 else color
 
-        if layer_id in self._markers:
-            m = self._markers[layer_id]
-        else:
-            m = Markers(parent=self.view.scene)
-            m.antialias = 0
-            self._markers[layer_id] = m
-
         if len(xyz) == 0:
-            m.visible = False
+            self._pending.pop(layer_id, None)
+            self._active_layers.discard(layer_id)
             self._layer_cache.pop(layer_id, None)
         else:
+            self._pending[layer_id] = (xyz, rgba, point_size)
+            self._active_layers.add(layer_id)
+
+    def commit_layers(self):
+        """登録済みレイヤー（set_layer）を静止用・LOD用の2組のMarkersに反映する。
+
+        総表示点数から全レイヤー共通のストライドを算出し、
+        静止用は STATIC_BUDGET、操作中用は INTERACTIVE_BUDGET に収まるよう間引く。
+        内容・ストライドともに前回アップロードと同一のレイヤーは再アップロードしない。
+        MistApp._redraw() の最後（全 set_layer 呼び出しの後）に1回呼ぶこと。
+        """
+        total = sum(len(xyz) for xyz, _, _ in self._pending.values())
+        static_step = 1 if total <= STATIC_BUDGET else -(-total // STATIC_BUDGET)  # ceil
+        lod_step = 1 if total <= INTERACTIVE_BUDGET else -(-total // INTERACTIVE_BUDGET)
+        # 総点数がINTERACTIVE_BUDGET以下なら操作中も静止用をそのまま表示できる
+        # （LODバッファを作らず、VRAMとアップロード時間を増やさない）
+        self._lod_needed = lod_step > 1
+
+        for layer_id, (xyz, rgba, point_size) in self._pending.items():
             cached = self._layer_cache.get(layer_id)
             if (cached is not None and cached[1] == rgba and cached[2] == point_size
+                    and cached[3] == static_step and cached[4] == lod_step
                     and np.array_equal(cached[0], xyz)):
-                m.visible = True
-            else:
-                m.set_data(xyz, face_color=rgba, edge_color=rgba, size=point_size)
-                m.visible = True
-                self._layer_cache[layer_id] = (xyz, rgba, point_size)
+                continue  # 内容もストライドも前回と同一 → アップロード不要
+
+            m = self._get_or_create_marker(self._markers, layer_id)
+            m.set_data(xyz[::static_step], face_color=rgba, edge_color=rgba, size=point_size)
+            if self._lod_needed:
+                lod = self._get_or_create_marker(self._lod_markers, layer_id)
+                lod.set_data(xyz[::lod_step], face_color=rgba, edge_color=rgba, size=point_size)
+            self._layer_cache[layer_id] = (xyz, rgba, point_size, static_step, lod_step)
+
+        self._apply_layer_visibility()
+
+    def _get_or_create_marker(self, markers: dict[str, Markers], layer_id: str) -> Markers:
+        m = markers.get(layer_id)
+        if m is None:
+            m = Markers(parent=self.view.scene)
+            m.antialias = 0
+            m.visible = False
+            markers[layer_id] = m
+        return m
+
+    def _apply_layer_visibility(self):
+        """レイヤー可視状態を決める唯一の場所。
+
+        アクティブなレイヤーについて、カメラ操作中（_lod_active）かつLODが必要な
+        状態ならLODバッファを、それ以外は静止用バッファを表示する。
+        """
+        show_lod = self._lod_active and self._lod_needed
+        for layer_id, m in self._markers.items():
+            m.visible = (layer_id in self._active_layers) and not show_lod
+        for layer_id, m in self._lod_markers.items():
+            m.visible = (layer_id in self._active_layers) and show_lod
+
+    def _enter_lod(self):
+        """カメラ操作開始: LOD表示に切り替える（visibleフラグの反転のみ、即時）。"""
+        if self._lod_active:
+            return
+        self._lod_active = True
+        if self._lod_needed:
+            self._apply_layer_visibility()
+
+    def _exit_lod(self):
+        """カメラ操作終了: 静止用（高解像度）表示に戻す。"""
+        if not self._lod_active:
+            return
+        self._lod_active = False
+        if self._lod_needed:
+            self._apply_layer_visibility()
 
     def remove_layer(self, layer_id: str):
-        if layer_id in self._markers:
-            self._markers[layer_id].visible = False
-            del self._markers[layer_id]
+        self._active_layers.discard(layer_id)
+        self._pending.pop(layer_id, None)
+        self._layer_cache.pop(layer_id, None)
+        for markers in (self._markers, self._lod_markers):
+            if layer_id in markers:
+                markers[layer_id].visible = False
+                del markers[layer_id]
 
     def clear_all_layers(self):
-        for m in self._markers.values():
-            m.visible = False
+        self._active_layers.clear()
+        self._pending.clear()
+        for markers in (self._markers, self._lod_markers):
+            for m in markers.values():
+                m.visible = False
 
     # ──────────────────────────────────────
     # 高さクリップ プレビュー平面
@@ -253,6 +351,7 @@ class PointCloudScene:
             self._center_anim_timer = Timer(
                 interval=1 / 60, connect=self._on_center_anim_tick, iterations=-1
             )
+        self._enter_lod()  # アニメーション中（毎フレーム再描画）はLOD表示
         self._center_anim_timer.start()
 
     def _on_center_anim_tick(self, event=None):
@@ -260,6 +359,8 @@ class PointCloudScene:
         if t >= 1.0:
             self.view.camera.center = tuple(self._center_anim_target)
             self._center_anim_timer.stop()
+            if not self._dragging:
+                self._exit_lod()
             return
 
         ease = t * t * (3.0 - 2.0 * t)
@@ -379,6 +480,11 @@ class PointCloudScene:
         # 回転・パン開始時は所属ラベルを消す（画面固定なので回転で位置がズレるため）
         self.hide_pick_label()
 
+        # カメラ操作（回転=左 / パン=右）の開始: LOD（間引き）表示に切り替える
+        if event.button in (1, 2):
+            self._dragging = True
+            self._enter_lod()
+
         # 回転操作の開始時のみ回転中心マーカーを表示（パン中はカクカクするため非表示）
         if event.button == 1:
             # modalダイアログ(_show_busy)等でreleaseが取りこぼされると、vispyのドラッグ開始座標
@@ -393,6 +499,32 @@ class PointCloudScene:
         if self._polygon_mode or self._center_pick_mode:
             return
         self._hide_center_marker()
+        # カメラ操作終了: 静止用（高解像度）表示に戻す（visibleフラグの反転のみなので即時）
+        if self._dragging:
+            self._dragging = False
+            self._exit_lod()
+
+    def _on_mouse_wheel(self, event):
+        """ホイールズーム中はLOD表示にし、操作が止まってから少し待って高解像度に戻す。
+
+        canvasレベルの購読はカメラ自身のズーム処理（viewbox経由）とは独立しており、
+        イベントを消費しない（ズーム動作には影響しない）。
+        """
+        if self._polygon_mode or self._center_pick_mode or self._identify_mode:
+            return
+        self._enter_lod()
+        if self._wheel_lod_timer is None:
+            self._wheel_lod_timer = Timer(
+                interval=LOD_WHEEL_LINGER_SEC, connect=self._on_wheel_lod_timeout, iterations=1
+            )
+        # stop()→start() でワンショットを再スタート（startはiter_countをリセットする）
+        self._wheel_lod_timer.stop()
+        self._wheel_lod_timer.start()
+
+    def _on_wheel_lod_timeout(self, event=None):
+        # ドラッグ継続中ならそちらのrelease側でLODを抜ける（ここでは抜けない）
+        if not self._dragging:
+            self._exit_lod()
 
     def _on_mouse_move(self, event):
         if self._polygon_mode and len(self._polygon_pts) > 0:
