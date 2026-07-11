@@ -30,8 +30,7 @@ sig_source_transfer_remain：　ソース行の右クリックメニューから
 sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
 sig_remain_revert       ：　Remain行の右クリックメニューからremain点を未分類に戻す (source_id)
 sig_remain_highlighted  ：　Remain行のハイライト対象を3Dビューに伝える (≥1=ハイライト, -1=解除)
-sig_target_source_changed：　Targetセクションでターゲットに選んだ source_id（Targetは常にSource）
-sig_show_distance_table_clicked：　Sourceセクションの「詳細」ボタン押下（計算ボタンは
+sig_show_distance_table_clicked：　Sourceセクションの「詳細」ボタン押下（ターゲット選択・計算ボタンは
                                   DistanceTableDialog側にある。詳しくはmain.pyを参照）
 
 [公開API（MistAppから呼ばれる、状態更新用）]
@@ -48,7 +47,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea, QPushButton,
-    QSplitter, QFrame, QMenu, QComboBox,
+    QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
@@ -118,7 +117,6 @@ class RightPanel(QWidget):
     sig_remain_visibility      = pyqtSignal(bool)      # remain点群の表示/非表示（一括）
     sig_remain_revert          = pyqtSignal(int)       # (source_id) remain点を未分類に戻す
     sig_remain_highlighted     = pyqtSignal(int)       # ≥1=ハイライト, -1=解除
-    sig_target_source_changed     = pyqtSignal(int)    # ターゲットに選んだ source_id
     sig_show_distance_table_clicked = pyqtSignal()     # 「詳細」ボタン押下
 
     def __init__(self, parent=None):
@@ -128,7 +126,6 @@ class RightPanel(QWidget):
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._highlighted_remain_source_id: int | None = None
-        self._target_source_id: int | None = None
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
         self._remain_rows: dict[int, QWidget] = {}
@@ -141,77 +138,12 @@ class RightPanel(QWidget):
         layout.setSpacing(6)
         layout.setContentsMargins(8, 8, 8, 8)
 
-        layout.addWidget(self._make_target_section())
-
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self._make_source_section())
         splitter.addWidget(self._make_remain_section())
         splitter.addWidget(self._make_tree_section())
         splitter.setSizes([400, 150, 400])
         layout.addWidget(splitter, stretch=1)
-
-    def _make_target_section(self) -> QWidget:
-        container = QWidget()
-        container.setFixedHeight(48)
-        v = QVBoxLayout(container)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(2)
-
-        v.addWidget(_section_label("Target", "ti-target.svg"))
-
-        select_row = QWidget()
-        select_h = QHBoxLayout(select_row)
-        select_h.setContentsMargins(2, 4, 2, 0)
-        prefix_lbl = QLabel("Source:")
-        prefix_lbl.setStyleSheet("color: #ccc;")
-        select_h.addWidget(prefix_lbl)
-        # プルダウンで source を直接選択する（先頭は未選択プレースホルダ）。
-        self._target_combo = QComboBox()
-        self._target_combo.setFocusPolicy(Qt.NoFocus)
-        self._target_combo.setCursor(Qt.PointingHandCursor)
-        self._target_combo.setStyleSheet(
-            "QComboBox { background-color: #2a2a2a; color: #eee; border: 1px solid #555;"
-            " border-radius: 3px; padding: 3px 8px; }"
-            " QComboBox:focus { border: 1px solid #4a9eff; }"
-            " QComboBox QAbstractItemView { background-color: #2a2a2a; color: #eee;"
-            " selection-background-color: #4a9eff; }"
-        )
-        self._target_combo.addItem("unselected", None)  # index 0 = 未選択
-        self._target_combo.setCurrentIndex(0)
-        self._target_combo.activated.connect(self._on_target_combo_changed)
-        select_h.addWidget(self._target_combo, stretch=1)
-        v.addWidget(select_row)
-
-        return container
-
-    def _populate_target_combo(self):
-        """source 一覧に合わせてプルダウンを再構築する（選択状態は維持）。"""
-        source_names = self._last_source_args[0] if self._last_source_args else {}
-        self._target_combo.blockSignals(True)
-        self._target_combo.clear()
-        self._target_combo.addItem("unselected", None)  # index 0 = 未選択
-        for sid in sorted(source_names.keys(), key=lambda s: Path(source_names[s]).stem):
-            self._target_combo.addItem(Path(source_names[sid]).stem, sid)
-        idx = self._target_combo.findData(self._target_source_id)
-        if idx < 0:
-            idx = 0  # 対象が消えた場合は未選択（index 0）に戻す
-            self._target_source_id = None
-        self._target_combo.setCurrentIndex(idx)
-        self._target_combo.blockSignals(False)
-
-    def _on_target_combo_changed(self, index: int):
-        source_id = self._target_combo.itemData(index)
-        if source_id is None:  # unselected 項目を選んでも何もしない
-            return
-        self._target_source_id = source_id
-        self.sig_target_source_changed.emit(source_id)
-
-    def reset_target(self):
-        """プロジェクト再読み込み/LASインポート時にターゲット選択をクリアする。"""
-        self._target_source_id = None
-        self._target_combo.blockSignals(True)
-        self._target_combo.setCurrentIndex(0)  # unselected
-        self._target_combo.blockSignals(False)
 
     def _make_source_section(self) -> QWidget:
         container = QWidget()
@@ -380,7 +312,6 @@ class RightPanel(QWidget):
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool],
                         source_visible: dict[int, bool] | None = None):
         self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked, source_visible)
-        self._populate_target_combo()
         _clear_layout(self._source_layout)
         self._source_rows = {}
         if self._source_sort_mode == "progress":

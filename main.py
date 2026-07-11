@@ -207,7 +207,6 @@ class MistApp(QMainWindow):
         rp.sig_remain_visibility.connect(self._on_remain_visibility)
         rp.sig_remain_revert.connect(self._on_remain_revert)
         rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
-        rp.sig_target_source_changed.connect(self._on_target_source_changed)
         rp.sig_show_distance_table_clicked.connect(self._on_show_distance_table_clicked)
 
     # ──────────────────────────────────────
@@ -256,7 +255,6 @@ class MistApp(QMainWindow):
         self._selected = {}
         self._target_source_id = None
         self._source_distances = {}
-        self.right_panel.reset_target()
         self._redraw()
         self._refresh_source_panel()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
@@ -326,7 +324,6 @@ class MistApp(QMainWindow):
         self._selected = {}
         self._target_source_id = None
         self._source_distances = {}
-        self.right_panel.reset_target()
         self._redraw()
         self._refresh_source_panel()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
@@ -536,10 +533,6 @@ class MistApp(QMainWindow):
             self.store.view_state["remain_visible"],
         )
 
-    def _on_target_source_changed(self, source_id: int):
-        self._target_source_id = source_id
-        self._redraw()
-
     def _compute_target_distances(self, parent: QWidget) -> bool:
         """ターゲットSourceを基準に他の全Sourceとの最近傍距離を計算する。
 
@@ -603,13 +596,23 @@ class MistApp(QMainWindow):
             QMessageBox.information(self, "情報", "Sourceが読み込まれていません")
             return
         rows, target_name = self._build_distance_rows()
-        dialog = DistanceTableDialog(self, target_name, rows)
+        dialog = DistanceTableDialog(
+            self, self.store.source_names, self._target_source_id, target_name, rows
+        )
+
+        def _on_target_changed(source_id):
+            self._target_source_id = source_id
+            self._source_distances = {}  # ターゲットが変わったら既存の距離結果は無効化
+            self._redraw()
+            new_rows, new_target_name = self._build_distance_rows()
+            dialog.update_target(new_target_name, new_rows)
 
         def _on_compute():
             if self._compute_target_distances(dialog):
                 new_rows, _ = self._build_distance_rows()
                 dialog.update_rows(new_rows)
 
+        dialog.sig_target_changed.connect(_on_target_changed)
         dialog.sig_compute_clicked.connect(_on_compute)
         dialog.exec_()
 
