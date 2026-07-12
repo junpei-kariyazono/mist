@@ -108,11 +108,11 @@ class LeftPanel(QWidget):
 
         # タイトル
         title = QLabel("MIST")
-        title.setStyleSheet("font-size: 18px; font-weight: bold; color: #4a9eff;")
+        title.setStyleSheet("font-size: 14pt; font-weight: bold; color: #4a9eff;")
         layout.addWidget(title)
 
         sub = QLabel("Manual Individual tree\nSegmentation Tool")
-        sub.setStyleSheet("font-size: 10px; color: #888;")
+        sub.setStyleSheet("font-size: 8pt; color: #888;")
         layout.addWidget(sub)
 
         layout.addWidget(_make_separator())
@@ -171,7 +171,7 @@ class LeftPanel(QWidget):
 
         # ステータス表示
         self._lbl_status = QLabel("")
-        self._lbl_status.setStyleSheet("color: #aaa; font-size: 10px;")
+        self._lbl_status.setStyleSheet("color: #aaa; font-size: 8pt;")
         self._lbl_status.setWordWrap(True)
         layout.addWidget(self._lbl_status)
 
@@ -181,7 +181,7 @@ class LeftPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         lbl = QLabel("Selection")
-        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 8pt;")
         layout.addWidget(lbl)
 
         def _clip_tool_btn() -> QToolButton:
@@ -268,7 +268,7 @@ class LeftPanel(QWidget):
                 border-radius: 3px;
                 color: #ddd;
                 padding: 4px 2px;
-                font-size: 10px;
+                font-size: 8pt;
             }
             QToolButton:hover   { background-color: #3a3a3a; }
             QToolButton:pressed { background-color: #444; }
@@ -283,7 +283,7 @@ class LeftPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         lbl = QLabel("View")
-        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 8pt;")
         layout.addWidget(lbl)
 
         self._btn_center_pick = QPushButton("Set Center")
@@ -314,7 +314,7 @@ class LeftPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         lbl = QLabel("Height Clip")
-        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 10px;")
+        lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 8pt;")
         layout.addWidget(lbl)
 
         self._z_bounds = (0.0, 0.0)

@@ -16,7 +16,8 @@ tree_names : dict[int, str]
 
 tree_assignments : dict[int, np.ndarray]
     source_id -> sources と同じ長さのint32配列。各点がどの個体に属するかを示す
-    （0=未分類、REMAIN_ID(-1)=remain＝意図的に捨てた点、n>0=個体nに属する）。
+    （0=未分類、REMAIN_ID(-1)=remain＝意図的に捨てた点、
+    n>0=個体nに属する）。
 
 source_colors : dict[int, list[float]]
     source_id -> RGB色（add_source時にPALETTE_COLORSからid順に割り当て）。保存はしない
@@ -52,9 +53,9 @@ view_state:
         clip_indices/tree_visible/source_visibleとは独立した追加フィルタとして
         visible_indices にAND条件で適用される。
     remain_visible  : bool                              └─ feeds visible_indices
-        remain（tree_assignments==REMAIN_ID）点群の表示/非表示。source_visible/tree_visibleと
-        異なりid別ではなく単一フラグ（全ソース横断で一括）。専用のロック概念は持たない
-        （表示中なら常にselectable_indicesにも含まれる）。
+        remain（tree_assignments==REMAIN_ID）点群の表示/非表示。source_visible/
+        tree_visibleと異なりid別ではなく単一フラグ（全ソース横断で一括）。専用のロック概念は
+        持たない（表示中なら常にselectable_indicesにも含まれる）。
     selectable_indices : dict[int, np.ndarray]         ★ 二次アウトプット
         ポリゴン選択の対象にできる点のインデックス。visible_indices を
         source_locked / tree_locked でさらに絞り込んだ結果で、
@@ -102,8 +103,9 @@ view_state = {
         2: np.array([0, 1], dtype=np.int32),
     },
     "clip_history": deque([                       # └─ feeds visible (Undo)
-        {1: np.array([0, 1, 2], dtype=np.int32),
-         2: np.array([0, 1], dtype=np.int32)},
+        # 各エントリはHideで「除外したインデックス（差分）」のみ。
+        # Undoは差分をclip_indicesに戻して復元する（全点スナップショットは持たない）
+        {1: np.array([1], dtype=np.int32)},
         {...},
          ...
     ], maxlen=20),
@@ -152,7 +154,7 @@ from collections import deque
 import numpy as np
 
 
-REMAIN_ID = -1  # 意図的に捨てた点（noise/floating）を示す特殊な個体ID
+REMAIN_ID = -1       # 意図的に捨てた点（noise/floating）を示す特殊な個体ID
 
 
 PALETTE_COLORS: list[list[float]] = [
@@ -191,7 +193,7 @@ class TreeStore:
             "source_visible": {},     #   └─ feeds visible: source_id -> 表示/非表示
             "tree_visible": {},       #   └─ feeds visible: tree_id -> 表示/非表示
             "height_range": None,     #   └─ feeds visible: (z_min, z_max) | None
-            "remain_visible": True,   #   └─ feeds visible: remain点群の表示/非表示（一括）
+            "remain_visible": True,   #   └─ feeds visible: remain(-1)点群の表示/非表示（一括）
             "selectable_indices": {},  # ★二次アウトプット: visible_indices + lock flags から導出（都度更新）
             "source_locked": {},      #   └─ feeds selectable: source_id -> ロック中か
             "tree_locked": {},        #   └─ feeds selectable: tree_id -> ロック中か
@@ -231,7 +233,7 @@ class TreeStore:
         self._update_visible_indices()
 
     def set_remain_visible(self, visible: bool):
-        """remain点群（tree_assignments==REMAIN_ID）の表示/非表示を一括で切り替える。"""
+        """remain（範囲外）点群（tree_assignments==REMAIN_ID）の表示/非表示を一括で切り替える。"""
         self.view_state["remain_visible"] = visible
         self._update_visible_indices()
 
@@ -259,31 +261,37 @@ class TreeStore:
         height_range = self.view_state.get("height_range")
         result = {}
         selectable = {}
+
+        # tree_assignmentsの値 {REMAIN_ID(-1), 0(未分類), 1..T(個体)} を `ids + 1` で
+        # 参照するルックアップテーブル。個体ごとの全点比較ループ（O(個体数×N)）を
+        # 1回のgather（O(N)）に置き換える。
+        #   index 0     : remain（全ソース共通。remainにロックはない）
+        #   index 1     : 未分類（source_visible/source_lockedをソース毎に差し替え）
+        #   index tid+1 : 個体tid
+        max_id = max(self.tree_names, default=0)
+        vis_lut = np.zeros(max_id + 2, dtype=bool)
+        sel_lut = np.ones(max_id + 2, dtype=bool)
+        vis_lut[0] = self.view_state.get("remain_visible", True)
+        for tree_id in self.tree_names:
+            vis_lut[tree_id + 1] = self.view_state["tree_visible"].get(tree_id, True)
+            sel_lut[tree_id + 1] = not self.view_state["tree_locked"].get(tree_id, False)
+
         for source_id in self.sources:
             clip = self.view_state["clip_indices"].get(source_id)
             if clip is None or len(clip) == 0:
                 continue
             ids = self.tree_assignments[source_id][clip]
-            mask = np.zeros(len(clip), dtype=bool)
-            if self.view_state["source_visible"].get(source_id, True):
-                mask |= (ids == 0)
-            for tree_id in self.tree_names:
-                if self.view_state["tree_visible"].get(tree_id, True):
-                    mask |= (ids == tree_id)
-            if self.view_state.get("remain_visible", True):
-                mask |= (ids == REMAIN_ID)
+            vis_lut[1] = self.view_state["source_visible"].get(source_id, True)
+            sel_lut[1] = not self.view_state["source_locked"].get(source_id, False)
+            lut_idx = ids + 1
+            mask = vis_lut[lut_idx]
             if height_range is not None:
                 z = self.sources[source_id][clip, 2]
                 mask &= (z >= height_range[0]) & (z <= height_range[1])
             if mask.any():
                 result[source_id] = clip[mask].astype(np.int32)
 
-                lock_mask = mask.copy()
-                if self.view_state["source_locked"].get(source_id, False):
-                    lock_mask &= (ids != 0)
-                for tree_id in self.tree_names:
-                    if self.view_state["tree_locked"].get(tree_id, False):
-                        lock_mask &= (ids != tree_id)
+                lock_mask = mask & sel_lut[lut_idx]
                 if lock_mask.any():
                     selectable[source_id] = clip[lock_mask].astype(np.int32)
         self.view_state["visible_indices"] = result
@@ -294,21 +302,47 @@ class TreeStore:
     # ──────────────────────────────────────
 
     def clip_by_indices_exclude(self, excluded: dict[int, np.ndarray]):
-        """指定インデックスを非表示にする（選択範囲を除外）。"""
-        snapshot = {k: v.copy() for k, v in self.view_state["clip_indices"].items()}
-        self.view_state["clip_history"].append(snapshot)
+        """指定インデックスを非表示にする（選択範囲を除外）。
 
+        減算はソート系(setdiff1d)ではなくscatterマスクで行う（O(N)、clipは昇順なので
+        結果も昇順のまま）。Undo履歴にはclip_indices全体のコピーではなく
+        「実際に除外したインデックス（差分）」だけを積む — 全点コピーだと
+        大規模点群で履歴20件が数GBに膨らむため。
+        """
+        delta = {}
         new_clip = dict(self.view_state["clip_indices"])
         for source_id, ex_indices in excluded.items():
-            if source_id in new_clip:
-                new_clip[source_id] = np.setdiff1d(new_clip[source_id], ex_indices).astype(np.int32)
+            clip = new_clip.get(source_id)
+            if clip is None or len(ex_indices) == 0:
+                continue
+            ex_mask = np.zeros(len(self.sources[source_id]), dtype=bool)
+            ex_mask[ex_indices] = True
+            keep = ~ex_mask[clip]
+            removed = clip[~keep]
+            if len(removed) == 0:
+                continue
+            delta[source_id] = removed
+            new_clip[source_id] = clip[keep]
+        self.view_state["clip_history"].append(delta)
         self._set_clip_indices(new_clip)
 
     def undo_clip(self) -> bool:
-        """1つ前の状態に戻す。戻れたらTrue。"""
+        """1つ前の状態に戻す。戻れたらTrue。
+
+        履歴の差分（除外したインデックス）を現在のclip_indicesに戻して復元する。
+        """
         if not self.view_state["clip_history"]:
             return False
-        self._set_clip_indices(self.view_state["clip_history"].pop())
+        delta = self.view_state["clip_history"].pop()
+        new_clip = dict(self.view_state["clip_indices"])
+        for source_id, removed in delta.items():
+            keep = np.zeros(len(self.sources[source_id]), dtype=bool)
+            cur = new_clip.get(source_id)
+            if cur is not None:
+                keep[cur] = True
+            keep[removed] = True
+            new_clip[source_id] = np.flatnonzero(keep).astype(np.int32)
+        self._set_clip_indices(new_clip)
         return True
 
     def reset_clip(self):
@@ -363,6 +397,9 @@ class TreeStore:
 
         for source_id, assignments in tree_assignments.items():
             if source_id in self.tree_assignments:
+                # 旧「近傍抽出」機能で保存された第二remainクラス(-2)は廃止したため、
+                # 読み込み時に通常のremain(-1)へ畳み込む（どのバケットにも属さず消える点を防ぐ）。
+                assignments = np.where(assignments == -2, REMAIN_ID, assignments)
                 self.tree_assignments[source_id] = assignments
 
         self._update_visible_indices()

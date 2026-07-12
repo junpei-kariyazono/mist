@@ -164,7 +164,7 @@ class _EyeToggle(QPushButton):
         super().__init__()
         if _EyeToggle._ICON_VISIBLE is None:
             _EyeToggle._ICON_VISIBLE = _load_icon("eye.png", QColor("#eee"))
-            _EyeToggle._ICON_HIDDEN = _load_icon("eye.png", QColor("#666"))
+            _EyeToggle._ICON_HIDDEN = _load_icon("eye.png", QColor("#444"))
 
         self.setCheckable(True)
         self.setChecked(checked)
@@ -190,7 +190,7 @@ class _LockToggle(QPushButton):
         super().__init__()
         if _LockToggle._ICON_LOCKED is None:
             _LockToggle._ICON_LOCKED = _load_icon("lock.png", QColor("#eee"))
-            _LockToggle._ICON_UNLOCKED = _load_icon("lock.png", QColor("#666"))
+            _LockToggle._ICON_UNLOCKED = _load_icon("lock.png", QColor("#444"))
 
         self.setCheckable(True)
         self.setChecked(checked)
@@ -339,7 +339,7 @@ def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatc
     layout.addWidget(name_label, 1)
     if extra_text is not None:
         extra_label = QLabel(extra_text)
-        extra_label.setStyleSheet("color: #888; padding-right: 4px;")
+        extra_label.setStyleSheet("color: #ccc; padding-right: 4px;")
         layout.addWidget(extra_label)
     if on_name_click is not None:
         row.clicked.connect(on_name_click)

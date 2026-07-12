@@ -30,11 +30,13 @@ sig_source_transfer_remain：　ソース行の右クリックメニューから
 sig_remain_visibility   ：　remain点群の表示/非表示を一括切り替え (visible)
 sig_remain_revert       ：　Remain行の右クリックメニューからremain点を未分類に戻す (source_id)
 sig_remain_highlighted  ：　Remain行のハイライト対象を3Dビューに伝える (≥1=ハイライト, -1=解除)
+sig_show_distance_table_clicked：　Sourceセクションの「詳細」ボタン押下（ターゲット選択・計算ボタンは
+                                  DistanceTableDialog側にある。詳しくはmain.pyを参照）
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
 RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
-RightPanel.update_remain   ：　Remainセクション（ソース別件数の内訳+一括表示トグル）を再構築
+RightPanel.update_remain   ：　Remainセクション（ソース別の件数一覧+一括表示トグル）を再構築
 RightPanel.set_highlight   ：　外部（Identify）からハイライト対象を設定し行背景を同期
 """
 
@@ -48,11 +50,25 @@ from PyQt5.QtWidgets import (
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QColor, QPainter, QPen
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _load_svg_icon, _stretch_name_label
+from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableRow, _ClickableLabel, _load_svg_icon, _stretch_name_label
 
-REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（main.pyのREMAIN_COLORと一致させる）
+REMAIN_COLOR = [0.5, 0.5, 0.5]  # remainの固定色（main.pyのREMAIN_COLORと一致させる）
+
+
+class _DiagonalSeparator(QWidget):
+    """Remainヘッダーの凡例間に入れる斜めの区切り線。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(10, 16)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor("#666"), 1))
+        w, h = self.width(), self.height()
+        p.drawLine(w - 2, 2, 2, h - 2)  # 右上→左下
 
 
 def _format_point_count(n: int) -> str:
@@ -64,14 +80,23 @@ def _format_point_count(n: int) -> str:
     return f"{n} pt"
 
 
-def _section_label(text: str) -> QLabel:
-    """セクション見出し用のQLabel。背景色を付けて本文行と視覚的に区別する。"""
-    lbl = QLabel(text)
-    lbl.setStyleSheet(
-        "background-color: #333; font-weight: bold; color: #ccc; font-size: 11px; padding: 4px 6px;"
-    )
-    return lbl
-
+def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
+    """セクション見出し用のウィジェット。アイコン（任意）＋テキストを横並びにし、
+    背景色を付けて本文行と視覚的に区別する。"""
+    container = QWidget()
+    container.setStyleSheet("background-color: #333;")
+    h = QHBoxLayout(container)
+    h.setContentsMargins(6, 4, 6, 4)
+    h.setSpacing(4)
+    if icon_filename is not None:
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(_load_svg_icon(icon_filename, QColor("#ccc"), size=14).pixmap(14, 14))
+        h.addWidget(icon_lbl)
+    text_lbl = QLabel(text)
+    text_lbl.setStyleSheet("font-weight: bold; color: #ccc;")
+    h.addWidget(text_lbl)
+    h.addStretch()
+    return container
 
 
 class RightPanel(QWidget):
@@ -92,6 +117,7 @@ class RightPanel(QWidget):
     sig_remain_visibility      = pyqtSignal(bool)      # remain点群の表示/非表示（一括）
     sig_remain_revert          = pyqtSignal(int)       # (source_id) remain点を未分類に戻す
     sig_remain_highlighted     = pyqtSignal(int)       # ≥1=ハイライト, -1=解除
+    sig_show_distance_table_clicked = pyqtSignal()     # 「詳細」ボタン押下
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -103,7 +129,9 @@ class RightPanel(QWidget):
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
         self._remain_rows: dict[int, QWidget] = {}
-        self._source_sort_mode: str = "name"  # "name" or "progress"
+        self._source_sort_field: str = "name"  # "name" / "metric"
+        self._source_sort_ascending: bool = True
+        self._source_metric: str = "progress"  # "progress" / "distance"
         self._last_source_args: tuple | None = None
         self._setup_ui()
 
@@ -114,9 +142,9 @@ class RightPanel(QWidget):
 
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self._make_source_section())
-        splitter.addWidget(self._make_tree_section())
         splitter.addWidget(self._make_remain_section())
-        splitter.setSizes([400, 400, 150])
+        splitter.addWidget(self._make_tree_section())
+        splitter.setSizes([400, 150, 400])
         layout.addWidget(splitter, stretch=1)
 
     def _make_source_section(self) -> QWidget:
@@ -129,16 +157,25 @@ class RightPanel(QWidget):
         title_h = QHBoxLayout(title_row)
         title_h.setContentsMargins(0, 0, 0, 0)
         title_h.setSpacing(0)
-        title_h.addWidget(_section_label("Source"), stretch=1)
-        self._source_sort_btn = QPushButton()
-        self._source_sort_btn.setFlat(True)
-        self._source_sort_btn.setFixedSize(22, 22)
-        self._source_sort_btn.setIcon(_load_svg_icon("ti-arrows-sort.svg", QColor("#ccc"), size=14))
-        self._source_sort_btn.setCursor(Qt.PointingHandCursor)
-        self._source_sort_btn.setStyleSheet("background-color: #333; border: none;")
-        self._source_sort_btn.setToolTip("表示順を変更")
-        self._source_sort_btn.clicked.connect(self._show_source_sort_menu)
-        title_h.addWidget(self._source_sort_btn)
+        title_h.addWidget(_section_label("Source", "ti-cloud.svg"), stretch=1)
+        self._details_btn = QPushButton()
+        self._details_btn.setFlat(True)
+        self._details_btn.setFixedSize(22, 22)
+        self._details_btn.setIcon(_load_svg_icon("ti-table.svg", QColor("#ccc"), size=14))
+        self._details_btn.setCursor(Qt.PointingHandCursor)
+        self._details_btn.setStyleSheet("background-color: #333; border: none;")
+        self._details_btn.setToolTip("詳細")
+        self._details_btn.clicked.connect(self.sig_show_distance_table_clicked.emit)
+        title_h.addWidget(self._details_btn)
+        self._source_metric_toggle_btn = QPushButton()
+        self._source_metric_toggle_btn.setFlat(True)
+        self._source_metric_toggle_btn.setFixedSize(22, 22)
+        self._source_metric_toggle_btn.setIcon(_load_svg_icon("ti-filter-lines.svg", QColor("#ccc"), size=14))
+        self._source_metric_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self._source_metric_toggle_btn.setStyleSheet("background-color: #333; border: none;")
+        self._source_metric_toggle_btn.setToolTip("Prog./Dist.表示切替")
+        self._source_metric_toggle_btn.clicked.connect(self._show_source_metric_menu)
+        title_h.addWidget(self._source_metric_toggle_btn)
         v.addWidget(title_row)
 
         header = QWidget()
@@ -154,12 +191,17 @@ class RightPanel(QWidget):
         swatch_ph = QWidget()
         swatch_ph.setFixedSize(14, 14)
         h.addWidget(swatch_ph)
-        h.addStretch()
-        progress_lbl = QLabel("Prog.")
-        progress_lbl.setStyleSheet("color: #888; padding-right: 4px;")
-        h.addWidget(progress_lbl)
+        self._source_name_header = _ClickableLabel("Name")
+        self._source_name_header.setStyleSheet("color: #ccc;")
+        self._source_name_header.clicked.connect(self._on_source_name_header_clicked)
+        h.addWidget(self._source_name_header, 1)
+        self._source_metric_header = _ClickableLabel("Prog.")
+        self._source_metric_header.setStyleSheet("color: #ccc; padding-right: 4px;")
+        self._source_metric_header.clicked.connect(self._on_source_metric_header_clicked)
+        h.addWidget(self._source_metric_header)
         v.addWidget(header)
         v.addWidget(_make_separator())
+        self._update_source_header_labels()
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -173,24 +215,53 @@ class RightPanel(QWidget):
 
         return container
 
-    def _show_source_sort_menu(self):
+    def _update_source_header_labels(self):
+        arrow = " ▴" if self._source_sort_ascending else " ▾"
+        name_text = "Name" + (arrow if self._source_sort_field == "name" else "")
+        metric_label = "Prog." if self._source_metric == "progress" else "Dist."
+        metric_text = metric_label + (arrow if self._source_sort_field == "metric" else "")
+        self._source_name_header.setText(name_text)
+        self._source_metric_header.setText(metric_text)
+
+    def _on_source_name_header_clicked(self):
+        if self._source_sort_field == "name":
+            self._source_sort_ascending = not self._source_sort_ascending
+        else:
+            self._source_sort_field = "name"
+            self._source_sort_ascending = True
+        self._resort_sources()
+
+    def _on_source_metric_header_clicked(self):
+        if self._source_sort_field == "metric":
+            self._source_sort_ascending = not self._source_sort_ascending
+        else:
+            self._source_sort_field = "metric"
+            self._source_sort_ascending = True
+        self._resort_sources()
+
+    def _show_source_metric_menu(self):
         menu = QMenu(self)
-        name_action = menu.addAction("Name")
-        name_action.setCheckable(True)
-        name_action.setChecked(self._source_sort_mode == "name")
         progress_action = menu.addAction("Prog.")
         progress_action.setCheckable(True)
-        progress_action.setChecked(self._source_sort_mode == "progress")
+        progress_action.setChecked(self._source_metric == "progress")
+        distance_action = menu.addAction("Dist.")
+        distance_action.setCheckable(True)
+        distance_action.setChecked(self._source_metric == "distance")
 
-        def _select(mode: str):
-            if self._source_sort_mode != mode:
-                self._source_sort_mode = mode
-                if self._last_source_args is not None:
-                    self.update_sources(*self._last_source_args)
+        def _select(metric):
+            if self._source_metric != metric:
+                self._source_metric = metric
+                self._resort_sources()
 
-        name_action.triggered.connect(lambda: _select("name"))
         progress_action.triggered.connect(lambda: _select("progress"))
-        menu.exec_(self._source_sort_btn.mapToGlobal(self._source_sort_btn.rect().bottomLeft()))
+        distance_action.triggered.connect(lambda: _select("distance"))
+        menu.exec_(self._source_metric_toggle_btn.mapToGlobal(
+            self._source_metric_toggle_btn.rect().bottomLeft()))
+
+    def _resort_sources(self):
+        self._update_source_header_labels()
+        if self._last_source_args is not None:
+            self.update_sources(*self._last_source_args)
 
     def _make_tree_section(self) -> QWidget:
         container = QWidget()
@@ -198,7 +269,7 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        v.addWidget(_section_label("Tree"))
+        v.addWidget(_section_label("Tree", "ti-tree.svg"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -235,8 +306,9 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
 
-        v.addWidget(_section_label("Remain"))
+        v.addWidget(_section_label("Remain", "ti-cloud-question.svg"))
 
+        # Source/Tree と同じく、セクションヘッダ行に一括表示トグルを置く（サブグループ見出しなし）。
         header = QWidget()
         h = QHBoxLayout(header)
         h.setContentsMargins(2, 0, 0, 0)
@@ -245,13 +317,13 @@ class RightPanel(QWidget):
         self._remain_eye.toggled.connect(self.sig_remain_visibility.emit)
         h.addWidget(self._remain_eye)
         legend = QWidget()
-        legend.setFixedSize(14, 14)
+        legend.setFixedSize(10, 10)
         r, g, b = (int(c * 255) for c in REMAIN_COLOR)
         legend.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 2px;")
         h.addWidget(legend)
         h.addStretch()
         self._remain_total_lbl = QLabel(_format_point_count(0))
-        self._remain_total_lbl.setStyleSheet("color: #888; padding-right: 4px;")
+        self._remain_total_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
         h.addWidget(self._remain_total_lbl)
         v.addWidget(header)
         v.addWidget(_make_separator())
@@ -274,17 +346,23 @@ class RightPanel(QWidget):
 
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool],
-                        source_visible: dict[int, bool] | None = None):
-        self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked, source_visible)
+                        source_visible: dict[int, bool] | None = None,
+                        distances: dict[int, float] | None = None):
+        self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked,
+                                   source_visible, distances)
         _clear_layout(self._source_layout)
         self._source_rows = {}
-        if self._source_sort_mode == "progress":
-            ordered_ids = sorted(
-                source_names.keys(),
-                key=lambda sid: unclassified_pct.get(sid, 0), reverse=True,
-            )
+        if self._source_sort_field == "metric":
+            if self._source_metric == "progress":
+                metric_key = lambda sid: unclassified_pct.get(sid, 0)
+            else:
+                dist_map = distances or {}
+                metric_key = lambda sid: (v if (v := dist_map.get(sid)) is not None else float("inf"))
+            ordered_ids = sorted(source_names.keys(), key=metric_key,
+                                  reverse=not self._source_sort_ascending)
         else:
-            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem)
+            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem,
+                                  reverse=not self._source_sort_ascending)
         for source_id in ordered_ids:
             name = source_names[source_id]
             lock = _LockToggle(checked=source_locked.get(source_id, False))
@@ -303,9 +381,13 @@ class RightPanel(QWidget):
                 )
             )
             pct = unclassified_pct.get(source_id, 0)
-            pct_text = f"{pct:.0f}%"
+            if self._source_metric == "progress":
+                metric_text = "Done" if pct == 0 else f"{pct:.1f}%"
+            else:
+                dist = (distances or {}).get(source_id)
+                metric_text = f"{dist:.2f}" if dist is not None else "-"
             display_name = Path(name).stem
-            row = _make_list_row(lock, toggle, display_name, swatch, extra_text=pct_text,
+            row = _make_list_row(lock, toggle, display_name, swatch, extra_text=metric_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(
@@ -344,12 +426,14 @@ class RightPanel(QWidget):
         self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
         self._tree_layout.addStretch()
 
-    def update_remain(self, remain_counts: dict[int, int], source_names: dict[int, str], visible: bool):
-        """Remainセクション（ソース別件数の内訳、クリックでハイライト+メニュー）を再構築する。"""
+    def update_remain(self, remain_counts: dict[int, int],
+                      source_names: dict[int, str], visible: bool):
+        """Remainセクション（ソース別の件数一覧、クリックでハイライト+メニュー）を再構築する。"""
         _clear_layout(self._remain_layout)
         self._remain_rows = {}
         total = 0
-        for source_id, count in remain_counts.items():
+        for source_id in sorted(remain_counts):
+            count = remain_counts.get(source_id, 0)
             if count <= 0:
                 continue
             total += count
@@ -361,7 +445,7 @@ class RightPanel(QWidget):
             _stretch_name_label(name_lbl, name)
             row_h.addWidget(name_lbl, 1)
             count_lbl = QLabel(_format_point_count(count))
-            count_lbl.setStyleSheet("color: #888;")
+            count_lbl.setStyleSheet("color: #ccc;")
             row_h.addWidget(count_lbl)
             row.clicked.connect(lambda sid=source_id: self._on_remain_row_clicked(sid))
             row.setContextMenuPolicy(Qt.CustomContextMenu)
