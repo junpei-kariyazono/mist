@@ -79,7 +79,18 @@ class DistanceTableDialog(QDialog):
         self._table.setColumnWidth(0, 28)
         header.setSectionResizeMode(self._table.columnCount() - 1, QHeaderView.Stretch)
         header.sortIndicatorChanged.connect(self._reattach_visibility_widgets)
+        # QHeaderViewはセルウィジェットの埋め込みに未対応なため、ヘッダーの子ウィジェットとして
+        # 生成しセクション0の矩形に手動で重ねる。ボタンがセル全体を覆うのでクリックはボタンが
+        # 消費し、他列のようなソート（昇順・降順切り替え）はこの列では発生しない。
+        self._eye_all = _EyeToggle(checked=True)
+        self._eye_all.setParent(header)
+        self._eye_all.setCursor(Qt.PointingHandCursor)
+        self._eye_all.setAttribute(Qt.WA_NoMousePropagation)
+        self._eye_all.toggled.connect(self._on_eye_all_toggled)
+        self._eye_all.show()
+        header.sectionResized.connect(lambda *_args: self._reposition_eye_all())
         self._populate(rows)
+        self._reposition_eye_all()
         layout.addWidget(self._table)
 
         target_row = QWidget()
@@ -103,6 +114,11 @@ class DistanceTableDialog(QDialog):
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 初回表示でヘッダーの実寸（フォントメトリクス反映後）が確定するため、念のため再配置する。
+        self._reposition_eye_all()
+
     def _title_for(self, target_name: str | None) -> str:
         title = "Source Statistics / Distance Table"
         if target_name is not None:
@@ -125,6 +141,20 @@ class DistanceTableDialog(QDialog):
             return
         self._target_source_id = source_id
         self.sig_target_changed.emit(source_id)
+
+    def _reposition_eye_all(self):
+        header = self._table.horizontalHeader()
+        x = header.sectionViewportPosition(0)
+        w = header.sectionSize(0)
+        h = header.height()
+        bw, bh = self._eye_all.width(), self._eye_all.height()
+        self._eye_all.move(x + (w - bw) // 2, (h - bh) // 2)
+
+    def _on_eye_all_toggled(self, checked: bool):
+        for source_id in self._source_names:
+            self._source_visible[source_id] = checked
+            self.sig_source_visibility.emit(source_id, checked)
+        self._reattach_visibility_widgets()
 
     def _set_visibility_widget(self, row: int, source_id: int):
         toggle = _EyeToggle(checked=self._source_visible.get(source_id, True))
@@ -170,6 +200,13 @@ class DistanceTableDialog(QDialog):
         # setSortingEnabled(True) 直後はQtの既定で列1降順になるため、
         # 初期表示はSource名の昇順に明示し直す。
         self._table.sortByColumn(1, Qt.AscendingOrder)
+
+        # ヘッダーの目アイコンは実際の可視状態（全表示か否か）に同期させる。
+        # プログラムによる状態更新なので、ユーザークリックとして誤発火しないようblockSignalsで囲む。
+        all_visible = all(self._source_visible.get(sid, True) for sid in self._source_names)
+        self._eye_all.blockSignals(True)
+        self._eye_all.setChecked(all_visible)
+        self._eye_all.blockSignals(False)
 
     def update_rows(self, rows: list[tuple[int, str, int, float, float | None]],
                      source_visible: dict[int, bool]):
