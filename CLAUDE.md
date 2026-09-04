@@ -1,5 +1,11 @@
 # CLAUDE.md
 
+> **注意**: このファイルは「点群の遅延ロード化」アップデートの作業中の状態を
+> 記述している。データモデルと永続化に関する記述（特に "Project persistence",
+> "Data model", "Remain classification"）は古い可能性がある。
+> **あるべき仕様は必ず `docs/data_structure.md` を見ること。**
+> 本ファイルは「現状のコードがどうなっているか」を知る目的にのみ使う。
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## What this is
