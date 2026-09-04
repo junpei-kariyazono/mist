@@ -57,12 +57,9 @@ ui/
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
              picker, and a name — source rows also show their unclassified-point percentage);
              each list's header also has its own _EyeToggle to show/hide everything in that list
-             at once (see "Color customization"); a third "Remain" section (see "Remain
-             classification") sits at the same QSplitter level with a single show/hide _EyeToggle
-             and read-only per-source remain-count rows (no lock/swatch/rename); right-clicking a source
-             row opens a QMenu to transfer its unclassified points to remain; the three sections
-             sit in a QSplitter for resizable vertical allocation, communicates upward only via
-             pyqtSignal. The LAS export button lives in `LeftPanel`, not here (see "Export").
+             at once (see "Color customization"); the two sections sit in a QSplitter for
+             resizable vertical allocation, communicates upward only via pyqtSignal. The LAS
+             export button lives in `LeftPanel`, not here (see "Export").
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
              _ClickableLabel, _ClickableRow, _InlineEditLabel) used by both side panels.
@@ -121,10 +118,9 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
 - `TreeStore.source_names: dict[int, str]` — `source_id -> original filename` (e.g. `"a.las"`),
   used for display and as the export filename stem for unclassified points.
 - `TreeStore.tree_assignments: dict[int, np.ndarray]` — `source_id -> int32` array, same length
-  as `sources[source_id]`. `0` = unclassified, `REMAIN_ID` (`-1`) = remain (intentionally
-  discarded noise/floating points — see "Remain classification" below), `n` (>0) = belongs to
-  individual `n`. This is the single source of truth
-  for individual assignment; there is no nested `trees[source][indices]` structure.
+  as `sources[source_id]`. `0` = unclassified, `n` (>0) = belongs to individual `n`. This is the
+  single source of truth for individual assignment; there is no nested `trees[source][indices]`
+  structure.
 - `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
 - `TreeStore.source_colors: dict[int, list[float]]` / `TreeStore.tree_colors: dict[int,
   list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
@@ -133,17 +129,14 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   project open.
 - `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — **primary output** (what
   the view reads). `_update_visible_indices()` recomputes and caches this from `clip_indices`
-  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`), `tree_visible`
-  (for points belonging to a visible individual, `tree_assignments == tree_id`),
-  and `remain_visible` (for `tree_assignments == REMAIN_ID`), further AND-ed with `height_range` if
-  set. Since `tree_assignments[i]` is exactly one of `0`/`REMAIN_ID`/a single
-  `tree_id`, a point can never appear in more than one bucket — no dedup needed. This recompute
-  runs at the end of every mutator (`add_source`, `set_source_visible`, `set_tree_visible`,
-  `set_remain_visible`,
-  `set_source_locked`, `set_tree_locked`, `set_height_range`, `clip_by_indices_exclude`,
-  `undo_clip`, `reset_clip`, `create_tree`,
-  `transfer_unclassified_to_remain`, `revert_remain_to_unclassified`) — the
-  view layer just reads `visible_indices` directly, no read-time computation.
+  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
+  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`),
+  further AND-ed with `height_range` if set. Since `tree_assignments[i]` is exactly one of `0`/a
+  single `tree_id`, a point can never appear in more than one bucket — no dedup needed. This
+  recompute runs at the end of every mutator (`add_source`, `set_source_visible`,
+  `set_tree_visible`, `set_source_locked`, `set_tree_locked`, `set_height_range`,
+  `clip_by_indices_exclude`, `undo_clip`, `reset_clip`, `create_tree`) — the view layer just
+  reads `visible_indices` directly, no read-time computation.
 - `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — feeds `visible_indices`.
   Indices into `sources[source_id]` that have **not been manually hidden**, regardless of
   classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (the
@@ -163,11 +156,6 @@ serialization (JSON object keys must be strings); in memory these are `int` keys
   points).
 - `TreeStore.view_state["tree_visible"]: dict[int, bool]` — feeds `visible_indices`.
   Per-individual show/hide, toggled from the "個体一覧" rows in the right panel.
-- `TreeStore.view_state["remain_visible"]: bool` — feeds `visible_indices`. A single flag (not
-  per-id, unlike `source_visible`/`tree_visible`) toggled from the "Remain" `_EyeToggle` in the
-  "Remain" section — shows/hides every `REMAIN_ID` (remain) point across all sources at
-  once. There is no `remain_locked` counterpart: remain points stay in `selectable_indices`
-  whenever visible, so re-selecting and using "Create Tree" is the way to "undo" a transfer.
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`.
   Visible Z range `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
   `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
@@ -260,70 +248,6 @@ touching selection logic:
   Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
   → `MistApp._on_tree_renamed` → `TreeStore.rename_tree` + `project_io.save_project_meta`);
   ESC cancels with no change. Empty or whitespace-only input is ignored.
-
-### Remain classification (REMAIN_ID = -1)
-
-A special `tree_assignments` value, distinct from individuals, that lets a source be
-marked "done": `0` (unclassified) means "not yet processed", while `REMAIN_ID` (remain) means
-"seen and intentionally discarded as noise/floating points". Unlike individuals, remain is a
-single global bucket for show/hide purposes (one fixed gray color, one show/hide toggle, no
-per-id lock/color/rename). Unlike a normal global bucket, each source's remain points can still be
-selected, reverted, and highlighted individually via the Remain section's per-source count rows.
-
-- Right-clicking a row in the "Source" list opens a `QMenu` (`RightPanel._show_source_context_menu`,
-  wired via `row.customContextMenuRequested` in `update_sources`) with a "未分類点をRemainへ移動"
-  action, disabled when that source's unclassified % is already 0. Selecting it emits
-  `sig_source_transfer_remain(source_id)` → `MistApp._on_source_transfer_remain` →
-  `TreeStore.transfer_unclassified_to_remain(source_id)`, which sets every currently-`0` point in
-  that source's `tree_assignments` to `REMAIN_ID` (points already belonging to an individual are
-  untouched) and recomputes `visible_indices`. This is independent of the current 3D selection
-  (`self._selected` is not read or cleared) — it operates on the source's entire unclassified
-  pool. Since `unclassified_percent()` only counts `== 0`, doing this for every source until each
-  shows 0% is how "completion" is represented (no separate badge/UI for it).
-- The right panel has a third section, "Remain", at the same level as "Source"/"Tree"
-  (`RightPanel._make_remain_section`, added to the same `QSplitter`). Mirroring the Source/Tree
-  layout, its bold `_section_label` is followed directly by a header row (no sub-group captions):
-  a single all-visibility `_EyeToggle` next to a gray `REMAIN_COLOR` legend square (`_remain_eye`,
-  emits `sig_remain_visibility(bool)` → `MistApp._on_remain_visibility` →
-  `TreeStore.set_remain_visible`) on the left, and a right-aligned total-count label (gray, via
-  `_format_point_count` — formats counts as `"<n> pt"`/`"<n/1000:.1f>k pt"`/`"<n/1e6:.1f>M pt"`),
-  then a separator and the list. The body lists one `_ClickableRow` per source with `count > 0`
-  (name left, remain count in gray right) —
-  `RightPanel.update_remain(remain_counts, source_names, visible)`
-  rebuilds these into `self._remain_rows: dict[int, QWidget]`, sourced from
-  `TreeStore.remain_counts()` (`== -1`). `MistApp._refresh_remain_panel()` is the single helper
-  that calls `update_remain`.
-- Remain rows follow the same left-click/right-click split as Source rows: left-click
-  (`_on_remain_row_clicked`) toggles that row's highlight only (no menu); right-click
-  (`_show_remain_context_menu`, same "force-highlight-if-not-already" pattern as
-  `_show_source_context_menu`) opens a `QMenu` with a single "未分類に戻す" action that emits
-  `sig_remain_revert(source_id)` → `MistApp._on_remain_revert` →
-  `TreeStore.revert_remain_to_unclassified(source_id)` (sets that source's `REMAIN_ID` points
-  back to `0`).
-- **Three-way exclusive highlight**: Source, Tree, and Remain each have their own
-  `_highlighted_*_id` field in `RightPanel`, but only one is ever non-`None` at a time.
-  Highlighting a Remain row (`_on_remain_row_clicked`/`_show_remain_context_menu`) clears Source/
-  Tree highlight (`_apply_row_highlight(..., None)` + `sig_source_highlighted.emit(-1)` +
-  `sig_tree_highlighted.emit(-1)`) and emits the parallel `sig_remain_highlighted(source_id)`
-  channel; conversely, `_on_source_name_clicked`/`_on_tree_name_clicked`/`_show_source_context_menu`/
-  `set_highlight` all call `RightPanel._clear_remain_highlight()` to clear Remain's highlight (list
-  + `sig_remain_highlighted(-1)`) whenever Source/Tree gets highlighted. `MistApp._highlighted_remain_source_id`
-  mirrors `_highlighted_source_id`/`_highlighted_tree_id` and is set via `_on_remain_highlighted`.
-- Rendering: in `_redraw()`, remain points are drawn **per source** as a `"remain_far:<source_id>"`
-  layer, colored `HIGHLIGHT_COLOR` (white) when `source_id == self._highlighted_remain_source_id`
-  else gray `REMAIN_COLOR = [0.5, 0.5, 0.5]` (also defined in `ui/right_panel.py` for the legend
-  square). These layers participate in the same decimation budget as `src:`/`tree:` layers (counted
-  in `total`/`step`). Show/hide is enforced upstream in `_update_visible_indices` (hidden remain
-  points are absent from `visible_indices`), so `_redraw` needs no per-toggle special-casing.
-- `MistApp._on_identify_pick` reports remain points distinctly: when the picked point's assignment
-  is `REMAIN_ID` the label reads `"remain / <source name>"` and clears any existing source/tree
-  highlight (Identify does not set the Remain highlight channel).
-- LAS export: `_on_export_points` writes each selected source's `REMAIN_ID` points to
-  `remain/<stem>.las`. Unclassified export still filters `== 0`, so remain points never leak into
-  `sources/`. The export dialog is fed `remain_counts()`. Persistence needs no special handling —
-  `trees/<id>.npz` stores the raw `tree_assignments` array (including `-1` values) and round-trips
-  through save/load unchanged; `TreeStore.load_segmentation` also folds any legacy `-2`
-  (remain-near, from the removed "抽出" feature) back to `REMAIN_ID` on load.
 
 ### 所属確認 (Identify)
 
@@ -424,10 +348,9 @@ min <= max.
 
 - If both `TreeStore.source_names` and `TreeStore.tree_names` are empty, warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
-  every source, every individual, and every source that has remain points (each source/individual
-  with its color swatch, all checked by default) plus "全選択"/"全解除" buttons, and returns
-  `(selected_source_ids, selected_tree_ids, selected_remain_source_ids)` or `None` if cancelled.
-  The remain listing is gated on `TreeStore.remain_counts()` (see "Remain classification").
+  every source and every individual (each with its color swatch, all checked by default) plus
+  "全選択"/"全解除" buttons, and returns `(selected_source_ids, selected_tree_ids)` or `None` if
+  cancelled.
 - If both selected-id lists are empty, warns and returns.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
 - For each selected `source_id`, gathers that source's **unclassified** points
@@ -441,9 +364,6 @@ min <= max.
   are skipped.
 - Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
   retains); tree filenames are the individual name as-is (no sanitization).
-- For each selected remain source, `REMAIN_ID` points are written to `remain/<stem>.las` (see
-  "Remain classification"). The unclassified export above filters `== 0`, so remain points never
-  appear under `sources/`.
 
 ### Progress / busy dialogs
 
@@ -466,9 +386,6 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 - `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
   all sources (color from `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that
   individual is highlighted)
-- `remain_far:<source_id>` — non-selected remain points (`tree_assignments == REMAIN_ID`) for that
-  source, gray `REMAIN_COLOR`, or `HIGHLIGHT_COLOR` white when that source's remain is highlighted
-  via the Remain section (see "Remain classification").
 - `sel` — all currently-selected points, combined into a single layer regardless of source or
   classification (`SELECTED_COLOR`)
 

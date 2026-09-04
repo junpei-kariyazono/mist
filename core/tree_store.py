@@ -16,8 +16,7 @@ tree_names : dict[int, str]
 
 tree_assignments : dict[int, np.ndarray]
     source_id -> sources と同じ長さのint32配列。各点がどの個体に属するかを示す
-    （0=未分類、REMAIN_ID(-1)=remain＝意図的に捨てた点、
-    n>0=個体nに属する）。
+    （0=未分類、n>0=個体nに属する）。
 
 source_colors : dict[int, list[float]]
     source_id -> RGB色（add_source時にPALETTE_COLORSからid順に割り当て）。保存はしない
@@ -52,10 +51,6 @@ view_state:
         表示するZ座標の区間 [z_min, z_max]（両端含む）。Noneなら高さによる絞り込み無し。
         clip_indices/tree_visible/source_visibleとは独立した追加フィルタとして
         visible_indices にAND条件で適用される。
-    remain_visible  : bool                              └─ feeds visible_indices
-        remain（tree_assignments==REMAIN_ID）点群の表示/非表示。source_visible/
-        tree_visibleと異なりid別ではなく単一フラグ（全ソース横断で一括）。専用のロック概念は
-        持たない（表示中なら常にselectable_indicesにも含まれる）。
     selectable_indices : dict[int, np.ndarray]         ★ 二次アウトプット
         ポリゴン選択の対象にできる点のインデックス。visible_indices を
         source_locked / tree_locked でさらに絞り込んだ結果で、
@@ -138,10 +133,6 @@ load_segmentation      ：　保存済みのtree_names/tree_assignmentsを復元
 set_source_color       ：　source_colors[source_id]を手動で変更する
 set_tree_color         ：　tree_colors[tree_id]を手動で変更する
 unclassified_percent   ：　各ソースの未分類点(tree_assignments==0)が占める割合(%)を返す
-transfer_unclassified_to_remain：　指定ソースの未分類点(==0)をすべてremain(REMAIN_ID)に変換する
-revert_remain_to_unclassified：　指定ソースのremain点(==REMAIN_ID)をすべて未分類(0)に戻す
-set_remain_visible     ：　remain点群の表示/非表示を切り替え、visible_indicesを再計算
-remain_counts          ：　各ソースのremain点(tree_assignments==REMAIN_ID)の件数を返す
 
 [内部メソッド（_prefix、クラス内の各操作からのみ呼ばれる）]
 _set_view_flag         ：　view_state["tree_visible"/"source_visible"/"tree_locked"/"source_locked"]の1エントリを設定し、visible_indices/selectable_indicesを再計算する
@@ -152,9 +143,6 @@ _update_visible_indices：　clip_indices を view_state["source_visible"]/view_
 from __future__ import annotations
 from collections import deque
 import numpy as np
-
-
-REMAIN_ID = -1       # 意図的に捨てた点（noise/floating）を示す特殊な個体ID
 
 
 PALETTE_COLORS: list[list[float]] = [
@@ -193,7 +181,6 @@ class TreeStore:
             "source_visible": {},     #   └─ feeds visible: source_id -> 表示/非表示
             "tree_visible": {},       #   └─ feeds visible: tree_id -> 表示/非表示
             "height_range": None,     #   └─ feeds visible: (z_min, z_max) | None
-            "remain_visible": True,   #   └─ feeds visible: remain(-1)点群の表示/非表示（一括）
             "selectable_indices": {},  # ★二次アウトプット: visible_indices + lock flags から導出（都度更新）
             "source_locked": {},      #   └─ feeds selectable: source_id -> ロック中か
             "tree_locked": {},        #   └─ feeds selectable: tree_id -> ロック中か
@@ -232,11 +219,6 @@ class TreeStore:
         self.view_state["height_range"] = height_range
         self._update_visible_indices()
 
-    def set_remain_visible(self, visible: bool):
-        """remain（範囲外）点群（tree_assignments==REMAIN_ID）の表示/非表示を一括で切り替える。"""
-        self.view_state["remain_visible"] = visible
-        self._update_visible_indices()
-
     # ──────────────────────────────────────
     # 表示状態の再計算
     # ──────────────────────────────────────
@@ -262,36 +244,33 @@ class TreeStore:
         result = {}
         selectable = {}
 
-        # tree_assignmentsの値 {REMAIN_ID(-1), 0(未分類), 1..T(個体)} を `ids + 1` で
+        # tree_assignmentsの値 {0(未分類), 1..T(個体)} をそのままインデックスとして
         # 参照するルックアップテーブル。個体ごとの全点比較ループ（O(個体数×N)）を
         # 1回のgather（O(N)）に置き換える。
-        #   index 0     : remain（全ソース共通。remainにロックはない）
-        #   index 1     : 未分類（source_visible/source_lockedをソース毎に差し替え）
-        #   index tid+1 : 個体tid
+        #   index 0   : 未分類（source_visible/source_lockedをソース毎に差し替え）
+        #   index tid : 個体tid
         max_id = max(self.tree_names, default=0)
-        vis_lut = np.zeros(max_id + 2, dtype=bool)
-        sel_lut = np.ones(max_id + 2, dtype=bool)
-        vis_lut[0] = self.view_state.get("remain_visible", True)
+        vis_lut = np.zeros(max_id + 1, dtype=bool)
+        sel_lut = np.ones(max_id + 1, dtype=bool)
         for tree_id in self.tree_names:
-            vis_lut[tree_id + 1] = self.view_state["tree_visible"].get(tree_id, True)
-            sel_lut[tree_id + 1] = not self.view_state["tree_locked"].get(tree_id, False)
+            vis_lut[tree_id] = self.view_state["tree_visible"].get(tree_id, True)
+            sel_lut[tree_id] = not self.view_state["tree_locked"].get(tree_id, False)
 
         for source_id in self.sources:
             clip = self.view_state["clip_indices"].get(source_id)
             if clip is None or len(clip) == 0:
                 continue
             ids = self.tree_assignments[source_id][clip]
-            vis_lut[1] = self.view_state["source_visible"].get(source_id, True)
-            sel_lut[1] = not self.view_state["source_locked"].get(source_id, False)
-            lut_idx = ids + 1
-            mask = vis_lut[lut_idx]
+            vis_lut[0] = self.view_state["source_visible"].get(source_id, True)
+            sel_lut[0] = not self.view_state["source_locked"].get(source_id, False)
+            mask = vis_lut[ids]
             if height_range is not None:
                 z = self.sources[source_id][clip, 2]
                 mask &= (z >= height_range[0]) & (z <= height_range[1])
             if mask.any():
                 result[source_id] = clip[mask].astype(np.int32)
 
-                lock_mask = mask & sel_lut[lut_idx]
+                lock_mask = mask & sel_lut[ids]
                 if lock_mask.any():
                     selectable[source_id] = clip[lock_mask].astype(np.int32)
         self.view_state["visible_indices"] = result
@@ -397,9 +376,6 @@ class TreeStore:
 
         for source_id, assignments in tree_assignments.items():
             if source_id in self.tree_assignments:
-                # 旧「近傍抽出」機能で保存された第二remainクラス(-2)は廃止したため、
-                # 読み込み時に通常のremain(-1)へ畳み込む（どのバケットにも属さず消える点を防ぐ）。
-                assignments = np.where(assignments == -2, REMAIN_ID, assignments)
                 self.tree_assignments[source_id] = assignments
 
         self._update_visible_indices()
@@ -422,36 +398,3 @@ class TreeStore:
             else:
                 result[source_id] = float(np.count_nonzero(assignments == 0)) / total * 100
         return result
-
-    def transfer_unclassified_to_remain(self, source_id: int) -> int:
-        """指定ソースの未分類点(==0)をすべてremain(REMAIN_ID)に変換する。変換した点数を返す。
-
-        個体分類済みの点（>0）には触れない。clip_indices（手動非表示の管理）も変更しない。
-        """
-        assignments = self.tree_assignments[source_id]
-        mask = assignments == 0
-        count = int(np.count_nonzero(mask))
-        if count > 0:
-            assignments[mask] = REMAIN_ID
-            self._update_visible_indices()
-        return count
-
-    def revert_remain_to_unclassified(self, source_id: int) -> int:
-        """指定ソースのremain点(==REMAIN_ID)をすべて未分類(0)に戻す。変換した点数を返す。
-
-        transfer_unclassified_to_remainの逆操作。clip_indicesは変更しない。
-        """
-        assignments = self.tree_assignments[source_id]
-        mask = assignments == REMAIN_ID
-        count = int(np.count_nonzero(mask))
-        if count > 0:
-            assignments[mask] = 0
-            self._update_visible_indices()
-        return count
-
-    def remain_counts(self) -> dict[int, int]:
-        """各ソースについて、remain点(tree_assignments==REMAIN_ID)の件数を返す。"""
-        return {
-            source_id: int(np.count_nonzero(assignments == REMAIN_ID))
-            for source_id, assignments in self.tree_assignments.items()
-        }

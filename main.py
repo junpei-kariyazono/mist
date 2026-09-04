@@ -30,10 +30,6 @@ MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
-MistApp._on_source_transfer_remain：　ソースの未分類点をすべてremainへ変換
-MistApp._on_remain_visibility：　remain点群の表示/非表示を一括切り替え
-MistApp._on_remain_revert    ：　ソースのremain点をすべて未分類に戻す
-MistApp._on_remain_highlighted：　Remain行のハイライト対象を3Dビューに反映
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
@@ -60,11 +56,9 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from core.tree_store import TreeStore, REMAIN_ID
+from core.tree_store import TreeStore
 from core.las_io import load_las, save_las
 from core import project_io
-from core.distance import nearest_neighbor_min_distances, unclassified_downsampled
-from ui.distance_table_dialog import DistanceTableDialog
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.export_dialog import ExportSelectionDialog
@@ -74,7 +68,6 @@ from ui.scene import PointCloudScene, SELECTED_COLOR
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 0.5
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
-REMAIN_COLOR = [0.5, 0.5, 0.5]  # remain（意図的に捨てた点）の固定色（グレー）
 
 
 class MistApp(QMainWindow):
@@ -93,10 +86,7 @@ class MistApp(QMainWindow):
         self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
-        self._highlighted_remain_source_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
-        self._target_source_id: int | None = None
-        self._source_distances: dict[int, float] = {}  # source_id -> ターゲットとの最小距離
 
         self._setup_ui()
 
@@ -203,11 +193,6 @@ class MistApp(QMainWindow):
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_source_all_visible.connect(self._on_source_all_visible)
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
-        rp.sig_source_transfer_remain.connect(self._on_source_transfer_remain)
-        rp.sig_remain_visibility.connect(self._on_remain_visibility)
-        rp.sig_remain_revert.connect(self._on_remain_revert)
-        rp.sig_remain_highlighted.connect(self._on_remain_highlighted)
-        rp.sig_show_distance_table_clicked.connect(self._on_show_distance_table_clicked)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -253,12 +238,9 @@ class MistApp(QMainWindow):
 
         self.project_folder = folder
         self._selected = {}
-        self._target_source_id = None
-        self._source_distances = {}
         self._redraw()
         self._refresh_source_panel()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
-        self._refresh_remain_panel()
         self.panel.set_hide_button_enabled(False)
 
         n_pts = sum(len(v) for v in self.store.sources.values())
@@ -322,12 +304,9 @@ class MistApp(QMainWindow):
         )
 
         self._selected = {}
-        self._target_source_id = None
-        self._source_distances = {}
         self._redraw()
         self._refresh_source_panel()
         self.right_panel.update_tree_list(self.store.tree_names, self.store.tree_colors, self.store.view_state["tree_locked"])
-        self._refresh_remain_panel()
         self.panel.set_hide_button_enabled(False)
 
         all_xyz = np.vstack(list(self.store.sources.values()))
@@ -366,12 +345,11 @@ class MistApp(QMainWindow):
         selection = ExportSelectionDialog.get_selected_ids(
             self, self.store.source_names, self.store.source_colors,
             self.store.tree_names, self.store.tree_colors,
-            self.store.remain_counts(),
         )
         if selection is None:
             return
-        selected_source_ids, selected_tree_ids, selected_remain_source_ids = selection
-        if not selected_source_ids and not selected_tree_ids and not selected_remain_source_ids:
+        selected_source_ids, selected_tree_ids = selection
+        if not selected_source_ids and not selected_tree_ids:
             QMessageBox.warning(self, "警告", "出力対象が選択されていません")
             return
 
@@ -408,20 +386,8 @@ class MistApp(QMainWindow):
                 save_las(tree_dir / f"{name}.las", np.vstack(parts))
                 n_trees += 1
 
-        n_remain = 0
-        if selected_remain_source_ids:
-            for source_id in selected_remain_source_ids:
-                assignments = self.store.tree_assignments[source_id]
-                name = Path(self.store.source_names[source_id]).stem
-                idx = np.where(assignments == REMAIN_ID)[0]
-                if len(idx) > 0:
-                    remain_dir = folder / "remain"
-                    remain_dir.mkdir(exist_ok=True)
-                    save_las(remain_dir / f"{name}.las", self.store.sources[source_id][idx])
-                    n_remain += 1
-
         self.panel.set_status(
-            f"{n_sources} ソース・{n_trees} 個体・{n_remain} remainをLAS出力しました: {folder}"
+            f"{n_sources} ソース・{n_trees} 個体をLAS出力しました: {folder}"
         )
 
     # ──────────────────────────────────────
@@ -433,15 +399,12 @@ class MistApp(QMainWindow):
 
         - 未分類かつ非選択 → src:<name>（白）
         - 個体に属しかつ非選択 → tree:<tree_id>（個体色、ソース横断でまとめる）
-        - remain(REMAIN_ID)かつ非選択・ハイライト中 → remain:<source_id>（白）
-        - remain かつ非選択・非ハイライト → remain_far:<source_id>（REMAIN_ID、グレー）
         - 選択中の点 → sel（赤、所属に関わらずまとめて1レイヤー）
         """
         candidates = self.store.view_state["visible_indices"]
         self.scene.clear_all_layers()
         sel_parts = []
         tree_parts: dict[int, list[np.ndarray]] = {}
-        remain_parts: dict[int, np.ndarray] = {}
 
         for source_id, indices in candidates.items():
             sel_mask = self._selected.get(source_id)
@@ -449,7 +412,7 @@ class MistApp(QMainWindow):
             ids = self.store.tree_assignments[source_id]
             non_sel_ids = ids[non_sel]
 
-            # 所属id（REMAIN_ID/0/個体id）ごとのバケツ分けを1パスで行う。
+            # 所属id（0/個体id）ごとのバケツ分けを1パスで行う。
             # 個体ごとに全点比較する（O(個体数×N)）代わりに、stableソートで
             # 同じidの点を連続領域にまとめて切り出す（O(N log N)、id内の並びは維持）。
             order = np.argsort(non_sel_ids, kind="stable")
@@ -463,8 +426,6 @@ class MistApp(QMainWindow):
                     color = HIGHLIGHT_COLOR if source_id == self._highlighted_source_id else self.store.source_colors[source_id]
                     self.scene.set_layer(f"src:{source_id}", self.store.sources[source_id][grp],
                                           color, point_size=POINT_SIZE)
-                elif uid == REMAIN_ID:
-                    remain_parts[source_id] = grp
                 else:
                     tree_parts.setdefault(uid, []).append(self.store.sources[source_id][grp])
 
@@ -474,11 +435,6 @@ class MistApp(QMainWindow):
         for tree_id, parts in tree_parts.items():
             color = HIGHLIGHT_COLOR if tree_id == self._highlighted_tree_id else self.store.tree_colors[tree_id]
             self.scene.set_layer(f"tree:{tree_id}", np.vstack(parts), color, point_size=POINT_SIZE)
-
-        for source_id, remain_idx in remain_parts.items():
-            src_xyz = self.store.sources[source_id]
-            color = HIGHLIGHT_COLOR if source_id == self._highlighted_remain_source_id else REMAIN_COLOR
-            self.scene.set_layer(f"remain_far:{source_id}", src_xyz[remain_idx], color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -524,136 +480,7 @@ class MistApp(QMainWindow):
             self.store.unclassified_percent(),
             self.store.view_state["source_locked"],
             self.store.view_state["source_visible"],
-            self._source_distances,
         )
-
-    def _refresh_remain_panel(self):
-        self.right_panel.update_remain(
-            self.store.remain_counts(),
-            self.store.source_names,
-            self.store.view_state["remain_visible"],
-        )
-
-    def _compute_target_distances(self, parent: QWidget) -> bool:
-        """ターゲットSourceを基準に他の全Sourceとの最近傍距離を計算する。
-
-        DistanceTableDialogの「計算」ボタンから呼ばれる。progressダイアログはdialog側に
-        重ねて表示したいので、parentとしてダイアログを受け取る（モーダルの子として正しく
-        前面に出す＆モーダルブロックするため、self(メインウィンドウ)ではなくdialogを渡す）。
-        """
-        if self._target_source_id is None:
-            QMessageBox.warning(parent, "警告", "ターゲットSourceを選択してください")
-            return False
-        target_id = self._target_source_id
-        target_xyz = unclassified_downsampled(
-            self.store.sources[target_id], self.store.tree_assignments[target_id]
-        )
-        if len(target_xyz) == 0:
-            QMessageBox.information(parent, "情報", "ターゲットに未分類点がありません")
-            return False
-        others = {
-            sid: unclassified_downsampled(xyz, self.store.tree_assignments[sid])
-            for sid, xyz in self.store.sources.items() if sid != target_id
-        }
-        others = {sid: xyz for sid, xyz in others.items() if len(xyz) > 0}
-        if not others:
-            QMessageBox.information(parent, "情報", "比較対象の未分類点があるSourceがありません")
-            return False
-        progress = QProgressDialog("距離を計算中...", None, 0, len(others), parent)
-        progress.setWindowTitle("処理中")
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setCancelButton(None)
-
-        def _cb(done, total, source_id):
-            name = self.store.source_names[source_id]
-            progress.setLabelText(f"計算中: {name}  ({done + 1} / {total})")
-            progress.setValue(done)
-            QApplication.processEvents()
-
-        self._source_distances = nearest_neighbor_min_distances(
-            target_xyz, others, on_progress=_cb
-        )
-        progress.setValue(len(others))
-        progress.close()
-        self._refresh_source_panel()
-        name = self.store.source_names[target_id]
-        self.panel.set_status(f"{name} を基準に {len(others)} 件のSourceとの距離を計算しました")
-        return True
-
-    def _build_distance_rows(self):
-        """DistanceTableDialog用の行データと、タイトルに使うターゲット名を組み立てる。"""
-        unclassified = self.store.unclassified_percent()
-        rows = []
-        for source_id, name in self.store.source_names.items():
-            display_name = Path(name).stem
-            if source_id == self._target_source_id:
-                display_name = f"★ {display_name}"
-            rows.append((
-                source_id,
-                display_name,
-                len(self.store.sources[source_id]),
-                unclassified.get(source_id, 0.0),
-                self._source_distances.get(source_id),
-            ))
-        target_name = (
-            Path(self.store.source_names[self._target_source_id]).stem
-            if self._target_source_id is not None else None
-        )
-        return rows, target_name
-
-    def _on_show_distance_table_clicked(self):
-        if not self.store.sources:
-            QMessageBox.information(self, "情報", "Sourceが読み込まれていません")
-            return
-        rows, target_name = self._build_distance_rows()
-        dialog = DistanceTableDialog(
-            self, self.store.source_names, self._target_source_id, target_name, rows,
-            self.store.view_state["source_visible"],
-        )
-
-        def _on_target_changed(source_id):
-            self._target_source_id = source_id
-            self._source_distances = {}  # ターゲットが変わったら既存の距離結果は無効化
-            self._redraw()
-            new_rows, new_target_name = self._build_distance_rows()
-            dialog.update_target(new_target_name, new_rows, self.store.view_state["source_visible"])
-
-        def _on_compute():
-            if self._compute_target_distances(dialog):
-                new_rows, _ = self._build_distance_rows()
-                dialog.update_rows(new_rows, self.store.view_state["source_visible"])
-
-        dialog.sig_target_changed.connect(_on_target_changed)
-        dialog.sig_compute_clicked.connect(_on_compute)
-        dialog.sig_source_visibility.connect(self._on_source_visibility)
-        dialog.sig_source_visibility.connect(lambda *_: self._refresh_source_panel())
-        dialog.exec_()
-
-    def _on_source_transfer_remain(self, source_id: int):
-        count = self.store.transfer_unclassified_to_remain(source_id)
-        self._redraw()
-        self._refresh_source_panel()
-        self._refresh_remain_panel()
-        name = self.store.source_names[source_id]
-        pct = self.store.unclassified_percent().get(source_id, 0.0)
-        self.panel.set_status(f"{name}: {count:,} 点をRemainへ移動しました（未分類 残り{pct:.0f}%）")
-
-    def _on_remain_visibility(self, visible: bool):
-        self.store.set_remain_visible(visible)
-        self._redraw()
-
-    def _on_remain_revert(self, source_id: int):
-        count = self.store.revert_remain_to_unclassified(source_id)
-        self._redraw()
-        self._refresh_source_panel()
-        self._refresh_remain_panel()
-        name = self.store.source_names[source_id]
-        self.panel.set_status(f"{name}: {count:,} 点をRemainから未分類に戻しました")
-
-    def _on_remain_highlighted(self, sid: int):
-        self._highlighted_remain_source_id = sid if sid >= 1 else None
-        self._redraw()
 
     def _on_start_polygon(self):
         if not self.store.sources:
@@ -941,10 +768,6 @@ class MistApp(QMainWindow):
         if aid == 0:
             text = f"source / {self.store.source_names[best_source_id]}"
             self._highlighted_source_id = best_source_id
-            self._highlighted_tree_id = None
-        elif aid == REMAIN_ID:
-            text = f"remain / {self.store.source_names[best_source_id]}"
-            self._highlighted_source_id = None
             self._highlighted_tree_id = None
         else:
             text = f"tree / {self.store.tree_names[aid]}"
