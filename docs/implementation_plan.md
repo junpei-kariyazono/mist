@@ -104,38 +104,108 @@ PyQt5 + Vispy はディスプレイを必要とするため、
   気づいた点は実装せず、最後に箇条書きで報告すること。
 ```
 
-## フェーズ 1 のプロンプト
+## モデルと Effort の目安
 
-```
-（共通の前置き）
+| フェーズ | モデル | Effort | 理由 |
+|---|---|---|---|
+| 1 削除 | Sonnet | 高 | 判断は要らないが、削除漏れを見つける網羅性が要る |
+| 2a 永続層 | Sonnet | 高 | 仕様が具体的で、書き起こすだけ |
+| 2b TreeStore | **Opus** | **最大** | 設計全体を保持したまま構造を作り直す。ここだけは惜しまない |
+| 3 UI | Sonnet | 高 | 仕様が具体的 |
+| 4 簡略化 | Sonnet | 高 | 小さいが投影周りが繊細 |
+| 5 検証・リペア | Sonnet | 高 | 仕様が具体的 |
+
+フェーズ 1 で Effort を高くするのは 3-way → 2-way のハイライト整理があるため。
+`_clear_remain_highlight` の呼び出し元が `RightPanel` と `MistApp` に散っており、
+1 箇所でも残ると実行時エラーになる。単純作業に見えて漏れが出やすい。
+
+フェーズ 2b は Opus 一択。部分的な理解で構造を組み直されると後続 4 フェーズが歪む。
+
+## フェーズ 1 のプロンプト（完全版・そのまま貼れる）
+
+````
+このリポジトリの MIST（TLS 点群の個体識別修正ツール）に対して、
+点群の遅延ロード化という大型アップデートを行っている。
+
+【最重要】
+- 設計書 `docs/data_structure.md` が唯一の正。まず全文を読むこと。
+- `CLAUDE.md` は本アップデート「前」の状態を記述している。
+  Remain、tree_assignments、距離計算、3-way ハイライトなど、
+  廃止が決まっている仕様が「現在の仕様」として書かれている。
+  現状のコードを理解する目的でのみ参照し、
+  あるべき仕様の根拠として使ってはならない。
+- 旧形式プロジェクトとの後方互換は不要。互換コードを書かないこと。
+- 今回のフェーズの範囲外には手を出さない。
+  気づいた点は実装せず、最後に箇条書きで報告すること。
 
 # フェーズ 1: Remain と距離計算の削除
 
-設計書 §8.4 と §8.5 に従って、以下を削除する。
-削除対象は §8.4 の表に列挙されている。
+設計書 §8.4 と §8.5 に従って以下を削除する。削除対象は §8.4 の表に列挙されている。
 
-1. Remain 機能一式（REMAIN_ID / REMAIN_COLOR / 右パネルの Remain セクション /
-   remain_far レイヤ / エクスポートの remain 出力 / ソース右クリックの
-   「未分類点をRemainへ移動」）
-2. 距離計算機能一式（core/distance.py、ui/distance_table_dialog.py、
-   main.py の呼び出し、LeftPanel の起動ボタン、
-   requirements.txt の scipy（他に利用箇所が無ければ））
+1. Remain 機能一式
+   - REMAIN_ID / REMAIN_COLOR
+   - TreeStore の set_remain_visible / remain_counts /
+     transfer_unclassified_to_remain / revert_remain_to_unclassified /
+     view_state["remain_visible"] / load_segmentation の -2 畳み込み
+   - RightPanel の Remain セクション一式（_make_remain_section / update_remain /
+     _remain_rows / sig_remain_* の 3 シグナル / _show_remain_context_menu /
+     _on_remain_row_clicked / _clear_remain_highlight）
+   - ソース行の右クリックメニュー「未分類点をRemainへ移動」
+   - main.py の _on_remain_* / _on_source_transfer_remain /
+     _refresh_remain_panel / _highlighted_remain_source_id /
+     _redraw の remain_far:<source_id> レイヤ / _on_identify_pick の remain 分岐
+   - export_dialog の remain 一覧と戻り値の第 3 要素、
+     _on_export_points の remain/<stem>.las 出力
 
-あわせて以下を行う。
+2. 距離計算機能一式
+   - core/distance.py、ui/distance_table_dialog.py を削除
+   - main.py の _compute_target_distances / _build_distance_rows /
+     _on_show_distance_table_clicked と、_refresh_source_panel が渡している
+     _source_distances
+   - LeftPanel の起動ボタン
+   - requirements.txt の scipy（他に利用箇所が無いことを確認してから）
 
-3. Source / Tree / Remain の 3-way 排他ハイライトを、
-   Source / Tree の 2-way に整理する（_clear_remain_highlight の除去）。
-4. tree_store._update_visible_indices の LUT オフセットを外す
-   （`lut_idx = ids + 1` → `ids`、LUT サイズ `max_id + 2` → `max_id + 1`）。
-   ここは設計書 §8.4 末尾に理由がある。
+3. Source / Tree / Remain の 3-way 排他ハイライトを Source / Tree の 2-way に整理する。
+   RightPanel と MistApp の両側にミラーがあるので、両方を漏れなく直すこと。
+
+4. tree_store._update_visible_indices の LUT オフセットを外す。
+   `lut_idx = ids + 1` → `ids`、LUT サイズ `max_id + 2` → `max_id + 1`。
+   index 0 が remain 用に予約されていたのが不要になるため。設計書 §8.4 末尾に理由がある。
+
 5. CLAUDE.md 内の Remain と距離計算に関する記述を削除する。
-   （先頭の注記は事前コミットで追加済み。§「作業を始める前に」参照）
+   （先頭の注記は既にコミット済みなので、そのまま残すこと）
 
 このフェーズはすべて削除であり、新しい機能は追加しない。
-完了後 `python main.py` が起動し、既存プロジェクトを開けること。
-（既存プロジェクトの assignment に -1 が残っていても、
- このフェーズでは 0 として扱ってよい。フェーズ 2 で形式ごと変わるため。）
-```
+
+【検証】
+GUI はこの環境で起動できないため、以下で確認すること。
+- `pip install -r requirements.txt`
+- 削除漏れ（存在しないメソッドへの connect、未定義シグナルの参照）を
+  grep で全ファイル横断的に確認する
+- 構築確認:
+  QT_QPA_PLATFORM=offscreen python -c "from PyQt5.QtWidgets import QApplication; import main; app=QApplication([]); w=main.MistApp(); print('ok')"
+  これが通れば、シグナル接続の切れ残りは無い
+
+【完了後】
+ブランチを作って PR を出すこと。マージはしない。
+以下を報告すること。
+- 変更したファイルと変更の要点
+- 設計書のどの節を実装したか
+- 設計書と食い違った点、設計書に書かれていなかった判断があれば、何をどう決めたか
+- 範囲外で気づいた問題（実装はしない）
+````
+
+### フェーズ 1 の帰宅後チェック（ローカル）
+
+一番壊れやすいのはハイライト。3-way → 2-way の整理で呼び出し元が散っているため。
+
+- 起動して既存プロジェクトが開ける
+- **ソース名クリック → 個体名クリック → 同じ名前を再クリック** で
+  ハイライトが正しく付いて消える
+- Identify でのハイライトと、Escape での解除
+- ポリゴン選択 → Create Tree → Hide → Undo → Reset の一連
+- 右パネルに Remain セクションが無い / ソース行の右クリックに Remain 項目が無い
+- エクスポートして `remain/` フォルダが出ない
 
 ## フェーズ 2a のプロンプト
 
