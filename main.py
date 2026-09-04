@@ -69,6 +69,7 @@ from PyQt5.QtCore import Qt
 
 from core.tree_store import TreeStore, POOL_SOURCE, POOL_TREE, layer_id
 from core.las_io import save_las
+from core.format_utils import clamp_height_range
 from core import project_store as ps
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
@@ -150,6 +151,9 @@ class MistApp(QMainWindow):
 
         self.right_panel = RightPanel()
         splitter.addWidget(self.right_panel)
+
+        # 何もロードされていない起動直後はHeight Clipを無効化しておく（§11.4）
+        self.panel.set_height_clip_enabled(False)
 
         splitter.setStretchFactor(0, 1)   # scene が伸縮
         splitter.setStretchFactor(1, 0)   # right_panel は維持
@@ -269,20 +273,33 @@ class MistApp(QMainWindow):
         """カメラ・XY範囲・高さスライダー範囲を bbox から更新する。
 
         bbox は project.json のキャッシュから合成するので npy を読む必要がない（§11.4）。
-        高さクリップの範囲を「ロード済みのみ」に絞るのはフェーズ3なので、ここでは
-        従来どおりプロジェクト全体の範囲を使う。
+        高さクリップのスライダー範囲は「ロード済みソース＋ロード済み個体」のZ範囲にする。
+        呼び出しはロード/アンロード/インポート直後のみ（eyeトグルでは呼ばない）。
         """
         bounds = self.store.project_bbox()
+        loaded_bounds = self.store.loaded_bbox()
+
+        if loaded_bounds is None:
+            # 何もロードされていない: Height Clipグループごと無効化し、フィルタを解除する
+            self.store.set_height_range(None)
+            self.panel.set_height_clip_enabled(False)
+            self.panel.set_height_bounds(0.0, 0.0)
+        else:
+            llo, lhi = loaded_bounds
+            z_lo, z_hi = float(llo[2]), float(lhi[2])
+            current = self.store.view_state["height_range"]
+            new_range = clamp_height_range(current, (z_lo, z_hi))
+            if new_range != current:
+                self.store.set_height_range(new_range)
+            self.panel.set_height_clip_enabled(True)
+            self.panel.set_height_bounds(z_lo, z_hi, new_range)
+
         if bounds is None:
             return
         lo, hi = bounds
         self._xy_bounds = (float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1]))
-        # 高さクリップ適用中にスライダーだけ全範囲へ戻すと表示と実際のフィルタがずれるため、
-        # 未適用のときだけ目盛りを張り替える（適用中のクランプ動作は§11.4＝フェーズ3）
-        if self.store.view_state["height_range"] is None:
-            self.panel.set_height_bounds(float(lo[2]), float(hi[2]))
         if reset_camera:
-            target = self.store.loaded_bbox() or bounds
+            target = loaded_bounds or bounds
             self.scene.reset_camera(np.vstack([target[0], target[1]]))
 
     def _on_import_las(self):
@@ -496,11 +513,20 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _on_source_load_requested(self, source_id: int, load: bool):
-        """右パネルのソース行の右クリックメニューから呼ばれる（§6.2）。
+        """右パネル（プロジェクトパネル）のソース行の右クリックメニューから呼ばれる（§6.2, §11.5）。
 
-        アンロードしてもそのソースのpendingは失われない（次回の保存で書き戻される）ため、
-        確認は求めない。
+        アンロードしてもそのソースのpendingは失われない（次回の保存で書き戻される）ため
+        データ消失は起きないが、未保存の変更が残っていることには気づけるよう確認する（§11.5）。
         """
+        if not load and source_id in self.store.pending:
+            answer = QMessageBox.question(
+                self, "未保存の変更があります",
+                "このソースには未保存の変更（分類のやり直し）があります。"
+                "アンロードしても変更は失われず次回の保存時に書き戻されますが、続行しますか？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         was_empty = not self.store.has_loaded_pools()
         dlg = self._show_busy("ロード中..." if load else "アンロード中...")
         try:
@@ -588,22 +614,35 @@ class MistApp(QMainWindow):
         self._redraw()
 
     def _refresh_source_panel(self):
-        self.right_panel.update_sources(
+        """右パネルのソース一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。"""
+        self.right_panel.update_project_sources(
             self.store.source_names,
+            self.store.unclassified_percent(),
+            {sid: s.n_points for sid, s in self.store.meta.sources.items()},
+            {sid: self.store.is_source_loaded(sid) for sid in self.store.meta.sources},
+        )
+        loaded_ids = set(self.store.loaded_sources)
+        self.right_panel.update_loaded_sources(
+            {sid: name for sid, name in self.store.source_names.items() if sid in loaded_ids},
             self.store.source_colors,
             self.store.unclassified_percent(),
             self.store.view_state["source_locked"],
             self.store.view_state["source_visible"],
-            {sid: self.store.is_source_loaded(sid) for sid in self.store.meta.sources},
         )
 
     def _refresh_tree_panel(self):
-        self.right_panel.update_tree_list(
+        """右パネルの個体一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。"""
+        self.right_panel.update_project_trees(
             self.store.tree_names,
+            {tid: t.n_points for tid, t in self.store.meta.trees.items()},
+            {tid: self.store.is_tree_loaded(tid) for tid in self.store.meta.trees},
+        )
+        loaded_ids = set(self.store.loaded_trees)
+        self.right_panel.update_loaded_trees(
+            {tid: name for tid, name in self.store.tree_names.items() if tid in loaded_ids},
             self.store.tree_colors,
             self.store.view_state["tree_locked"],
             self.store.view_state["tree_visible"],
-            {tid: self.store.is_tree_loaded(tid) for tid in self.store.meta.trees},
         )
 
     def _on_start_polygon(self):
@@ -765,15 +804,15 @@ class MistApp(QMainWindow):
     def _on_tree_lock_changed(self, tree_id: int, locked: bool):
         self.store.set_tree_locked(tree_id, locked)
 
-    def _on_source_highlighted(self, sid: int):
+    def _on_source_highlighted(self, sid: int | None):
         self._identify_active = False  # パネル由来のハイライトに切替（Escでは消さない）
-        self._highlighted_source_id = sid if sid >= 1 else None
+        self._highlighted_source_id = sid
         self._highlighted_tree_id = None
         self._redraw()
 
-    def _on_tree_highlighted(self, tid: int):
+    def _on_tree_highlighted(self, tid: int | None):
         self._identify_active = False  # パネル由来のハイライトに切替（Escでは消さない）
-        self._highlighted_tree_id = tid if tid >= 1 else None
+        self._highlighted_tree_id = tid
         self._highlighted_source_id = None
         self._redraw()
 

@@ -411,6 +411,37 @@ def test_hide_undo_reset(built_project):
     assert len(store.view_state["clip_history"]) == 0
 
 
+def test_loaded_bbox_combines_only_loaded_pools(built_project):
+    """高さクリップのスライダー範囲はロード済みプールのbboxの合成にする（§11.4）。
+
+    project.jsonのキャッシュ済みbboxを合成するだけで、npyは読まない。
+    """
+    store = TreeStore.open(built_project.folder)
+    assert store.loaded_bbox() is None  # 何もロードしていなければNone
+
+    store.load_source(1)
+    only_source1 = store.loaded_bbox()
+    assert np.array_equal(only_source1[0], built_project.meta.sources[1].bbox[0])
+    assert np.array_equal(only_source1[1], built_project.meta.sources[1].bbox[1])
+
+    store.load_tree(2)  # tree2はsource1・source2の両方に由来する点を持つ
+    combined = store.loaded_bbox()
+    expected_lo = np.minimum(
+        np.array(built_project.meta.sources[1].bbox[0]),
+        np.array(built_project.meta.trees[2].bbox[0]),
+    )
+    expected_hi = np.maximum(
+        np.array(built_project.meta.sources[1].bbox[1]),
+        np.array(built_project.meta.trees[2].bbox[1]),
+    )
+    assert np.array_equal(combined[0], expected_lo)
+    assert np.array_equal(combined[1], expected_hi)
+
+    store.unload_source(1)
+    store.unload_tree(2)
+    assert store.loaded_bbox() is None  # 全てアンロードすればNoneに戻る
+
+
 def test_add_source_registers_without_loading(built_project):
     """インポートは常にアンロード状態で完了する（§11.3）。"""
     store = TreeStore.open(built_project.folder)

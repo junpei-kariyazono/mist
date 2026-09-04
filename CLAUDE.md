@@ -1,9 +1,9 @@
 # CLAUDE.md
 
 > **注意**: このファイルは「点群の遅延ロード化」アップデートの作業中の状態を
-> 記述している。フェーズ 2b（2プール構成への置き換え）まで反映済みで、
-> フェーズ 3（プロジェクトパネル / 高さクリップの範囲）、フェーズ 4（clipのboolマスク化 /
-> 投影経路の統合）、フェーズ 5（一括コミット / 検証・リペア）は未着手のため、
+> 記述している。フェーズ 3（プロジェクトパネル / ロード・アンロードUI / 高さクリップの
+> 範囲変更）まで反映済みで、フェーズ 4（clipのboolマスク化 / 投影経路の統合）、
+> フェーズ 5（一括コミット / 検証・リペア）は未着手のため、
 > 該当箇所は「あるべき姿」ではなく「今のコード」を書いている。
 > **あるべき仕様は必ず `docs/data_structure.md` を見ること。**
 > 本ファイルは「現状のコードがどうなっているか」を知る目的にのみ使う。
@@ -53,6 +53,10 @@ core/
   tree_store.py - TreeStore: the in-memory model — two disjoint point pools (unclassified
                   per source / classified per individual), their visibility & clip state,
                   and the pending edits to be written back on save
+  format_utils.py - GUI-independent display helpers used by the right panel: format_point_count
+                  ("5.2M pt"-style formatting), clamp_height_range (docs §11.4), filter_names
+                  (the project panel's individual search box). No Qt import, so it's covered by
+                  the pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
@@ -66,22 +70,42 @@ ui/
              and "Invert" emits sig_invert_selection (invert the current selection); "keep only the
              selection" is done as Invert→Hide. Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
-  right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
-             a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
-             picker, and a name — source rows also show their unclassified-point percentage).
-             Both lists show **every** source/individual in project.json, loaded or not; unloaded
-             rows are dimmed and each row's right-click menu loads/unloads it (see "Lazy loading").
-             Each list's header also has its own _EyeToggle to show/hide everything in that list
-             at once (see "Color customization"); the two sections sit in a QSplitter for
-             resizable vertical allocation, communicates upward only via pyqtSignal. The LAS
-             export button lives in `LeftPanel`, not here (see "Export").
+  right_panel.py - RightPanel: right sidebar, 2 groups × 2 sections (docs §11.1), stacked in a
+             QSplitter of QSplitters so both the group split and each group's Source/Tree split
+             are independently resizable:
+             - "プロジェクト" group (`_make_project_group`) — reads only the `project.json` cache
+               (`update_project_sources` / `update_project_trees`), so unloaded rows still show
+               point count / unclassified% / a `_load_status_dot` (green=loaded, gray=not). No
+               eye/lock/color here (docs §11.2). Row right-click is the ロード/アンロード menu
+               (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
+               The Source section keeps the original Name/Prog. header-click sort; the Tree
+               section has a search box (`_tree_filter`, filters via `core.format_utils.filter_names`)
+               since individuals can number in the hundreds. Tree rows use `_InlineEditLabel` for
+               double-click rename (`sig_tree_renamed`) — rename only touches `project.json`
+               (§7.5) so it works whether or not the individual is loaded.
+             - "ロード済み" group (`_make_loaded_group`) — the original single-list Source/Tree
+               UI (`update_loaded_sources` / `update_loaded_trees`), unchanged in row content
+               (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),
+               but now only ever receives rows for pools that are actually loaded (the caller in
+               `main.py` filters by `is_source_loaded`/`is_tree_loaded`/`loaded_sources`/
+               `loaded_trees` before calling) — no more dimmed/unloaded rows or load-menu here.
+               eye/lock/color/rename/highlight all live here; Tree rows also support the same
+               double-click rename as the project panel. Each section's header keeps its own
+               _EyeToggle to show/hide everything in that section at once (see "Color
+               customization"). The LAS export button lives in `LeftPanel`, not here (see "Export").
+             Highlight signals (`sig_source_highlighted` / `sig_tree_highlighted`) carry
+             `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
+             sentinel, so `MistApp` no longer needs its own `sid >= 1` decode (docs
+             implementation_plan.md carryover note).
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
-             _load_icon, _load_svg_icon, _make_list_row, _clear_layout, _make_separator,
-             _ClickableLabel, _ClickableRow, _InlineEditLabel) used by both side panels.
-             _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn to colorize Tabler SVG assets.
-             _ClickableRow is the QWidget each list row is built on (`_make_list_row`); clicking
-             empty space in the row (outside the lock/eye/swatch/label children, which consume
-             their own clicks) also fires the row's `clicked` signal, used for highlighting.
+             _load_status_dot, _stretch_name_label, _load_icon, _load_svg_icon, _make_list_row,
+             _clear_layout, _make_separator, _ClickableLabel, _ClickableRow, _InlineEditLabel)
+             used by both side panels. _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn
+             to colorize Tabler SVG assets. _ClickableRow is the QWidget each list row is built on
+             (`_make_list_row`); clicking empty space in the row (outside the lock/eye/swatch/label
+             children, which consume their own clicks) also fires the row's `clicked` signal, used
+             for highlighting. _load_status_dot is the small green/gray dot the project panel uses
+             to show load state per row.
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
@@ -90,7 +114,8 @@ ui/
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
              skips re-uploading identical data.
 tests/    - pytest suite for core/ (no GUI). conftest.py builds a small synthetic project on
-            disk; test_tree_store.py covers the two-pool model, test_*.py the persistence layer.
+            disk; test_tree_store.py covers the two-pool model, test_format_utils.py the
+            format_utils.py helpers, test_*.py the persistence layer.
 ```
 
 ### Lazy loading (two pools)
@@ -120,12 +145,14 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   unclassified points stay in RAM.
 - **Load an individual** (`load_tree`) — reads `Trees/<tid>/{xyz,source_id,local_id}.npy`.
 - **Unload** — drops the pool, its `clip_indices` entry and the clip history. Unloading a source
-  is always safe (its `pending` survives and is still written on the next save). Unloading a
-  **dirty** individual raises `ValueError` and is refused by `_on_tree_load_requested` with a
-  "save first" dialog — the individual pool is the only copy of that change (docs §11.5).
-- Load/unload requests come from the right panel's row context menu
-  (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`).
-  The richer project panel is deliberately deferred (docs §11.1, phase 3).
+  with unsaved `pending` shows a "this won't lose data, continue?" confirmation (`_on_source_load_
+  requested` in `main.py`, docs §11.5) — its `pending` survives and is still written on the next
+  save. Unloading a **dirty** individual raises `ValueError` and is refused by
+  `_on_tree_load_requested` with a "save first" dialog — the individual pool is the only copy of
+  that change (docs §11.5).
+- Load/unload requests come from the right panel's **プロジェクト** group row context menu
+  (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`) — see
+  "right_panel.py" above. The **ロード済み** group never offers load/unload, only display control.
 
 Loading or unloading changes pool row numbers, so `MistApp._after_load_change` clears the
 selection, refreshes both lists, and resets the camera only when the first pool is loaded into an
@@ -305,16 +332,22 @@ touching selection logic:
   appears immediately as the `tree:<tid>` layer. Nothing is written to disk until Save.
 - Creating an individual from an empty selection is allowed and leaves a 0-point entry; empty
   individuals are never auto-deleted (docs §13).
-- `RightPanel.update_tree_list(tree_names, tree_colors, tree_locked, tree_visible, tree_loaded)`
-  rebuilds the "Tree" row list (`MistApp._refresh_tree_panel` is the single caller that supplies
-  all five). `sig_tree_visibility(tree_id, visible)` → `MistApp._on_tree_visibility` →
+- `MistApp._refresh_tree_panel` is the single caller that rebuilds both Tree sections:
+  `RightPanel.update_project_trees(tree_names, n_points, tree_loaded)` (all individuals, from the
+  `project.json` cache) and `RightPanel.update_loaded_trees(tree_names, tree_colors, tree_locked,
+  tree_visible)` (loaded individuals only — `main.py` pre-filters the dict to `loaded_trees`
+  before calling). `sig_tree_visibility(tree_id, visible)` → `MistApp._on_tree_visibility` →
   `TreeStore.set_tree_visible`, resets `self._selected`, and refreshes the scene.
-- Double-clicking a name label in the "Tree" list starts inline editing (`_InlineEditLabel`
+- Double-clicking a name label in **either** Tree list starts inline editing (`_InlineEditLabel`
   in `ui/widgets.py`): the label is replaced by a `QLineEdit` pre-filled with the current name.
   Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
   → `MistApp._on_tree_renamed` → `TreeStore.rename_tree`, plus an immediate
   `project_store.save_project_json` **only if there are no unsaved changes**); ESC cancels with no
-  change. Empty or whitespace-only input is ignored.
+  change. Empty or whitespace-only input is ignored. Rename only touches `project.json` (§7.5), so
+  it works whether or not the individual is loaded — this is why both the プロジェクト and
+  ロード済み Tree sections offer it (the design doc's §11.2 wording lists rename under both
+  panels; rather than pick one, both stay wired to the same `sig_tree_renamed` → `TreeStore.
+  rename_tree` path, so there is only one place the actual rename logic lives).
 
 ### 所属確認 (Identify)
 
@@ -345,30 +378,34 @@ from polygon selection:
 
 ### Color customization
 
-- Each row in `RightPanel`'s source/individual lists (built by `update_sources`/
-  `update_tree_list`) shows a `_LockToggle` lock button, an `_EyeToggle` visibility button, and a
-  `_ColorSwatch` for `source_colors[source_id]` / `tree_colors[tree_id]`. Individual rows use
-  `_InlineEditLabel` for the name (double-click to rename — see "Individual (tree) creation flow"
-  above); source rows use `_ClickableLabel` (no rename). Every row also carries a right-click
-  context menu (`Qt.CustomContextMenu` → `RightPanel._show_load_menu`) with a single
-  ロード/アンロード entry, and unloaded rows are dimmed — see "Lazy loading".
-- Single-clicking a source or individual name **highlights** it: the row gets a green background
-  and that source's/individual's points are recolored white (`HIGHLIGHT_COLOR`) in the 3D view.
-  `RightPanel` tracks `_highlighted_source_id`/`_highlighted_tree_id` (only one highlight at a
-  time, across both lists), emits `sig_source_highlighted(id)` / `sig_tree_highlighted(id)` (`id`
-  ≥1 to highlight, `-1` to clear) → `MistApp._on_source_highlighted` / `_on_tree_highlighted`
-  set the mirror `MistApp._highlighted_source_id`/`_highlighted_tree_id` and `_redraw()`. Clicking
-  the same name again toggles the highlight off. Highlight is view-only — never persisted.
-  Row styling is composed in one place (`_apply_row_highlight`, driven by `_refresh_row_styles`):
-  green background when highlighted, dimmed text when unloaded.
+- Each row in `RightPanel`'s **ロード済み** Source/Tree sections (built by `update_loaded_sources`/
+  `update_loaded_trees`, populated with loaded pools only — see "right_panel.py" above) shows a
+  `_LockToggle` lock button, an `_EyeToggle` visibility button, and a `_ColorSwatch` for
+  `source_colors[source_id]` / `tree_colors[tree_id]`. Individual rows use `_InlineEditLabel` for
+  the name (double-click to rename — see "Individual (tree) creation flow" above); source rows use
+  `_ClickableLabel` (no rename). Neither section has a load/unload context menu — that lives on
+  the **プロジェクト** group's rows instead (see "Lazy loading").
+- Single-clicking a source or individual name in the ロード済み lists **highlights** it: the row
+  gets a green background and that source's/individual's points are recolored white
+  (`HIGHLIGHT_COLOR`) in the 3D view. `RightPanel` tracks `_highlighted_source_id`/
+  `_highlighted_tree_id` (only one highlight at a time, across both lists), emits
+  `sig_source_highlighted(source_id | None)` / `sig_tree_highlighted(tree_id | None)` — these
+  signals are declared `pyqtSignal(object)` and carry the value directly (`None` = clear) rather
+  than the old `id ≥ 1 / -1` sentinel, so there is no decode step duplicated between `RightPanel`
+  and `MistApp` (docs implementation_plan.md carryover note) — `MistApp._on_source_highlighted` /
+  `_on_tree_highlighted` just assign the incoming value to `self._highlighted_source_id`/
+  `_tree_id` and `_redraw()`. Clicking the same name again toggles the highlight off. Highlight is
+  view-only — never persisted, and the プロジェクト panel's rows don't support it (nothing to
+  recolor for an unloaded pool). Row styling is composed in one place (`_apply_row_highlight`,
+  driven by `_refresh_row_styles`): green background when highlighted.
 - Clicking a swatch opens `_show_palette_popup` (a popup grid of the `PALETTE_COLORS`). The cell
   matching the row's current color (passed as `current=`) is marked with an × overlay (`_cross_icon`,
   drawn black or white depending on that cell's luminance) so the active color is identifiable.
   Picking a color emits `sig_source_color_changed(source_id, color)` /
   `sig_tree_color_changed(tree_id, color)` → `MistApp._on_source_color_changed` /
   `_on_tree_color_changed` → `TreeStore.set_source_color` / `set_tree_color`, then
-  `RightPanel.update_sources` / `update_tree_list` (to refresh the swatch) and `_redraw()`
-  (to recolor the points in the scene).
+  `RightPanel.update_loaded_sources` / `update_loaded_trees` (to refresh the swatch) and
+  `_redraw()` (to recolor the points in the scene).
 - Toggling a `_LockToggle` emits `sig_source_lock_changed(source_id, locked)` /
   `sig_tree_lock_changed(tree_id, locked)` → `MistApp._on_source_lock_changed` /
   `_on_tree_lock_changed` → `TreeStore.set_source_locked` / `set_tree_locked` (updates
@@ -377,13 +414,15 @@ from polygon selection:
 - Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
   so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
   (any manual swatch picks are lost). See "Project persistence" above.
-- Each list's header has its own `_EyeToggle` (`RightPanel._source_eye_all` / `_tree_eye_all`,
-  initialized checked) that shows/hides every row in that list at once, independent of each row's
-  individual `_EyeToggle`. Toggling it emits `sig_source_all_visible(visible)` /
-  `sig_tree_all_visible(visible)` → `MistApp._on_source_all_visible` / `_on_tree_all_visible`,
-  which call `TreeStore.set_source_visible`/`set_tree_visible` for every id in
-  `meta.sources`/`meta.trees` (loaded or not) and then refresh `RightPanel`'s row toggles to match
-  before redrawing.
+- Each ロード済み section's header has its own `_EyeToggle` (`RightPanel._source_eye_all` /
+  `_tree_eye_all`, initialized checked) that shows/hides every row in that section at once,
+  independent of each row's individual `_EyeToggle`. Toggling it emits `sig_source_all_visible
+  (visible)` / `sig_tree_all_visible(visible)` → `MistApp._on_source_all_visible` /
+  `_on_tree_all_visible`, which call `TreeStore.set_source_visible`/`set_tree_visible` for every id
+  in `meta.sources`/`meta.trees` (loaded or not — harmless for unloaded ids since their
+  `view_state` entry isn't read until they're loaded) and then refresh `RightPanel`'s row toggles
+  to match before redrawing. Neither handler calls `_refresh_view_bounds` — the height-clip Z
+  range is deliberately **not** recomputed on an eye toggle (docs §11.4).
 
 ### Height clip
 
@@ -393,24 +432,33 @@ showing the current value, internally scaled to integers via `HEIGHT_SLIDER_SCAL
 slider above the max slider's value (or vice versa) drags the other slider along to keep
 min <= max.
 
-- After project open/import/load/unload, `MistApp._refresh_view_bounds` calls
-  `LeftPanel.set_height_bounds(z_min, z_max)` with the Z range of `TreeStore.project_bbox()`
-  (the union of the json-cached source bboxes — no npy is read). Narrowing this to the loaded
-  pools only is phase 3 (docs §11.4). It stores `self._z_bounds = (z_min, z_max)`,
-  sets each slider's range to the full data range, sets both sliders to that full range, and
-  updates the value labels (does not emit `sig_height_range_changed`).
+- The slider **range** tracks `TreeStore.loaded_bbox()` — the Z extent of the currently loaded
+  sources/individuals only, not the whole project (docs §11.4) — recomputed by `MistApp.
+  _refresh_view_bounds` after project open/import/load/unload (never on an eye toggle, see
+  "Color customization" above). `loaded_bbox()` merges the json-cached per-source/per-tree bboxes
+  of just the loaded ids, so no npy is read.
+  - If nothing is loaded (`loaded_bbox() is None`), `TreeStore.set_height_range(None)` is forced
+    and `LeftPanel.set_height_clip_enabled(False)` disables the whole group (also done once at
+    startup in `MistApp._setup_ui`, before any project is open).
+  - Otherwise `core.format_utils.clamp_height_range(current, (z_lo, z_hi))` decides the sliders'
+    **current value**: `None` (no filter applied) stays `None` — only the range end stops move;
+    an applied range is clamped into the new bounds and collapses to `None` (filter lifted) if
+    clamping would leave `z_min >= z_max`. `LeftPanel.set_height_bounds(z_min, z_max, current)`
+    takes this clamped value as its optional third argument so the slider *handles* reflect the
+    still-applied (clamped) filter instead of always snapping back to the full range.
 - "Apply" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
   `TreeStore.set_height_range((z_min, z_max))`, then clears `self._selected` and redraws.
 - "Reset" → `LeftPanel._on_height_reset_clicked` emits `sig_height_range_reset` →
   `MistApp._on_height_range_reset` → `TreeStore.set_height_range(None)`, then clears
   `self._selected` and redraws; it also calls `set_height_bounds(*self._z_bounds)` to reset
-  both sliders back to the full data range.
+  both sliders back to the full loaded-data range.
 - While either slider is being dragged, `LeftPanel` emits `sig_height_range_preview(z_min, z_max)`
   → `MistApp._on_height_range_preview` → `PointCloudScene.set_height_clip_preview`, which draws two
   translucent `Plane`s (blue at z_min, orange at z_max) spanning the data's XY extent
-  (`MistApp._xy_bounds`, captured on open/import) so the user sees the cut planes before applying.
-  `_on_height_range_changed`/`_on_height_range_reset` call `scene.hide_height_clip_preview()` to
-  remove them. The preview is purely visual — it does not change `visible_indices`.
+  (`MistApp._xy_bounds`, still the whole **project**'s XY bbox, captured on open/import —
+  §11.4 only narrows the Z slider range, not this preview plane extent). `_on_height_range_changed`/
+  `_on_height_range_reset` call `scene.hide_height_clip_preview()` to remove them. The preview is
+  purely visual — it does not change `visible_indices`.
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
   respect the height clip with no extra wiring.

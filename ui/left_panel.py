@@ -26,7 +26,8 @@ sig_height_range_reset  ：　高さクリップを解除
 sig_height_range_preview：　高さクリップスライダー操作中のプレビュー (z_min, z_max)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
-LeftPanel.set_height_bounds        ：　高さクリップのスライダーの範囲・初期値をデータのZ範囲に合わせる
+LeftPanel.set_height_bounds        ：　高さクリップのスライダーの範囲をデータのZ範囲に合わせる（currentで現在値を指定可）
+LeftPanel.set_height_clip_enabled ：　Height Clipグループの有効/無効を切替（ロード済みプールが無ければFalse、§11.4）
 LeftPanel.set_status              ：　ステータスラベルを更新
 LeftPanel.set_hide_button_enabled ：　非表示/選択範囲外を非表示/個体作成/選択解除ボタンの有効・無効を切替
 LeftPanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
@@ -310,6 +311,7 @@ class LeftPanel(QWidget):
 
     def _make_height_clip_group(self) -> QWidget:
         group = QWidget()
+        self._height_clip_group = group
         layout = QVBoxLayout(group)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -378,20 +380,32 @@ class LeftPanel(QWidget):
         self.sig_height_range_reset.emit()
         self.set_height_bounds(*self._z_bounds)
 
-    def set_height_bounds(self, z_min: float, z_max: float):
-        """高さクリップのスライダーの範囲・初期値をデータのZ範囲に合わせる。"""
+    def set_height_bounds(self, z_min: float, z_max: float,
+                           current: tuple[float, float] | None = None):
+        """高さクリップのスライダーの範囲をデータのZ範囲(z_min, z_max)に合わせる（§11.4）。
+
+        current を渡すと、スライダーの現在値をその範囲に設定する（クランプ後のheight_range適用中の
+        値を渡す想定）。Noneなら現在値も全範囲(z_min, z_max)にする（フィルタ未適用のとき）。
+        """
         self._z_bounds = (z_min, z_max)
         lo = round(z_min * HEIGHT_SLIDER_SCALE)
         hi = round(z_max * HEIGHT_SLIDER_SCALE)
+        val_min, val_max = current if current is not None else (z_min, z_max)
+        val_lo = round(val_min * HEIGHT_SLIDER_SCALE)
+        val_hi = round(val_max * HEIGHT_SLIDER_SCALE)
         for slider in (self._slider_z_min, self._slider_z_max):
             slider.blockSignals(True)
             slider.setRange(lo, hi)
-        self._slider_z_min.setValue(lo)
-        self._slider_z_max.setValue(hi)
+        self._slider_z_min.setValue(val_lo)
+        self._slider_z_max.setValue(val_hi)
         for slider in (self._slider_z_min, self._slider_z_max):
             slider.blockSignals(False)
-        self._lbl_z_min.setText(f"Z min: {z_min:.2f}")
-        self._lbl_z_max.setText(f"Z max: {z_max:.2f}")
+        self._lbl_z_min.setText(f"Z min: {val_lo / HEIGHT_SLIDER_SCALE:.2f}")
+        self._lbl_z_max.setText(f"Z max: {val_hi / HEIGHT_SLIDER_SCALE:.2f}")
+
+    def set_height_clip_enabled(self, enabled: bool):
+        """Height Clipグループ全体の有効/無効を切り替える（§11.4: 何もロードされていない場合）。"""
+        self._height_clip_group.setEnabled(enabled)
 
     def set_status(self, text: str):
         self._lbl_status.setText(text)

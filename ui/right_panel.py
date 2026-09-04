@@ -1,40 +1,53 @@
 """
 right_panel.py
 ===============
-右サイドパネル（最小構成）。
-- ソースファイル一覧（表示/非表示・色変更・ロード/アンロード）
-- 個体一覧（表示/非表示・色変更・ロード/アンロード）
+右サイドパネル（設計書 §11.1 の2グループ4セクション構成）。
 
-一覧には project.json に載っている**全ての**ソース・個体が並ぶ（未ロードのものも含む）。
-未ロードの行は文字色を落として区別し、行の右クリックメニューからロード/アンロードする。
-（プロジェクトパネルとロード済みパネルの2グループ構成はフェーズ3、設計書 §11.1）
+┌─ プロジェクト ────────────┐   project.json のキャッシュだけで描画する（§11.2）。
+│  Source  (上段)           │   未ロードでも点数・未分類%・個体の点数が出る。
+│  Tree    (下段)           │   操作はロード/アンロード・リネーム（個体行のみ）。
+├─ ロード済み ──────────────┤   いまメモリにあるプールだけを表示する。
+│  Source                   │   eye/lock/色/リネーム/ハイライトはここに集約する。
+│  Tree                     │   Sourceが未分類プール、Treeが個体プールに対応する。
+└───────────────────────────┘
+
+2グループはQSplitter(縦)で、各グループ内のSource/Treeも従来どおりQSplitter(縦)で
+区切る（現行のQSplitter構成を継続、§11.1）。
 
 点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Import LASの下）にある。
-
-ソースファイル一覧と個体一覧はQSplitterで区切られており、ドラッグで縦スペースの
-配分を調整できる。
 
 関数一覧：
 ──────────────────────────────────────
 [内部処理：UI構築（RightPanel内部）]
-RightPanel._setup_ui          ：　パネル全体のレイアウト構築
-RightPanel._make_source_section：　ソースファイル一覧セクションの作成
-RightPanel._make_tree_section ：　個体一覧セクションの作成
+RightPanel._setup_ui               ：　パネル全体のレイアウト構築（2グループ×QSplitter）
+RightPanel._make_project_group     ：　「プロジェクト」グループ（Source/Tree）の作成
+RightPanel._make_project_source_section：　プロジェクトパネルのSourceセクション作成
+RightPanel._make_project_tree_section  ：　プロジェクトパネルのTreeセクション作成（検索欄つき）
+RightPanel._make_loaded_group      ：　「ロード済み」グループ（Source/Tree）の作成
+RightPanel._make_loaded_source_section ：　ロード済みパネルのSourceセクション作成
+RightPanel._make_loaded_tree_section   ：　ロード済みパネルのTreeセクション作成
 
 [シグナル]
-sig_source_visibility   ：　ソースの表示/非表示切り替え (source_id, visible)
-sig_source_color_changed：　ソースの色見本クリックで色を変更 (source_id, color)
-sig_source_lock_changed ：　ソースのロック状態切り替え (source_id, locked)
-sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, visible)
-sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
-sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
-sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)
-sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)
+sig_source_visibility   ：　（ロード済み）ソースの表示/非表示切り替え (source_id, visible)
+sig_source_color_changed：　（ロード済み）ソースの色見本クリックで色を変更 (source_id, color)
+sig_source_lock_changed ：　（ロード済み）ソースのロック状態切り替え (source_id, locked)
+sig_source_highlighted  ：　（ロード済み）ソースのハイライト対象 (source_id | None)
+sig_tree_visibility     ：　（ロード済み）個体の表示/非表示切り替え (tree_id, visible)
+sig_tree_color_changed  ：　（ロード済み）個体の色見本クリックで色を変更 (tree_id, color)
+sig_tree_lock_changed   ：　（ロード済み）個体のロック状態切り替え (tree_id, locked)
+sig_tree_renamed        ：　個体のリネーム確定 (tree_id, new_name)。プロジェクト/ロード済み両方の行から発火しうる
+sig_tree_highlighted    ：　（ロード済み）個体のハイライト対象 (tree_id | None)
+sig_source_all_visible  ：　（ロード済み）ヘッダのeyeで全ソースを表示/非表示
+sig_tree_all_visible    ：　（ロード済み）ヘッダのeyeで全個体を表示/非表示
+sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)。プロジェクト行の右クリックから
+sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)。プロジェクト行の右クリックから
 
 [公開API（MistAppから呼ばれる、状態更新用）]
-RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
-RightPanel.update_tree_list：　個体一覧のロック/表示トグル（+色見本）を再構築
-RightPanel.set_highlight   ：　外部（Identify）からハイライト対象を設定し行背景を同期
+RightPanel.update_project_sources：　プロジェクトパネルのSource一覧を再構築（全ソース、未ロードも含む）
+RightPanel.update_project_trees  ：　プロジェクトパネルのTree一覧を再構築（全個体、検索欄でフィルタ）
+RightPanel.update_loaded_sources ：　ロード済みパネルのSource一覧を再構築（ロード済みのみ）
+RightPanel.update_loaded_trees   ：　ロード済みパネルのTree一覧を再構築（ロード済みのみ）
+RightPanel.set_highlight         ：　外部（Identify）からハイライト対象を設定し行背景を同期
 """
 
 from __future__ import annotations
@@ -43,13 +56,18 @@ from pathlib import Path
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QScrollArea,
+    QScrollArea, QLineEdit,
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 
-from ui.widgets import _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout, _EyeToggle, _LockToggle, _ClickableLabel, _load_svg_icon
+from core.format_utils import filter_names, format_point_count
+from ui.widgets import (
+    _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout,
+    _EyeToggle, _LockToggle, _ClickableLabel, _InlineEditLabel, _ClickableRow,
+    _load_svg_icon, _load_status_dot, _stretch_name_label,
+)
 
 
 def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
@@ -71,20 +89,53 @@ def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
     return container
 
 
+def _group_label(text: str) -> QWidget:
+    """グループ見出し（「プロジェクト」「ロード済み」）。セクション見出しより一段強調する。"""
+    container = QWidget()
+    container.setStyleSheet("background-color: #16324a; border-top: 1px solid #4a9eff;")
+    h = QHBoxLayout(container)
+    h.setContentsMargins(6, 5, 6, 5)
+    text_lbl = QLabel(text)
+    text_lbl.setStyleSheet("font-weight: bold; color: #4a9eff;")
+    h.addWidget(text_lbl)
+    h.addStretch()
+    return container
+
+
+def _make_project_row(loaded: bool, label: QWidget, name: str, extra_texts: list[str]) -> QWidget:
+    """プロジェクトパネルの行（ロード状態ドット＋名前＋補足テキスト列）。
+
+    eye/lock/色見本は持たない（プロジェクトパネルは表示制御を持たない、§11.2）。
+    """
+    row = _ClickableRow()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(2, 0, 2, 0)
+    layout.setSpacing(4)
+    layout.addWidget(_load_status_dot(loaded))
+    _stretch_name_label(label, name)
+    layout.addWidget(label, 1)
+    for text in extra_texts:
+        lbl = QLabel(text)
+        lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
+        layout.addWidget(lbl)
+    return row
+
+
 class RightPanel(QWidget):
 
-    # シグナル
+    # シグナル（ロード済みパネル: eye/lock/色/リネーム/ハイライト）
     sig_source_visibility    = pyqtSignal(int, bool)   # (source_id, visible)
     sig_source_color_changed = pyqtSignal(int, list)   # (source_id, color[r,g,b])
     sig_source_lock_changed   = pyqtSignal(int, bool)  # (source_id, locked)
-    sig_source_highlighted    = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
+    sig_source_highlighted    = pyqtSignal(object)     # source_id(int) | None
     sig_tree_visibility       = pyqtSignal(int, bool)  # (tree_id, visible)
     sig_tree_color_changed    = pyqtSignal(int, list)  # (tree_id, color[r,g,b])
     sig_tree_lock_changed     = pyqtSignal(int, bool)  # (tree_id, locked)
     sig_tree_renamed          = pyqtSignal(int, str)   # (tree_id, new_name)
-    sig_tree_highlighted      = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
+    sig_tree_highlighted      = pyqtSignal(object)     # tree_id(int) | None
     sig_source_all_visible    = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
+    # シグナル（プロジェクトパネル: ロード/アンロード）
     sig_source_load_requested = pyqtSignal(int, bool)  # (source_id, True=ロード/False=アンロード)
     sig_tree_load_requested   = pyqtSignal(int, bool)  # (tree_id,   True=ロード/False=アンロード)
 
@@ -94,38 +145,247 @@ class RightPanel(QWidget):
         self.setMaximumWidth(500)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
-        self._source_rows: dict[int, QWidget] = {}
-        self._tree_rows: dict[int, QWidget] = {}
-        self._source_loaded: dict[int, bool] = {}   # 未ロード行の淡色表示とメニュー内容に使う
-        self._tree_loaded: dict[int, bool] = {}
+
+        # プロジェクトパネル
+        self._project_source_rows: dict[int, QWidget] = {}
+        self._project_tree_rows: dict[int, QWidget] = {}
+        self._last_project_tree_args: tuple | None = None
         self._source_sort_field: str = "name"  # "name" / "metric"
         self._source_sort_ascending: bool = True
-        self._last_source_args: tuple | None = None
+        self._last_project_source_args: tuple | None = None
+
+        # ロード済みパネル
+        self._loaded_source_rows: dict[int, QWidget] = {}
+        self._loaded_tree_rows: dict[int, QWidget] = {}
+
         self._setup_ui()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setSpacing(6)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(0)
+        layout.setContentsMargins(0, 0, 0, 0)
 
-        splitter = QSplitter(Qt.Vertical)
-        splitter.addWidget(self._make_source_section())
-        splitter.addWidget(self._make_tree_section())
-        splitter.setSizes([400, 400])
-        layout.addWidget(splitter, stretch=1)
+        outer = QSplitter(Qt.Vertical)
+        outer.addWidget(self._make_project_group())
+        outer.addWidget(self._make_loaded_group())
+        outer.setSizes([400, 400])
+        layout.addWidget(outer, stretch=1)
 
-    def _make_source_section(self) -> QWidget:
+    # ──────────────────────────────────────
+    # プロジェクトパネル（§11.2）
+    # ──────────────────────────────────────
+
+    def _make_project_group(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(_group_label("プロジェクト"))
+
+        inner = QSplitter(Qt.Vertical)
+        inner.addWidget(self._make_project_source_section())
+        inner.addWidget(self._make_project_tree_section())
+        inner.setSizes([200, 200])
+        v.addWidget(inner, stretch=1)
+        return container
+
+    def _make_project_source_section(self) -> QWidget:
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
+        v.addWidget(_section_label("Source", "ti-cloud.svg"))
 
-        title_row = QWidget()
-        title_h = QHBoxLayout(title_row)
-        title_h.setContentsMargins(0, 0, 0, 0)
-        title_h.setSpacing(0)
-        title_h.addWidget(_section_label("Source", "ti-cloud.svg"), stretch=1)
-        v.addWidget(title_row)
+        header = QWidget()
+        h = QHBoxLayout(header)
+        h.setContentsMargins(2, 0, 0, 0)
+        h.setSpacing(4)
+        dot_ph = QWidget()
+        dot_ph.setFixedSize(10, 10)
+        h.addWidget(dot_ph)
+        self._project_source_name_header = _ClickableLabel("Name")
+        self._project_source_name_header.setStyleSheet("color: #ccc;")
+        self._project_source_name_header.clicked.connect(self._on_source_name_header_clicked)
+        h.addWidget(self._project_source_name_header, 1)
+        self._project_source_metric_header = _ClickableLabel("Prog.")
+        self._project_source_metric_header.setStyleSheet("color: #ccc; padding-right: 4px;")
+        self._project_source_metric_header.clicked.connect(self._on_source_metric_header_clicked)
+        h.addWidget(self._project_source_metric_header)
+        v.addWidget(header)
+        v.addWidget(_make_separator())
+        self._update_project_source_header_labels()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self._project_source_container = QWidget()
+        self._project_source_layout = QVBoxLayout(self._project_source_container)
+        self._project_source_layout.setSpacing(2)
+        self._project_source_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._project_source_container)
+        v.addWidget(scroll)
+        return container
+
+    def _update_project_source_header_labels(self):
+        arrow = " ▴" if self._source_sort_ascending else " ▾"
+        name_text = "Name" + (arrow if self._source_sort_field == "name" else "")
+        metric_text = "Prog." + (arrow if self._source_sort_field == "metric" else "")
+        self._project_source_name_header.setText(name_text)
+        self._project_source_metric_header.setText(metric_text)
+
+    def _on_source_name_header_clicked(self):
+        if self._source_sort_field == "name":
+            self._source_sort_ascending = not self._source_sort_ascending
+        else:
+            self._source_sort_field = "name"
+            self._source_sort_ascending = True
+        self._resort_project_sources()
+
+    def _on_source_metric_header_clicked(self):
+        if self._source_sort_field == "metric":
+            self._source_sort_ascending = not self._source_sort_ascending
+        else:
+            self._source_sort_field = "metric"
+            self._source_sort_ascending = True
+        self._resort_project_sources()
+
+    def _resort_project_sources(self):
+        self._update_project_source_header_labels()
+        if self._last_project_source_args is not None:
+            self.update_project_sources(*self._last_project_source_args)
+
+    def _make_project_tree_section(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        v.addWidget(_section_label("Tree", "ti-tree.svg"))
+
+        filter_row = QWidget()
+        fh = QHBoxLayout(filter_row)
+        fh.setContentsMargins(2, 2, 2, 2)
+        self._tree_filter = QLineEdit()
+        self._tree_filter.setPlaceholderText("個体を検索...")
+        self._tree_filter.addAction(
+            _load_svg_icon("ti-search.svg", QColor("#888"), size=14), QLineEdit.LeadingPosition
+        )
+        self._tree_filter.textChanged.connect(self._on_tree_filter_changed)
+        fh.addWidget(self._tree_filter)
+        v.addWidget(filter_row)
+        v.addWidget(_make_separator())
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self._project_tree_container = QWidget()
+        self._project_tree_layout = QVBoxLayout(self._project_tree_container)
+        self._project_tree_layout.setSpacing(2)
+        self._project_tree_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._project_tree_container)
+        v.addWidget(scroll)
+        return container
+
+    def _on_tree_filter_changed(self, _text: str):
+        self._render_project_trees()
+
+    def update_project_sources(self, source_names: dict[int, str], unclassified_pct: dict[int, float],
+                                n_points: dict[int, int], source_loaded: dict[int, bool]):
+        """プロジェクトパネルのSource一覧を再構築する。project.jsonのキャッシュのみで描画する
+        （プールは読まない）ため、未ロードでも点数・未分類%が出る。"""
+        self._last_project_source_args = (source_names, unclassified_pct, n_points, source_loaded)
+        _clear_layout(self._project_source_layout)
+        self._project_source_rows = {}
+        if self._source_sort_field == "metric":
+            metric_key = lambda sid: unclassified_pct.get(sid, 0)
+            ordered_ids = sorted(source_names.keys(), key=metric_key,
+                                  reverse=not self._source_sort_ascending)
+        else:
+            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem,
+                                  reverse=not self._source_sort_ascending)
+        for source_id in ordered_ids:
+            name = source_names[source_id]
+            display_name = Path(name).stem
+            loaded = source_loaded.get(source_id, False)
+            pct = unclassified_pct.get(source_id, 0)
+            pct_text = "Done" if pct == 0 else f"{pct:.1f}%"
+            count_text = format_point_count(n_points.get(source_id, 0))
+            label = QLabel(display_name)
+            row = _make_project_row(loaded, label, display_name, [count_text, pct_text])
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, sid=source_id, r=row: self._show_load_menu(
+                    r, pos, source_loaded.get(sid, False),
+                    lambda load: self.sig_source_load_requested.emit(sid, load),
+                )
+            )
+            self._project_source_rows[source_id] = row
+            self._project_source_layout.addWidget(row)
+        self._project_source_layout.addStretch()
+
+    def update_project_trees(self, tree_names: dict[int, str], n_points: dict[int, int],
+                              tree_loaded: dict[int, bool]):
+        """プロジェクトパネルのTree一覧を再構築する。検索欄の内容で絞り込む（§11.2）。"""
+        self._last_project_tree_args = (tree_names, n_points, tree_loaded)
+        self._render_project_trees()
+
+    def _render_project_trees(self):
+        if self._last_project_tree_args is None:
+            return
+        tree_names, n_points, tree_loaded = self._last_project_tree_args
+        query = self._tree_filter.text().strip()
+        ids = sorted(filter_names(tree_names, query), key=lambda tid: tree_names[tid])
+
+        _clear_layout(self._project_tree_layout)
+        self._project_tree_rows = {}
+        for tree_id in ids:
+            name = tree_names[tree_id]
+            loaded = tree_loaded.get(tree_id, False)
+            count_text = format_point_count(n_points.get(tree_id, 0))
+            label = _InlineEditLabel(name)
+            label.name_changed.connect(lambda new, tid=tree_id: self.sig_tree_renamed.emit(tid, new))
+            row = _make_project_row(loaded, label, name, [count_text])
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, tid=tree_id, r=row: self._show_load_menu(
+                    r, pos, tree_loaded.get(tid, False),
+                    lambda load: self.sig_tree_load_requested.emit(tid, load),
+                )
+            )
+            self._project_tree_rows[tree_id] = row
+            self._project_tree_layout.addWidget(row)
+        self._project_tree_layout.addStretch()
+
+    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen):
+        """行の右クリックメニュー（ロード / アンロード、§11.2）。"""
+        menu = QMenu(self)
+        action = menu.addAction("アンロード" if loaded else "ロード")
+        if menu.exec_(row.mapToGlobal(pos)) is action:
+            on_chosen(not loaded)
+
+    # ──────────────────────────────────────
+    # ロード済みパネル（§11.2: eye/lock/色/リネーム/ハイライト）
+    # ──────────────────────────────────────
+
+    def _make_loaded_group(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(_group_label("ロード済み"))
+
+        inner = QSplitter(Qt.Vertical)
+        inner.addWidget(self._make_loaded_source_section())
+        inner.addWidget(self._make_loaded_tree_section())
+        inner.setSizes([200, 200])
+        v.addWidget(inner, stretch=1)
+        return container
+
+    def _make_loaded_source_section(self) -> QWidget:
+        container = QWidget()
+        v = QVBoxLayout(container)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        v.addWidget(_section_label("Source", "ti-cloud.svg"))
 
         header = QWidget()
         h = QHBoxLayout(header)
@@ -140,64 +400,31 @@ class RightPanel(QWidget):
         swatch_ph = QWidget()
         swatch_ph.setFixedSize(14, 14)
         h.addWidget(swatch_ph)
-        self._source_name_header = _ClickableLabel("Name")
-        self._source_name_header.setStyleSheet("color: #ccc;")
-        self._source_name_header.clicked.connect(self._on_source_name_header_clicked)
-        h.addWidget(self._source_name_header, 1)
-        self._source_metric_header = _ClickableLabel("Prog.")
-        self._source_metric_header.setStyleSheet("color: #ccc; padding-right: 4px;")
-        self._source_metric_header.clicked.connect(self._on_source_metric_header_clicked)
-        h.addWidget(self._source_metric_header)
+        name_lbl = QLabel("Name")
+        name_lbl.setStyleSheet("color: #ccc;")
+        h.addWidget(name_lbl, 1)
+        pct_lbl = QLabel("Prog.")
+        pct_lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
+        h.addWidget(pct_lbl)
         v.addWidget(header)
         v.addWidget(_make_separator())
-        self._update_source_header_labels()
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        self._source_container = QWidget()
-        self._source_layout = QVBoxLayout(self._source_container)
-        self._source_layout.setSpacing(2)
-        self._source_layout.setContentsMargins(2, 2, 2, 2)
-        scroll.setWidget(self._source_container)
+        self._loaded_source_container = QWidget()
+        self._loaded_source_layout = QVBoxLayout(self._loaded_source_container)
+        self._loaded_source_layout.setSpacing(2)
+        self._loaded_source_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._loaded_source_container)
         v.addWidget(scroll)
-
         return container
 
-    def _update_source_header_labels(self):
-        arrow = " ▴" if self._source_sort_ascending else " ▾"
-        name_text = "Name" + (arrow if self._source_sort_field == "name" else "")
-        metric_text = "Prog." + (arrow if self._source_sort_field == "metric" else "")
-        self._source_name_header.setText(name_text)
-        self._source_metric_header.setText(metric_text)
-
-    def _on_source_name_header_clicked(self):
-        if self._source_sort_field == "name":
-            self._source_sort_ascending = not self._source_sort_ascending
-        else:
-            self._source_sort_field = "name"
-            self._source_sort_ascending = True
-        self._resort_sources()
-
-    def _on_source_metric_header_clicked(self):
-        if self._source_sort_field == "metric":
-            self._source_sort_ascending = not self._source_sort_ascending
-        else:
-            self._source_sort_field = "metric"
-            self._source_sort_ascending = True
-        self._resort_sources()
-
-    def _resort_sources(self):
-        self._update_source_header_labels()
-        if self._last_source_args is not None:
-            self.update_sources(*self._last_source_args)
-
-    def _make_tree_section(self) -> QWidget:
+    def _make_loaded_tree_section(self) -> QWidget:
         container = QWidget()
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
-
         v.addWidget(_section_label("Tree", "ti-tree.svg"))
 
         header = QWidget()
@@ -220,40 +447,24 @@ class RightPanel(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        self._tree_container = QWidget()
-        self._tree_layout = QVBoxLayout(self._tree_container)
-        self._tree_layout.setSpacing(2)
-        self._tree_layout.setContentsMargins(2, 2, 2, 2)
-        scroll.setWidget(self._tree_container)
+        self._loaded_tree_container = QWidget()
+        self._loaded_tree_layout = QVBoxLayout(self._loaded_tree_container)
+        self._loaded_tree_layout.setSpacing(2)
+        self._loaded_tree_layout.setContentsMargins(2, 2, 2, 2)
+        scroll.setWidget(self._loaded_tree_container)
         v.addWidget(scroll)
-
         return container
 
-    # ──────────────────────────────────────
-    # 一覧の更新
-    # ──────────────────────────────────────
+    def update_loaded_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
+                               unclassified_pct: dict[int, float], source_locked: dict[int, bool],
+                               source_visible: dict[int, bool] | None = None):
+        """ロード済みパネルのSource一覧（未分類プール）を再構築する。
 
-    def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
-                        unclassified_pct: dict[int, float], source_locked: dict[int, bool],
-                        source_visible: dict[int, bool] | None = None,
-                        source_loaded: dict[int, bool] | None = None):
-        """ソース一覧を再構築する。
-
-        source_names には project.json 上の全ソースが入る（未ロードのものも含む）。
-        source_loaded が未ロードを示す行は淡色で表示し、右クリックメニューの項目も切り替える。
+        source_names にはロード済みのソースだけを渡すこと（呼び出し側でフィルタ済みの前提）。
         """
-        self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked,
-                                   source_visible, source_loaded)
-        self._source_loaded = dict(source_loaded) if source_loaded is not None else {}
-        _clear_layout(self._source_layout)
-        self._source_rows = {}
-        if self._source_sort_field == "metric":
-            metric_key = lambda sid: unclassified_pct.get(sid, 0)
-            ordered_ids = sorted(source_names.keys(), key=metric_key,
-                                  reverse=not self._source_sort_ascending)
-        else:
-            ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem,
-                                  reverse=not self._source_sort_ascending)
+        _clear_layout(self._loaded_source_layout)
+        self._loaded_source_rows = {}
+        ordered_ids = sorted(source_names.keys(), key=lambda sid: Path(source_names[sid]).stem)
         for source_id in ordered_ids:
             name = source_names[source_id]
             lock = _LockToggle(checked=source_locked.get(source_id, False))
@@ -276,30 +487,19 @@ class RightPanel(QWidget):
             display_name = Path(name).stem
             row = _make_list_row(lock, toggle, display_name, swatch, extra_text=metric_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
-            row.setContextMenuPolicy(Qt.CustomContextMenu)
-            row.customContextMenuRequested.connect(
-                lambda pos, sid=source_id, r=row: self._show_load_menu(
-                    r, pos, self._source_loaded.get(sid, False),
-                    lambda load: self.sig_source_load_requested.emit(sid, load),
-                )
-            )
-            self._source_rows[source_id] = row
-            self._source_layout.addWidget(row)
-        self._apply_row_highlight(self._source_rows, self._highlighted_source_id,
-                                   self._source_loaded)
-        self._source_layout.addStretch()
+            self._loaded_source_rows[source_id] = row
+            self._loaded_source_layout.addWidget(row)
+        self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
+        self._loaded_source_layout.addStretch()
 
-    def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
-                          tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None,
-                          tree_loaded: dict[int, bool] | None = None):
-        """個体一覧を再構築する。
+    def update_loaded_trees(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
+                             tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None):
+        """ロード済みパネルのTree一覧（個体プール）を再構築する。
 
-        tree_names には project.json 上の全個体が入る（未ロードのものも含む）。
-        tree_loaded が未ロードを示す行は淡色で表示し、右クリックメニューの項目も切り替える。
+        tree_names にはロード済みの個体だけを渡すこと（呼び出し側でフィルタ済みの前提）。
         """
-        self._tree_loaded = dict(tree_loaded) if tree_loaded is not None else {}
-        _clear_layout(self._tree_layout)
-        self._tree_rows = {}
+        _clear_layout(self._loaded_tree_layout)
+        self._loaded_tree_rows = {}
         for tree_id, name in tree_names.items():
             lock = _LockToggle(checked=tree_locked.get(tree_id, False))
             lock.toggled.connect(
@@ -319,33 +519,15 @@ class RightPanel(QWidget):
             row = _make_list_row(lock, toggle, name, swatch,
                                   on_name_click=lambda tid=tree_id: self._on_tree_name_clicked(tid),
                                   on_name_change=lambda new, tid=tree_id: self.sig_tree_renamed.emit(tid, new))
-            row.setContextMenuPolicy(Qt.CustomContextMenu)
-            row.customContextMenuRequested.connect(
-                lambda pos, tid=tree_id, r=row: self._show_load_menu(
-                    r, pos, self._tree_loaded.get(tid, False),
-                    lambda load: self.sig_tree_load_requested.emit(tid, load),
-                )
-            )
-            self._tree_rows[tree_id] = row
-            self._tree_layout.addWidget(row)
-        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id, self._tree_loaded)
-        self._tree_layout.addStretch()
-
-    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen):
-        """行の右クリックメニュー（ロード / アンロード）。
-
-        作り込みはフェーズ3（設計書 §11.2 のプロジェクトパネル）で行う。ここでは
-        遅延ロードの動作確認ができる最小限の導線だけを用意する。
-        """
-        menu = QMenu(self)
-        action = menu.addAction("アンロード" if loaded else "ロード")
-        if menu.exec_(row.mapToGlobal(pos)) is action:
-            on_chosen(not loaded)
+            self._loaded_tree_rows[tree_id] = row
+            self._loaded_tree_layout.addWidget(row)
+        self._apply_row_highlight(self._loaded_tree_rows, self._highlighted_tree_id)
+        self._loaded_tree_layout.addStretch()
 
     def _on_source_name_clicked(self, sid: int):
         if self._highlighted_source_id == sid:
             self._highlighted_source_id = None
-            self.sig_source_highlighted.emit(-1)
+            self.sig_source_highlighted.emit(None)
         else:
             self._highlighted_source_id = sid
             self._highlighted_tree_id = None
@@ -355,7 +537,7 @@ class RightPanel(QWidget):
     def _on_tree_name_clicked(self, tid: int):
         if self._highlighted_tree_id == tid:
             self._highlighted_tree_id = None
-            self.sig_tree_highlighted.emit(-1)
+            self.sig_tree_highlighted.emit(None)
         else:
             self._highlighted_tree_id = tid
             self._highlighted_source_id = None
@@ -363,7 +545,7 @@ class RightPanel(QWidget):
         self._refresh_row_styles()
 
     def set_highlight(self, source_id: int | None, tree_id: int | None):
-        """外部（Identify）からハイライト対象を設定し、両リストの行背景を同期する。
+        """外部（Identify）からハイライト対象を設定し、ロード済みパネルの行背景を同期する。
 
         source/tree は排他（同時に1つだけ）。名前クリックのトグル判定と整合させるため
         内部の _highlighted_source_id/_tree_id も更新する。
@@ -373,15 +555,11 @@ class RightPanel(QWidget):
         self._refresh_row_styles()
 
     def _refresh_row_styles(self):
-        self._apply_row_highlight(self._source_rows, self._highlighted_source_id,
-                                   self._source_loaded)
-        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id, self._tree_loaded)
+        self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
+        self._apply_row_highlight(self._loaded_tree_rows, self._highlighted_tree_id)
 
-    def _apply_row_highlight(self, rows: dict, highlighted_id: int | None,
-                              loaded: dict[int, bool] | None = None):
-        """行のスタイル（ハイライト背景・未ロードの淡色）を1箇所で組み立てる。"""
+    def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
+        """行のハイライト背景を1箇所で組み立てる（ロード済みパネルのみ。全て読み込み済みのため
+        淡色表示は不要）。"""
         for rid, row in rows.items():
-            style = "background-color: #2d3d2d;" if rid == highlighted_id else ""
-            if loaded is not None and not loaded.get(rid, True):
-                style += "color: #777;"
-            row.setStyleSheet(style)
+            row.setStyleSheet("background-color: #2d3d2d;" if rid == highlighted_id else "")
