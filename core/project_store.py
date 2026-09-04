@@ -3,9 +3,8 @@ project_store.py
 =================
 新しいプロジェクト永続層（`docs/data_structure.md` json_version: 2）。
 
-**このモジュールはまだアプリに接続されていない（フェーズ 2a: 追加のみ）。**
-`core/project_io.py`（旧形式・`.npz`）はフェーズ 2b で削除されるまで残る。
-`main.py` / `core/tree_store.py` / `ui/` はこのモジュールを参照しない。
+`core/tree_store.py`（メモリモデル）と `main.py` がこのモジュールを通してのみ
+プロジェクトフォルダを読み書きする。旧形式（`.npz` ベース）を読む経路は持たない（§9）。
 
 ディレクトリ構造（docs/data_structure.md §2）:
 ──────────────────────────────────────
@@ -75,7 +74,7 @@ SOURCES_DIRNAME = "Sources"
 TREES_DIRNAME = "Trees"
 ID_DIR_WIDTH = 4  # ゼロ埋め幅（表示上の都合。IDがこれを超えれば自然に桁が増える。§2.1）
 
-CHUNK_SIZE = 500_000  # LASインポートのチャンクサイズ（core/las_io.pyのCHUNK_SIZEと同じ値）
+CHUNK_SIZE = 500_000  # LASインポートのチャンクサイズ
 
 BBox = tuple[tuple[float, float, float], tuple[float, float, float]]  # (min, max)
 
@@ -209,7 +208,7 @@ def save_project_json(folder: str | Path, meta: ProjectMeta):
     """ProjectMetaをproject.jsonへアトミックに書き出す。
 
     色（source_colors/tree_colors）とview_state（表示/非表示・ロック・クリップ）は
-    このスキーマに含まれない＝保存しない（§3.2、現行project_io.pyと同じ方針）。
+    このスキーマに含まれない＝保存しない（§3.2）。開くたびにPALETTE_COLORSと既定値から作り直す。
     """
     data = {
         "json_version": meta.json_version,
@@ -326,8 +325,8 @@ def import_las_to_npy(path: str | Path, dst_dir: str | Path,
                        on_progress: Optional[Callable[[int, int], None]] = None) -> dict:
     """LASファイルをdst_dir直下にxyz.npy/assignment.npyとして書き出す。
 
-    現行core.las_io.load_lasはチャンクをPythonリストに溜めてからnp.vstackするため、
-    書き込み直前に全点分のメモリが一瞬2倍になる。ここではnp.lib.format.open_memmapで
+    旧core.las_io.load_las（本フェーズで削除）はチャンクをPythonリストに溜めてから
+    np.vstackするため、全点分のメモリが一瞬2倍になっていた。ここではnp.lib.format.open_memmapで
     最終形状のxyz.npyを先に確保し、チャンクをそこへ直接書き込むことでピークメモリを
     1チャンク分まで下げる（全点をRAMに載せない）。
 

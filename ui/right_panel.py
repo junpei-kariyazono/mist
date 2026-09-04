@@ -2,8 +2,12 @@
 right_panel.py
 ===============
 右サイドパネル（最小構成）。
-- ソースファイル一覧（表示/非表示・色変更）
-- 個体一覧（表示/非表示・色変更）
+- ソースファイル一覧（表示/非表示・色変更・ロード/アンロード）
+- 個体一覧（表示/非表示・色変更・ロード/アンロード）
+
+一覧には project.json に載っている**全ての**ソース・個体が並ぶ（未ロードのものも含む）。
+未ロードの行は文字色を落として区別し、行の右クリックメニューからロード/アンロードする。
+（プロジェクトパネルとロード済みパネルの2グループ構成はフェーズ3、設計書 §11.1）
 
 点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Import LASの下）にある。
 
@@ -24,6 +28,8 @@ sig_source_lock_changed ：　ソースのロック状態切り替え (source_id
 sig_tree_visibility     ：　個体の表示/非表示切り替え (tree_id, visible)
 sig_tree_color_changed  ：　個体の色見本クリックで色を変更 (tree_id, color)
 sig_tree_lock_changed   ：　個体のロック状態切り替え (tree_id, locked)
+sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)
+sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_sources  ：　ソースファイル一覧のロック/表示トグル（+色見本+未分類割合）を再構築
@@ -38,7 +44,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea,
-    QSplitter, QFrame,
+    QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
@@ -79,6 +85,8 @@ class RightPanel(QWidget):
     sig_tree_highlighted      = pyqtSignal(int)        # ≥1=ハイライト, -1=解除
     sig_source_all_visible    = pyqtSignal(bool)       # True=全表示, False=全非表示
     sig_tree_all_visible      = pyqtSignal(bool)       # True=全表示, False=全非表示
+    sig_source_load_requested = pyqtSignal(int, bool)  # (source_id, True=ロード/False=アンロード)
+    sig_tree_load_requested   = pyqtSignal(int, bool)  # (tree_id,   True=ロード/False=アンロード)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -88,6 +96,8 @@ class RightPanel(QWidget):
         self._highlighted_tree_id: int | None = None
         self._source_rows: dict[int, QWidget] = {}
         self._tree_rows: dict[int, QWidget] = {}
+        self._source_loaded: dict[int, bool] = {}   # 未ロード行の淡色表示とメニュー内容に使う
+        self._tree_loaded: dict[int, bool] = {}
         self._source_sort_field: str = "name"  # "name" / "metric"
         self._source_sort_ascending: bool = True
         self._last_source_args: tuple | None = None
@@ -225,9 +235,16 @@ class RightPanel(QWidget):
 
     def update_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
                         unclassified_pct: dict[int, float], source_locked: dict[int, bool],
-                        source_visible: dict[int, bool] | None = None):
+                        source_visible: dict[int, bool] | None = None,
+                        source_loaded: dict[int, bool] | None = None):
+        """ソース一覧を再構築する。
+
+        source_names には project.json 上の全ソースが入る（未ロードのものも含む）。
+        source_loaded が未ロードを示す行は淡色で表示し、右クリックメニューの項目も切り替える。
+        """
         self._last_source_args = (source_names, source_colors, unclassified_pct, source_locked,
-                                   source_visible)
+                                   source_visible, source_loaded)
+        self._source_loaded = dict(source_loaded) if source_loaded is not None else {}
         _clear_layout(self._source_layout)
         self._source_rows = {}
         if self._source_sort_field == "metric":
@@ -259,13 +276,28 @@ class RightPanel(QWidget):
             display_name = Path(name).stem
             row = _make_list_row(lock, toggle, display_name, swatch, extra_text=metric_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, sid=source_id, r=row: self._show_load_menu(
+                    r, pos, self._source_loaded.get(sid, False),
+                    lambda load: self.sig_source_load_requested.emit(sid, load),
+                )
+            )
             self._source_rows[source_id] = row
             self._source_layout.addWidget(row)
-        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id,
+                                   self._source_loaded)
         self._source_layout.addStretch()
 
     def update_tree_list(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
-                          tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None):
+                          tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None,
+                          tree_loaded: dict[int, bool] | None = None):
+        """個体一覧を再構築する。
+
+        tree_names には project.json 上の全個体が入る（未ロードのものも含む）。
+        tree_loaded が未ロードを示す行は淡色で表示し、右クリックメニューの項目も切り替える。
+        """
+        self._tree_loaded = dict(tree_loaded) if tree_loaded is not None else {}
         _clear_layout(self._tree_layout)
         self._tree_rows = {}
         for tree_id, name in tree_names.items():
@@ -287,10 +319,28 @@ class RightPanel(QWidget):
             row = _make_list_row(lock, toggle, name, swatch,
                                   on_name_click=lambda tid=tree_id: self._on_tree_name_clicked(tid),
                                   on_name_change=lambda new, tid=tree_id: self.sig_tree_renamed.emit(tid, new))
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, tid=tree_id, r=row: self._show_load_menu(
+                    r, pos, self._tree_loaded.get(tid, False),
+                    lambda load: self.sig_tree_load_requested.emit(tid, load),
+                )
+            )
             self._tree_rows[tree_id] = row
             self._tree_layout.addWidget(row)
-        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id, self._tree_loaded)
         self._tree_layout.addStretch()
+
+    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen):
+        """行の右クリックメニュー（ロード / アンロード）。
+
+        作り込みはフェーズ3（設計書 §11.2 のプロジェクトパネル）で行う。ここでは
+        遅延ロードの動作確認ができる最小限の導線だけを用意する。
+        """
+        menu = QMenu(self)
+        action = menu.addAction("アンロード" if loaded else "ロード")
+        if menu.exec_(row.mapToGlobal(pos)) is action:
+            on_chosen(not loaded)
 
     def _on_source_name_clicked(self, sid: int):
         if self._highlighted_source_id == sid:
@@ -300,8 +350,7 @@ class RightPanel(QWidget):
             self._highlighted_source_id = sid
             self._highlighted_tree_id = None
             self.sig_source_highlighted.emit(sid)
-        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
-        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._refresh_row_styles()
 
     def _on_tree_name_clicked(self, tid: int):
         if self._highlighted_tree_id == tid:
@@ -311,8 +360,7 @@ class RightPanel(QWidget):
             self._highlighted_tree_id = tid
             self._highlighted_source_id = None
             self.sig_tree_highlighted.emit(tid)
-        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
-        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._refresh_row_styles()
 
     def set_highlight(self, source_id: int | None, tree_id: int | None):
         """外部（Identify）からハイライト対象を設定し、両リストの行背景を同期する。
@@ -322,9 +370,18 @@ class RightPanel(QWidget):
         """
         self._highlighted_source_id = source_id
         self._highlighted_tree_id = tree_id
-        self._apply_row_highlight(self._source_rows, self._highlighted_source_id)
-        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id)
+        self._refresh_row_styles()
 
-    def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
+    def _refresh_row_styles(self):
+        self._apply_row_highlight(self._source_rows, self._highlighted_source_id,
+                                   self._source_loaded)
+        self._apply_row_highlight(self._tree_rows, self._highlighted_tree_id, self._tree_loaded)
+
+    def _apply_row_highlight(self, rows: dict, highlighted_id: int | None,
+                              loaded: dict[int, bool] | None = None):
+        """行のスタイル（ハイライト背景・未ロードの淡色）を1箇所で組み立てる。"""
         for rid, row in rows.items():
-            row.setStyleSheet("background-color: #2d3d2d;" if rid == highlighted_id else "")
+            style = "background-color: #2d3d2d;" if rid == highlighted_id else ""
+            if loaded is not None and not loaded.get(rid, True):
+                style += "color: #777;"
+            row.setStyleSheet(style)

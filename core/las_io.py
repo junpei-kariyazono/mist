@@ -5,57 +5,17 @@ LASファイルの読み込み・書き出し。
 
 関数一覧：
 ──────────────────────────────────────
-load_las    :　単一lasファイル読み込み（x,y,zの３次元データとして返す）
 save_las    :　xyz配列(N,3)をLASファイルとして書き出す
+
+読み込み側（インポート）は core/project_store.py の import_las_to_npy にある。
+全点をRAMに載せずに Sources/NNNN/xyz.npy へ直接書き出すため、こちらには
+戻り値でxyzを返す関数を置かない（設計書 §11.3）。
 """
 
 from __future__ import annotations
 from pathlib import Path
-from typing import Callable, Optional
 import numpy as np
 import laspy
-
-
-CHUNK_SIZE = 500_000
-
-
-def load_las(
-    path: str | Path,
-    on_progress: Optional[Callable[[int, int], None]] = None,
-) -> np.ndarray:
-    """
-    LASファイルを読み込み、xyz座標のみを返す。
-    （intensity/classification等のxyz以外の属性は読み込まない）
-
-    Parameters
-    ----------
-    on_progress : callable(points_done, points_total), optional
-        チャンクを読み終えるたびに呼ばれる進捗コールバック。
-
-    Returns
-    -------
-    xyz : np.ndarray shape (N, 3)
-    """
-    path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Not found: {path}")
-
-    with open(path, 'rb') as f, laspy.LasReader(f) as reader:
-        total = reader.header.point_count
-        chunks_xyz: list[np.ndarray] = []
-        read = 0
-
-        for chunk in reader.chunk_iterator(CHUNK_SIZE):
-            chunks_xyz.append(np.vstack([
-                np.array(chunk.x, dtype=np.float64),
-                np.array(chunk.y, dtype=np.float64),
-                np.array(chunk.z, dtype=np.float64),
-            ]).T)
-            read += len(chunk)
-            if on_progress:
-                on_progress(read, total)
-
-    return np.vstack(chunks_xyz) if chunks_xyz else np.empty((0, 3), dtype=np.float64)
 
 
 def save_las(path: str | Path, xyz: np.ndarray):

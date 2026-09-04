@@ -1,8 +1,10 @@
 # CLAUDE.md
 
 > **注意**: このファイルは「点群の遅延ロード化」アップデートの作業中の状態を
-> 記述している。データモデルと永続化に関する記述（特に "Project persistence",
-> "Data model", "Remain classification"）は古い可能性がある。
+> 記述している。フェーズ 2b（2プール構成への置き換え）まで反映済みで、
+> フェーズ 3（プロジェクトパネル / 高さクリップの範囲）、フェーズ 4（clipのboolマスク化 /
+> 投影経路の統合）、フェーズ 5（一括コミット / 検証・リペア）は未着手のため、
+> 該当箇所は「あるべき姿」ではなく「今のコード」を書いている。
 > **あるべき仕様は必ず `docs/data_structure.md` を見ること。**
 > 本ファイルは「現状のコードがどうなっているか」を知る目的にのみ使う。
 
@@ -22,9 +24,18 @@ python main.py [optional_project_folder_path]
 If a folder path is passed, it is opened as a project automatically on startup (calls
 `_open_project` after the window is shown). Otherwise use the "Open Project" button to
 pick or create a project folder, then "Import LAS" to add `.las`/`.laz` source files to it.
+Importing does **not** display anything — right-click a row in the right panel and choose
+ロード to bring a source or individual into the 3D view (see "Lazy loading").
 
 Dependencies are pinned in `requirements.txt` (`PyQt5`, `vispy`, `numpy`, `laspy`) and
-installed in `.venv`. There is no test suite, lint config, or build step in this repo.
+installed in `.venv`. Tests are pytest-based and cover `core/` only (no GUI):
+
+```
+.venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+.venv/Scripts/python.exe -m pytest tests/ -q
+```
+
+There is no lint config or build step in this repo.
 
 ## Architecture
 
@@ -32,14 +43,16 @@ installed in `.venv`. There is no test suite, lint config, or build step in this
 main.py     - MistApp (QMainWindow): wires UI signals to TreeStore operations, owns the
               point-in-polygon selection logic and orchestrates scene refreshes.
 core/
-  las_io.py     - load_las: reads a single .las/.laz into an xyz-only (N,3) ndarray (non-XYZ
-                  attributes are not read) in CHUNK_SIZE=500_000-point chunks, calling an optional
-                  on_progress(done, total) callback after each chunk (drives the import dialog)
-                  save_las: writes an xyz-only (N,3) array to a LAS file
-  project_io.py - load_project_meta / save_project_meta / load_source_xyz / save_source_xyz:
-                  reads and writes a project folder (project.json + sources/<id>.npz)
-  tree_store.py - TreeStore: holds point cloud data, per-point tree assignment, and
-                  visibility/clip state
+  las_io.py     - save_las: writes an xyz-only (N,3) array to a LAS file. This module no
+                  longer reads LAS — the import path is project_store.import_las_to_npy,
+                  which never materialises the whole cloud in RAM (docs §11.3)
+  project_store.py - the only module that reads/writes the project folder (project.json
+                  json_version:2 + Sources/NNNN/*.npy + Trees/NNNN/*.npy). Every write goes
+                  through "temp file → fsync → os.replace" (docs §7.3). Also holds
+                  import_las_to_npy and the invariant validators (validate_light/deep)
+  tree_store.py - TreeStore: the in-memory model — two disjoint point pools (unclassified
+                  per source / classified per individual), their visibility & clip state,
+                  and the pending edits to be written back on save
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
@@ -55,8 +68,10 @@ ui/
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
   right_panel.py - RightPanel: right sidebar; source-file and individual lists (each row has
              a _LockToggle lock button, an _EyeToggle visibility button, a _ColorSwatch color
-             picker, and a name — source rows also show their unclassified-point percentage);
-             each list's header also has its own _EyeToggle to show/hide everything in that list
+             picker, and a name — source rows also show their unclassified-point percentage).
+             Both lists show **every** source/individual in project.json, loaded or not; unloaded
+             rows are dimmed and each row's right-click menu loads/unloads it (see "Lazy loading").
+             Each list's header also has its own _EyeToggle to show/hide everything in that list
              at once (see "Color customization"); the two sections sit in a QSplitter for
              resizable vertical allocation, communicates upward only via pyqtSignal. The LAS
              export button lives in `LeftPanel`, not here (see "Export").
@@ -74,108 +89,152 @@ ui/
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
              skips re-uploading identical data.
+tests/    - pytest suite for core/ (no GUI). conftest.py builds a small synthetic project on
+            disk; test_tree_store.py covers the two-pool model, test_*.py the persistence layer.
 ```
+
+### Lazy loading (two pools)
+
+Point clouds are **not** all resident. Opening a project reads `project.json` only; the 3D view
+starts empty and each source/individual is loaded on demand (docs/data_structure.md §6). A point
+lives in exactly one of two pools, and the pools never intersect (invariant 11):
+
+- **unclassified pool**, per source — `TreeStore.loaded_sources[sid] = SourcePool(xyz, local_id)`,
+  holding only the points whose `assignment == 0`
+- **individual pool**, per individual — `TreeStore.loaded_trees[tid] = TreePool(xyz, source_id,
+  local_id)`, i.e. `Trees/<tid>/`'s three arrays as-is
+
+There is no in-memory `assignment` array: pool membership *is* the assignment. Each pool carries
+the `local_id` (and the individual pool also the `source_id`) needed to write the assignment back
+on save, which is why **an individual can be re-segmented without its source being loaded**.
+
+Everything that spans both pools is keyed by a **PoolKey** — `("src", source_id)` or
+`("tree", tree_id)` — including `self._selected` in `main.py`, `visible_indices`,
+`selectable_indices`, `clip_indices` and the clip history. `tree_store.layer_id(key)` maps a
+PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming is unchanged.
+
+- **Load a source** (`TreeStore.load_source`) — reads `assignment.npy`, applies any unsaved
+  `pending` for that source (otherwise points already moved to an individual would reappear as
+  unclassified and break invariant 11), takes `== 0` as `local_id`, and gathers those rows out of
+  `xyz.npy` via `mmap_mode="r"` in 1M-row chunks, so the whole file is read from disk but only the
+  unclassified points stay in RAM.
+- **Load an individual** (`load_tree`) — reads `Trees/<tid>/{xyz,source_id,local_id}.npy`.
+- **Unload** — drops the pool, its `clip_indices` entry and the clip history. Unloading a source
+  is always safe (its `pending` survives and is still written on the next save). Unloading a
+  **dirty** individual raises `ValueError` and is refused by `_on_tree_load_requested` with a
+  "save first" dialog — the individual pool is the only copy of that change (docs §11.5).
+- Load/unload requests come from the right panel's row context menu
+  (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`).
+  The richer project panel is deliberately deferred (docs §11.1, phase 3).
+
+Loading or unloading changes pool row numbers, so `MistApp._after_load_change` clears the
+selection, refreshes both lists, and resets the camera only when the first pool is loaded into an
+otherwise empty scene.
 
 ### Project persistence
 
-A project folder holds `project.json` (`{"sources": {"1": "a.las", "2": "b.las"}, "tree_names":
-{"1": "tree_001"}}`, mapping `source_id -> original filename` and `tree_id -> 個体名`),
-`sources/<source_id>.npz` (each holding the source's `xyz` array under the key `xyz`), and
-`trees/<source_id>.npz` (each holding that source's `tree_assignments` array under the key
-`tree_assignments`, written only on explicit save). **Colors are not persisted** — every source/
-individual is colored from `PALETTE_COLORS` by id order each time the project is opened (older
-`project.json` files that still contain `source_colors`/`tree_colors` keys are simply ignored).
-`core/project_io.py` is the only module that reads/writes this layout.
+A project folder has this layout (json_version: 2, docs/data_structure.md §2–§3):
+
+```
+<project_folder>/
+├── project.json          {"json_version":2, "next_source_id", "next_tree_id",
+│                          "sources": {"1": {name, n_points, n_assigned, bbox}},
+│                          "trees":   {"1": {name, n_points, sources:{sid:count}, bbox}}}
+├── Sources/0001/xyz.npy        (N,3) float64  immutable, fixed at import
+│              /assignment.npy  (N,)  int32    0 = unclassified, n>0 = individual n
+└── Trees/0001/xyz.npy          (M,3) float64  copy of the source rows (cache)
+           /source_id.npy       (M,)  uint16   originating source (≥1)
+           /local_id.npy        (M,)  int32    row index inside that source
+```
+
+`core/project_store.py` is the only module that touches this layout. Every write is
+"temp file → fsync → `os.replace`"; nothing is overwritten in place and `mmap_mode="r+"` is never
+used for writing (docs §7.2/§7.3). `mmap_mode="r"` *is* used for reads. **Colors and view_state
+(visibility/lock/clip) are still not persisted** — they are reassigned from `PALETTE_COLORS` and
+default flags on every open (docs §3.2).
+
+**Old-format projects are not supported.** `load_project_json` raises
+`UnsupportedProjectVersionError` when `json_version` is missing or unknown, and
+`_open_project` shows an error dialog and aborts (docs §9). There is no migration path.
 
 - "Open Project" → `MistApp._on_open_project` picks/creates a folder and calls
-  `_open_project(folder)`: rebuilds `TreeStore` from scratch, loading each source's `xyz` from
-  `sources/<id>.npz` in `source_id` order (so `TreeStore.add_source` reassigns the same ids,
-  including `source_colors` from `PALETTE_COLORS`), then
-  `TreeStore.load_segmentation(tree_names, tree_assignments)` restores `tree_names`,
-  `tree_assignments`, and assigns `tree_colors` from `PALETTE_COLORS` by `tree_id`.
-  `view_state` (visibility/clip state) is **not** persisted — every project open starts with
-  everything visible and an empty clip history.
-- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder` to be set (warns
-  otherwise), reads selected `.las`/`.laz` via `load_las`, calls `TreeStore.add_source` to get a
-  new `source_id`, writes `sources/<id>.npz` via `project_io.save_source_xyz`, and rewrites
-  `project.json` via `project_io.save_project_meta`.
-- "Save Project" → `MistApp._on_save_project` writes `tree_names` to `project.json` via
-  `project_io.save_project_meta` and each source's `tree_assignments` to `trees/<id>.npz` via
-  `project_io.save_tree_assignments`. This is the only way segmentation results are persisted
-  (colors are never saved). Tree name renames are additionally auto-saved immediately via
-  `MistApp._on_tree_renamed`.
+  `_open_project(folder)` → `TreeStore.open(folder)`, which reads `project.json` only (or creates
+  an empty one for a fresh folder). **No point data is read and nothing is loaded** — the lists
+  fill from the json cache and the 3D view stays empty until something is loaded.
+- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then for each file calls
+  `project_store.import_las_to_npy(path, Sources/NNNN/)`, which streams laspy chunks straight into
+  an `open_memmap`-allocated `xyz.npy` (peak RAM = one chunk) and writes a zeroed `assignment.npy`.
+  `TreeStore.add_source(name, n_points, bbox)` registers it in `meta` and `project.json` is
+  rewritten. **The import always finishes unloaded** (docs §11.3) — the new row appears in the
+  list, nothing appears in the 3D view.
+- "Save Project" → `MistApp._on_save_project` → `TreeStore.save()`, in the order npy → json
+  (docs §7.3):
+  1. every `tid` in `dirty_trees` → `save_tree_arrays` rewrites all three files wholesale
+     (an individual is only ever edited while loaded, so memory holds all of its points, docs §7.1)
+  2. every source in `pending` → read `assignment.npy`, scatter the recorded
+     `(local_id array, tree_id)` edits into it, write it back atomically; `n_assigned` is
+     recomputed. **This works for sources that are not loaded** (docs §7.2)
+  3. `save_project_json`, then `pending` / `dirty_trees` are cleared
+
+  Renaming an individual writes `project.json` immediately **only when there are no unsaved
+  changes**; otherwise the new name rides along with the next save, so the json summary can never
+  get ahead of the npy files.
 
 ### Data model
 
-All of `sources`, `source_names`, `tree_assignments`, `source_colors`, and the `view_state`
-dicts below are keyed by the **integer `source_id`** that `TreeStore.add_source` assigns
-(1, 2, 3, ... in the order sources were added/loaded) — not by filename. The string-keyed
-`{"1": "a.las", ...}` shown in the Project persistence section is just `project.json`'s JSON
-serialization (JSON object keys must be strings); in memory these are `int` keys.
+`TreeStore` keeps two things: `meta` (the `project.json` catalogue, covering loaded *and* unloaded
+items) and the loaded pools. All dicts are keyed by the integer `source_id` / `tree_id` issued by
+`meta.next_source_id` / `next_tree_id` (monotonic, never reused); the string keys in
+`project.json` are just JSON serialization.
 
-- `TreeStore.sources: dict[int, np.ndarray]` — `source_id -> (N,3)` xyz array, the immutable
-  "raw material" for that source.
-- `TreeStore.source_names: dict[int, str]` — `source_id -> original filename` (e.g. `"a.las"`),
-  used for display and as the export filename stem for unclassified points.
-- `TreeStore.tree_assignments: dict[int, np.ndarray]` — `source_id -> int32` array, same length
-  as `sources[source_id]`. `0` = unclassified, `n` (>0) = belongs to individual `n`. This is the
-  single source of truth for individual assignment; there is no nested `trees[source][indices]`
-  structure.
-- `TreeStore.tree_names: dict[int, str]` — `tree_id -> 個体名` (user-supplied at creation time).
-- `TreeStore.source_colors: dict[int, list[float]]` / `TreeStore.tree_colors: dict[int,
-  list[float]]` — RGB color (0-1 floats) per source/individual, assigned from `PALETTE_COLORS`
-  by id order on `add_source`/`create_tree` and overridable via `set_source_color`/`set_tree_color`
-  (see "Color customization" below). **Not persisted** — reassigned from `PALETTE_COLORS` on every
-  project open.
-- `TreeStore.view_state["visible_indices"]: dict[int, np.ndarray]` — **primary output** (what
-  the view reads). `_update_visible_indices()` recomputes and caches this from `clip_indices`
-  filtered by `source_visible` (for unclassified points, `tree_assignments == 0`) and
-  `tree_visible` (for points belonging to a visible individual, `tree_assignments == tree_id`),
-  further AND-ed with `height_range` if set. Since `tree_assignments[i]` is exactly one of `0`/a
-  single `tree_id`, a point can never appear in more than one bucket — no dedup needed. This
-  recompute runs at the end of every mutator (`add_source`, `set_source_visible`,
-  `set_tree_visible`, `set_source_locked`, `set_tree_locked`, `set_height_range`,
-  `clip_by_indices_exclude`, `undo_clip`, `reset_clip`, `create_tree`) — the view layer just
-  reads `visible_indices` directly, no read-time computation.
-- `TreeStore.view_state["clip_indices"]: dict[int, np.ndarray]` — feeds `visible_indices`.
-  Indices into `sources[source_id]` that have **not been manually hidden**, regardless of
-  classification (unclassified or belonging to an individual). `clip_by_indices_exclude` (the
-  "Hide" operation) removes the selected indices from this dict without touching
-  `tree_assignments` — hiding works the same whether the selection is unclassified or already
-  part of an individual. (There is no "include"/keep-outside primitive — "keep only the
-  selection" is achieved as Invert→Hide in the UI.)
+- `TreeStore.meta: ProjectMeta` — `sources[sid] = SourceMeta(name, n_points, n_assigned, bbox)`
+  and `trees[tid] = TreeMeta(name, n_points, sources{sid: count}, bbox)`. `source_names` /
+  `tree_names` are read-only properties over it. The summaries are updated in memory as soon as an
+  edit happens, so the panel's unclassified-% follows along before a save.
+- `TreeStore.loaded_sources: dict[int, SourcePool]` — `xyz (M,3) float64` + `local_id (M,) int32`,
+  only the points with `assignment == 0`.
+- `TreeStore.loaded_trees: dict[int, TreePool]` — `xyz (K,3) float64` + `source_id (K,) uint16` +
+  `local_id (K,) int32`.
+- `TreeStore.pending: dict[int, list[tuple[np.ndarray, int]]]` — `source_id -> [(local_id array,
+  new tree_id), ...]`, the assignment write-backs owed to disk. Appended by `create_tree` for both
+  kinds of source (points taken from the unclassified pool and points stolen from another
+  individual produce the same record shape).
+- `TreeStore.dirty_trees: set[int]` — individuals whose `Trees/<tid>/` files must be rewritten.
+  A `create_tree` that steals points puts **both** the new and the robbed individual in here.
+  `has_unsaved_changes()` is `bool(pending or dirty_trees)`.
+- `TreeStore.source_colors` / `tree_colors: dict[int, list[float]]` — RGB (0–1) per source/
+  individual, assigned from `PALETTE_COLORS` by id and overridable via `set_source_color` /
+  `set_tree_color`. **Not persisted.**
+- `TreeStore.view_state["visible_indices"]: dict[PoolKey, np.ndarray]` — **primary output** (what
+  the view reads). Row numbers *within that pool*, i.e. `clip_indices` filtered by
+  `source_visible`/`tree_visible` and AND-ed with `height_range`. Because the pools are already
+  the buckets, `_update_visible_indices()` is a plain loop over the two pool dicts — the old
+  lookup-table over `assignment` values is gone (docs §6.3). It re-runs at the end of every
+  mutator (`load_*`, `unload_*`, `set_source_visible`, `set_tree_visible`, `set_source_locked`,
+  `set_tree_locked`, `set_height_range`, `clip_by_indices_exclude`, `undo_clip`, `reset_clip`,
+  `create_tree`).
+- `TreeStore.view_state["clip_indices"]: dict[PoolKey, np.ndarray]` — feeds `visible_indices`.
+  Rows of that pool **not manually hidden**. `clip_by_indices_exclude` ("Hide") subtracts the
+  selected rows with a scatter mask. Hiding never changes which pool a point is in. (There is no
+  keep-outside primitive — "keep only the selection" is Invert→Hide.)
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — feeds `visible_indices` (Undo).
-  **Deltas, not snapshots**: each entry is `{source_id: removed_indices}` (only the indices that
-  Hide actually removed from `clip_indices`), pushed by `clip_by_indices_exclude` — so history
-  memory scales with selection size, not source size. `undo_clip` re-adds the popped delta.
-  `create_tree()` clears this deque (you cannot Undo past an individual-creation point — kept
-  simple deliberately).
-- `TreeStore.view_state["source_visible"]: dict[int, bool]` — feeds `visible_indices`.
-  Per-source show/hide, toggled from the "ソースファイル" rows in the right panel. Only affects
-  unclassified points from that source (does not hide that source's already-segmented individual
-  points).
-- `TreeStore.view_state["tree_visible"]: dict[int, bool]` — feeds `visible_indices`.
-  Per-individual show/hide, toggled from the "個体一覧" rows in the right panel.
-- `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`.
-  Visible Z range `[z_min, z_max]` (inclusive), or `None` for no height filtering. Independent of
-  `clip_indices`/`tree_visible`/`source_visible`; applied as an additional AND condition in
-  `_update_visible_indices`. Not part of `clip_history` (not undoable).
-- `TreeStore.view_state["selectable_indices"]: dict[int, np.ndarray]` — **secondary output**
-  (what polygon selection reads). `visible_indices` further filtered to drop points from a locked
-  source (`source_locked`, unclassified points only) or a locked individual (`tree_locked`).
-  Recomputed alongside `visible_indices` in the same `_update_visible_indices()` pass.
-- `TreeStore.view_state["source_locked"]: dict[int, bool]` — feeds `selectable_indices`.
-  Per-source lock flag, toggled via the `_LockToggle` button. Only affects unclassified points,
-  mirroring `source_visible`. Initialized to `False` — never persisted. Because a locked source's
-  unclassified points are dropped from `selectable_indices` they can never enter the selection,
-  so the "Hide" operation (`clip_by_indices_exclude`, which only subtracts selected indices) can
-  never hide them — locking thus protects them from being hidden, with no special-case code.
-- `TreeStore.view_state["tree_locked"]: dict[int, bool]` — feeds `selectable_indices`.
-  Per-individual lock flag. Locking does not affect `visible_indices` (the point stays rendered);
-  it only removes the point from `selectable_indices`. Initialized to `False` — never persisted.
-  Same automatic protection as `source_locked`: unselectable ⇒ never subtracted by "Hide".
-- `TreeStore.unclassified_percent() -> dict[int, float]` — `source_id -> %` of that source's
-  points with `tree_assignments == 0`, shown next to each source row in `RightPanel`.
+  **Deltas, not snapshots**: `{PoolKey: removed_rows}`. Cleared by `create_tree` and by every
+  load/unload, because those change pool row numbering.
+- `TreeStore.view_state["source_visible"] / ["tree_visible"]: dict[int, bool]` — feed
+  `visible_indices`, per pool. A source's flag only affects its unclassified pool; individuals
+  from that source are separate pools with their own flags.
+- `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`,
+  applied to both pools as an extra AND on Z. Not undoable.
+- `TreeStore.view_state["selectable_indices"]: dict[PoolKey, np.ndarray]` — **secondary output**
+  (what polygon selection reads): `visible_indices` minus locked pools. Recomputed in the same
+  pass.
+- `TreeStore.view_state["source_locked"] / ["tree_locked"]: dict[int, bool]` — feed
+  `selectable_indices`. Locking leaves the points rendered but unselectable, and since "Hide" only
+  ever subtracts selected rows, locking protects them from being hidden with no special-case code.
+- `TreeStore.unclassified_percent() -> dict[int, float]` — computed from
+  `meta.sources[sid].n_points/n_assigned`, so it answers for **unloaded** sources too.
+- `TreeStore.project_bbox()` / `loaded_bbox()` — unions of the json-cached bboxes (no npy reads),
+  used for the camera reset and the height-slider range.
 
 ### Selection flow (polygon clip)
 
@@ -184,70 +243,78 @@ touching selection logic:
 
 1. `LeftPanel` emits `sig_polygon_select` → `MistApp._on_start_polygon` →
    `PointCloudScene.start_polygon_selection()` (disables camera interaction, enters polygon mode).
+   The guard is "at least one pool is loaded" (`TreeStore.has_loaded_pools()`).
 2. `PointCloudScene` collects screen-space vertices on left-click, draws a yellow guide line,
    and on right-click (≥3 points) calls `on_polygon_selected(screen_pts)`.
 3. `MistApp._on_polygon_selected`:
-   - Reads `TreeStore.view_state["selectable_indices"]` to get the current candidate point set
-     (unclassified points from visible, unlocked sources + points belonging to visible, unlocked
-     individuals).
+   - Reads `TreeStore.view_state["selectable_indices"]` to get the current candidate rows, keyed
+     by PoolKey (visible+unlocked unclassified pools and individual pools alike — both are
+     selectable, and the code treats them identically).
    - Fetches the composed scene→canvas homogeneous matrix once via
      `PointCloudScene.screen_projection_matrix()` and validates it against Vispy's actual chain
      transform on a ≤1024-point sample (`verify_projection_matrix`); on mismatch it falls back to
-     the per-source `world_to_screen` path. (Never hand-roll MVP math here — a hand-rolled matrix
+     the per-pool `world_to_screen` path. (Never hand-roll MVP math here — a hand-rolled matrix
      once caused selection drift; the sample check exists to keep the single-matmul fast path
-     honest against Vispy.)
+     honest against Vispy.) Dropping this fallback is phase 4 (docs §12.3).
    - Runs `_select_in_polygon` (module-level helper in `main.py`): chunked (2M-point) gather +
      single matmul projection, drops behind-camera points (`w <= 0`), prefilters by the polygon's
      screen bbox, then ray-casts (`_points_in_polygon`) only the bbox survivors.
-   - Accumulates hits into `self._selected` — a **per-source bool mask** of full source length
+   - Accumulates hits into `self._selected` — a **per-pool bool mask** of full pool length
      (`mask[indices[inside]] = True`), so multiple polygons add to the selection with no sorting.
      Invariant: only masks with ≥1 True are stored, so `if not self._selected:` means "no
-     selection". `_selected_as_indices()` converts masks to index arrays at the TreeStore API
+     selection". `_selected_as_indices()` converts masks to row-index arrays at the TreeStore API
      boundary (Hide, Create Tree); `_selection_count()` sums mask bits for status text.
    - Calls `MistApp._redraw()` to re-render.
 4. "Hide" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
-   removes the selected indices from `clip_indices` via a scatter mask (no sorting; pushes only
-   the **removed-index delta** onto `clip_history` for Undo, then recomputes `visible_indices`)
+   removes the selected rows from `clip_indices` via a scatter mask (no sorting; pushes only
+   the **removed-row delta** onto `clip_history` for Undo, then recomputes `visible_indices`)
    → `_redraw()`.
-   `tree_assignments` is never touched by this, so hiding part of an already-segmented
-   individual just hides those points without losing their assignment. Because locked
-   sources/individuals are excluded from `selectable_indices`, their points can never be in the
-   selection and so are never subtracted here — locking protects them from Hide automatically,
-   with no special-case code. This is the **only** clip primitive (there is no keep-outside
-   operation).
+   Hiding never moves points between pools, so hiding part of an individual just hides those
+   points without touching its membership. Because locked sources/individuals are excluded from
+   `selectable_indices`, their points can never be in the selection and so are never subtracted
+   here — locking protects them from Hide automatically, with no special-case code. This is the
+   **only** clip primitive (there is no keep-outside operation).
 5. "Invert" → `MistApp._on_invert_selection` rebuilds `self._selected` as
-   `selectable_indices` minus the current selection (per source, as mask ops:
+   `selectable_indices` minus the current selection (per pool, as mask ops:
    scatter `selectable` into a fresh mask then `&= ~old`), so locked/hidden/
    already-selected points are excluded from the result. It does not touch `clip_indices` (it
    only changes which points are selected) → `_redraw()`. "Keep only the selection" (the old
    "Keep In") is therefore done as **Invert then Hide**.
 6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — `clip_by_indices_exclude`
-   pushes the removed-index delta onto the `clip_history` deque; `undo_clip` re-adds that delta
+   pushes the removed-row delta onto the `clip_history` deque; `undo_clip` re-adds that delta
    to `clip_indices` (keep-mask + `flatnonzero`), so Undo unwinds the last Hide.
 
 ### Individual (tree) creation flow
 
 - "Create Tree" button → `MistApp._on_create_tree`: prompts for a name via `QInputDialog`
-  (defaulting to `tree_{NNN}`), then calls `TreeStore.create_tree(name, self._selected)`.
-- `TreeStore.create_tree`: assigns `tree_id = len(tree_names) + 1`, sets
-  `tree_assignments[src][idx] = tree_id` for every selected point, registers `tree_names[tree_id]` and
-  `view_state["tree_visible"][tree_id] = True`, clears `clip_history`, and calls
-  `_update_visible_indices()`.
-  `clip_indices` is untouched — the recompute reclassifies these points from "unclassified" to
-  "belongs to individual `tree_id`" in `visible_indices`.
-- Re-selecting points that already belong to an individual and creating another individual
-  overwrites their `tree_assignments` entry (last write wins) — this is the intended behavior for
-  re-segmenting.
-- `RightPanel.update_tree_list(tree_names, tree_colors, tree_locked)` rebuilds the "個体一覧" row
-  list (`sig_tree_visibility(tree_id, visible)` from each row's `_EyeToggle`);
-  `MistApp._on_tree_visibility` calls `TreeStore.set_tree_visible(tree_id, visible)` (updates
-  `view_state["tree_visible"]` and recomputes `visible_indices`/`selectable_indices`), resets
-  `self._selected`, and refreshes the scene.
-- Double-clicking a name label in the "個体一覧" list starts inline editing (`_InlineEditLabel`
+  (defaulting to `tree_{meta.next_tree_id:03d}`), then calls
+  `TreeStore.create_tree(name, self._selected_as_indices()) -> tree_id`.
+- `TreeStore.create_tree` issues `tree_id` from `meta.next_tree_id` and **moves the selected rows
+  between pools** (docs §6.4):
+  - rows taken from an unclassified pool contribute `source_id = that source` and the pool's
+    `local_id`; the source pool shrinks and `meta.sources[sid].n_assigned` grows
+  - rows taken from another individual's pool carry their `source_id`/`local_id` over unchanged;
+    that individual shrinks and lands in `dirty_trees` too
+  - either way a `pending` record `(local_id array, new tree_id)` is appended per originating
+    source, which is what lets an individual be re-segmented **while its source is unloaded**
+- Shrinking a pool renumbers its rows, so `clip_indices` is remapped through a `cumsum` of the
+  keep-mask (manual Hides survive a Create Tree) and `clip_history` is cleared (you cannot Undo
+  past an individual-creation point — kept simple deliberately).
+- The new individual is registered in `meta.trees` (name, n_points, per-source counts, bbox), gets
+  a `PALETTE_COLORS` color and `tree_visible`/`tree_locked` defaults, and is **loaded** — it
+  appears immediately as the `tree:<tid>` layer. Nothing is written to disk until Save.
+- Creating an individual from an empty selection is allowed and leaves a 0-point entry; empty
+  individuals are never auto-deleted (docs §13).
+- `RightPanel.update_tree_list(tree_names, tree_colors, tree_locked, tree_visible, tree_loaded)`
+  rebuilds the "Tree" row list (`MistApp._refresh_tree_panel` is the single caller that supplies
+  all five). `sig_tree_visibility(tree_id, visible)` → `MistApp._on_tree_visibility` →
+  `TreeStore.set_tree_visible`, resets `self._selected`, and refreshes the scene.
+- Double-clicking a name label in the "Tree" list starts inline editing (`_InlineEditLabel`
   in `ui/widgets.py`): the label is replaced by a `QLineEdit` pre-filled with the current name.
   Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
-  → `MistApp._on_tree_renamed` → `TreeStore.rename_tree` + `project_io.save_project_meta`);
-  ESC cancels with no change. Empty or whitespace-only input is ignored.
+  → `MistApp._on_tree_renamed` → `TreeStore.rename_tree`, plus an immediate
+  `project_store.save_project_json` **only if there are no unsaved changes**); ESC cancels with no
+  change. Empty or whitespace-only input is ignored.
 
 ### 所属確認 (Identify)
 
@@ -255,17 +322,17 @@ A click-to-inspect pick mode that reports which source/individual a point belong
 from polygon selection:
 
 - "Identify Point" button (`LeftPanel._btn_identify`) → `sig_identify_pick` →
-  `MistApp._on_start_identify`: warns if no sources are loaded yet, otherwise calls
+  `MistApp._on_start_identify`: warns if nothing is loaded yet, otherwise calls
   `PointCloudScene.start_identify_mode()` and the button relabels to "Pick point... (Esc to
   cancel)" until a pick completes or is cancelled (`LeftPanel.reset_identify_button()`).
 - The next left-click in the scene calls back `MistApp._on_identify_pick(screen_pt)`, which scans
   `TreeStore.view_state["visible_indices"]` (same candidate set the camera-pivot pick uses),
-  projects each source's candidate points via `PointCloudScene.world_to_screen` and finds the
+  projects each pool's candidate points via `PointCloudScene.world_to_screen` and finds the
   nearest one within `CENTER_PICK_RADIUS_PX` screen pixels.
-  - If `tree_assignments` is `0` at that point, it highlights the owning source
-    (`self._highlighted_source_id`); otherwise it highlights the owning individual
-    (`self._highlighted_tree_id`) — mirroring the same highlight state the right-panel name-click
-    highlighting uses (`RightPanel.set_highlight`).
+  - **The winning PoolKey is the answer** — `("src", sid)` highlights the owning source,
+    `("tree", tid)` the owning individual. There is no assignment array to consult (docs §6.1),
+    which is the same highlight state the right-panel name-click highlighting uses
+    (`RightPanel.set_highlight`).
   - `PointCloudScene.show_pick_label(text)` draws a small Qt overlay label ("source / <name>" or
     "tree / <name>") near the cursor; `hide_pick_label()` removes it.
   - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color.
@@ -282,7 +349,9 @@ from polygon selection:
   `update_tree_list`) shows a `_LockToggle` lock button, an `_EyeToggle` visibility button, and a
   `_ColorSwatch` for `source_colors[source_id]` / `tree_colors[tree_id]`. Individual rows use
   `_InlineEditLabel` for the name (double-click to rename — see "Individual (tree) creation flow"
-  above); source rows use `_ClickableLabel` (no rename).
+  above); source rows use `_ClickableLabel` (no rename). Every row also carries a right-click
+  context menu (`Qt.CustomContextMenu` → `RightPanel._show_load_menu`) with a single
+  ロード/アンロード entry, and unloaded rows are dimmed — see "Lazy loading".
 - Single-clicking a source or individual name **highlights** it: the row gets a green background
   and that source's/individual's points are recolored white (`HIGHLIGHT_COLOR`) in the 3D view.
   `RightPanel` tracks `_highlighted_source_id`/`_highlighted_tree_id` (only one highlight at a
@@ -290,6 +359,8 @@ from polygon selection:
   ≥1 to highlight, `-1` to clear) → `MistApp._on_source_highlighted` / `_on_tree_highlighted`
   set the mirror `MistApp._highlighted_source_id`/`_highlighted_tree_id` and `_redraw()`. Clicking
   the same name again toggles the highlight off. Highlight is view-only — never persisted.
+  Row styling is composed in one place (`_apply_row_highlight`, driven by `_refresh_row_styles`):
+  green background when highlighted, dimmed text when unloaded.
 - Clicking a swatch opens `_show_palette_popup` (a popup grid of the `PALETTE_COLORS`). The cell
   matching the row's current color (passed as `current=`) is marked with an × overlay (`_cross_icon`,
   drawn black or white depending on that cell's luminance) so the active color is identifiable.
@@ -310,8 +381,9 @@ from polygon selection:
   initialized checked) that shows/hides every row in that list at once, independent of each row's
   individual `_EyeToggle`. Toggling it emits `sig_source_all_visible(visible)` /
   `sig_tree_all_visible(visible)` → `MistApp._on_source_all_visible` / `_on_tree_all_visible`,
-  which call `TreeStore.set_source_visible`/`set_tree_visible` for every source/tree id and then
-  refresh `RightPanel`'s row toggles to match before redrawing.
+  which call `TreeStore.set_source_visible`/`set_tree_visible` for every id in
+  `meta.sources`/`meta.trees` (loaded or not) and then refresh `RightPanel`'s row toggles to match
+  before redrawing.
 
 ### Height clip
 
@@ -321,8 +393,10 @@ showing the current value, internally scaled to integers via `HEIGHT_SLIDER_SCAL
 slider above the max slider's value (or vice versa) drags the other slider along to keep
 min <= max.
 
-- After project open/import, `MistApp` calls `LeftPanel.set_height_bounds(z_min, z_max)` with
-  the combined Z range of all loaded sources, which stores `self._z_bounds = (z_min, z_max)`,
+- After project open/import/load/unload, `MistApp._refresh_view_bounds` calls
+  `LeftPanel.set_height_bounds(z_min, z_max)` with the Z range of `TreeStore.project_bbox()`
+  (the union of the json-cached source bboxes — no npy is read). Narrowing this to the loaded
+  pools only is phase 3 (docs §11.4). It stores `self._z_bounds = (z_min, z_max)`,
   sets each slider's range to the full data range, sets both sliders to that full range, and
   updates the value labels (does not emit `sig_height_range_changed`).
 - "Apply" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
@@ -346,33 +420,39 @@ min <= max.
 "Export LAS" button (in `LeftPanel`, below "Import LAS", icon `ti-file-export.svg`) →
 `sig_export_las` → `MistApp._on_export_points`:
 
-- If both `TreeStore.source_names` and `TreeStore.tree_names` are empty, warns and returns.
+Export is a **pure file operation, independent of the memory model**: it reads the project
+folder's npy files directly, so an individual can be exported while its source has never been
+loaded (docs §1). The flip side is that it exports what is *on disk* — if
+`TreeStore.has_unsaved_changes()`, it first asks for confirmation.
+
+- If `meta.sources` and `meta.trees` are both empty (or no project is open), warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
   every source and every individual (each with its color swatch, all checked by default) plus
   "全選択"/"全解除" buttons, and returns `(selected_source_ids, selected_tree_ids)` or `None` if
   cancelled.
 - If both selected-id lists are empty, warns and returns.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
-- For each selected `source_id`, gathers that source's **unclassified** points
-  (`tree_assignments[source_id] == 0`) — independent of current
+- For each selected `source_id`, reads `Sources/<sid>/assignment.npy`, takes `== 0`, gathers those
+  rows from `Sources/<sid>/xyz.npy` (mmap, 1M-row chunks) — independent of load state and of
   `clip_indices`/`tree_visible`/`source_visible`/`height_range` — and writes them via
-  `core.las_io.save_las(folder / "sources" / f"{Path(source_names[source_id]).stem}.las", xyz)`.
+  `core.las_io.save_las(folder / "sources" / f"{Path(meta.sources[sid].name).stem}.las", xyz)`.
   Sources with zero unclassified points are skipped.
-- For each selected `(tree_id, name)`, gathers that individual's points across all sources
-  (`tree_assignments[source_id] == tree_id`) and writes them via
-  `core.las_io.save_las(folder / "trees" / f"{name}.las", xyz)`. Individuals with no points
-  are skipped.
-- Output LAS files contain only xyz (no intensity/other attributes, matching what `TreeStore`
-  retains); tree filenames are the individual name as-is (no sanitization).
+- For each selected `tree_id`, reads `Trees/<tid>/xyz.npy` as-is (no source file is opened) and
+  writes it via `core.las_io.save_las(folder / "trees" / f"{meta.trees[tid].name}.las", xyz)`.
+  Individuals with no points are skipped.
+- Output LAS files contain only xyz (no intensity/other attributes, matching what is stored);
+  tree filenames are the individual name as-is (no sanitization).
 
 ### Progress / busy dialogs
 
 Long-running operations show a modal `QProgressDialog` (no cancel button) so the UI does not look
 frozen:
-- `_open_project` and `_on_import_las` use a **determinate** dialog that advances per file, with
-  `_on_import_las` further driving it per chunk via `load_las`'s `on_progress` callback.
+- `_on_import_las` uses a **determinate** dialog that advances per file and is further driven per
+  chunk by `project_store.import_las_to_npy`'s `on_progress` callback. `_open_project` no longer
+  needs one — it only reads `project.json`.
 - `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
-  used by polygon-selection projection, Hide clipping, and Undo/Reset.
+  used by polygon-selection projection, Hide clipping, Undo/Reset, Create Tree, load/unload,
+  Save and Export.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
 `dlg.close()` when done.
@@ -381,17 +461,17 @@ All of these call `QApplication.processEvents()` to repaint, and the caller is r
 
 `MistApp._redraw()` is the single place that turns `view_state["visible_indices"]` +
 `self._selected` into Vispy `Markers` layers, tracked in `PointCloudScene._markers` by string id:
-- `src:<source_id>` — unclassified, non-selected points for a source (color from
+- `src:<source_id>` — non-selected points of that source's unclassified pool (color from
   `TreeStore.source_colors[source_id]`, or `HIGHLIGHT_COLOR` white when that source is highlighted)
-- `tree:<tree_id>` — non-selected points belonging to individual `tree_id`, combined across
-  all sources (color from `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that
-  individual is highlighted)
-- `sel` — all currently-selected points, combined into a single layer regardless of source or
-  classification (`SELECTED_COLOR`)
+- `tree:<tree_id>` — non-selected points of that individual's pool (color from
+  `TreeStore.tree_colors[tree_id]`, or `HIGHLIGHT_COLOR` white when that individual is highlighted)
+- `sel` — all currently-selected points, combined into a single layer regardless of pool
+  (`SELECTED_COLOR`)
 
-Per source, `_redraw` buckets `visible_indices` by assignment id in
-one pass (stable `argsort` + `np.unique(return_index=True)` — no per-tree full scans) and
-subtracts the selection with mask indexing, not `setdiff1d`.
+`_redraw` is a plain loop over `visible_indices`: one `set_layer(layer_id(key), ...)` per pool,
+with the selection subtracted by mask indexing. **The pools are already the buckets**, so the old
+per-source `argsort` + `np.unique` bucketing and the cross-source `vstack` are gone (docs §12.1);
+only the `sel` layer still concatenates (it is one layer by convention).
 
 **Interaction LOD (dual pre-uploaded buffers, CloudCompare-style)** — display-only; selection/
 clip/export read TreeStore, never the display layers. `set_layer()` only *registers* a layer's
@@ -426,7 +506,8 @@ turntable rotation. Left-click/right-click are also overloaded for polygon-selec
 add/confirm when in polygon mode — `view.camera.interactive` is toggled to avoid conflicts.
 
 "Set Center"/"Set Pivot" button → `start_center_pick_mode()`: the next left-click finds the
-nearest selectable point (`TreeStore.view_state["visible_indices"]`, within `CENTER_PICK_RADIUS_PX`)
+nearest visible point (`TreeStore.view_state["visible_indices"]`, keyed by PoolKey, within
+`CENTER_PICK_RADIUS_PX`)
 and calls `set_camera_center()`, which animates `view.camera.center` to the picked point over
 ~0.3 s (smoothstep eased, via a 60 fps `Timer`). While the camera is being rotated, a yellow
 rotation-pivot gizmo (center dot + colored XYZ axis segments + three axis-aligned circles, sized
@@ -461,7 +542,7 @@ the "Selection" group actions (everything except Create Tree) to shortcut keys:
 
 | Key | Action | Routed to |
 |---|---|---|
-| `Space` | Start (polygon select) | `self.panel._btn_polygon.click()` — uses the button so the red active-state highlight and the "load LAS first" guard both apply |
+| `Space` | Start (polygon select) | `self.panel._btn_polygon.click()` — uses the button so the red active-state highlight and the "load a source or individual first" guard both apply |
 | `H` | Hide (hide selected points) | `_on_hide_selected` |
 | `I` | Invert (invert selection) | `_on_invert_selection` |
 | `D` | Deselect | `_on_clear_selection` |
