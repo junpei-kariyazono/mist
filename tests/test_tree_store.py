@@ -109,7 +109,7 @@ def test_unload_discards_pool(built_project):
     store.load_tree(1)
     store.unload_source(1)
     assert store.loaded_sources == {}
-    assert (POOL_SOURCE, 1) not in store.view_state["clip_indices"]
+    assert (POOL_SOURCE, 1) not in store.view_state["clip_mask"]
     store.unload_tree(1)
     assert store.loaded_trees == {}
     assert store.view_state["visible_indices"] == {}
@@ -409,6 +409,64 @@ def test_hide_undo_reset(built_project):
     store.reset_clip()
     assert len(store.view_state["visible_indices"][key]) == n
     assert len(store.view_state["clip_history"]) == 0
+
+
+def test_clip_mask_is_bool_and_hide_undo_hide_reset_roundtrip(built_project):
+    """clip_maskはプールと同じ長さのboolマスク（§12.2）。Hide→Undo→Hide→Resetの
+    往復で、隠した行・戻した行がマスクの値として正しく行き来する。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    n = len(store.loaded_sources[1].xyz)
+
+    mask = store.view_state["clip_mask"][key]
+    assert mask.dtype == bool and len(mask) == n and mask.all()
+
+    store.clip_by_indices_exclude({key: np.array([0, 1])})
+    mask = store.view_state["clip_mask"][key]
+    assert mask.tolist() == [False, False] + [True] * (n - 2)
+    assert len(store.view_state["visible_indices"][key]) == n - 2
+
+    assert store.undo_clip() is True
+    assert store.view_state["clip_mask"][key].all()
+
+    store.clip_by_indices_exclude({key: np.array([3])})
+    mask = store.view_state["clip_mask"][key]
+    assert not mask[3] and mask.sum() == n - 1
+
+    store.reset_clip()
+    assert store.view_state["clip_mask"][key].all()
+    assert len(store.view_state["visible_indices"][key]) == n
+    assert len(store.view_state["clip_history"]) == 0
+
+
+def test_create_tree_shrinks_clip_mask_by_position(built_project):
+    """Create Treeでプールから行が抜けた後も、Hideしていた行が正しい新しい行番号で
+    非表示のまま維持される（旧_remap_clipのcumsum写像に相当する挙動。§12.2で
+    最も壊れやすい箇所）。移動する行がHide行の前後にまたがるケースを検証する。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    pool = store.loaded_sources[1]
+    n = len(pool.xyz)
+    hidden_local_ids = {int(pool.local_id[2]), int(pool.local_id[5])}
+
+    store.clip_by_indices_exclude({key: np.array([2, 5])})
+
+    # 隠した行(2,5)の前後にまたがる行(0,1,3)を個体へ移す
+    store.create_tree("t2", {key: np.array([0, 1, 3])})
+
+    remaining_pool = store.loaded_sources[1]
+    mask = store.view_state["clip_mask"][key]
+    assert len(remaining_pool.xyz) == n - 3
+    assert len(mask) == n - 3
+
+    hidden_positions = [i for i, lid in enumerate(remaining_pool.local_id)
+                        if int(lid) in hidden_local_ids]
+    assert len(hidden_positions) == 2
+    assert not mask[hidden_positions].any()
+    assert mask.sum() == len(mask) - 2
+    assert_pools_disjoint(store)
 
 
 def test_loaded_bbox_combines_only_loaded_pools(built_project):

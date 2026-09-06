@@ -35,9 +35,11 @@ PointCloudScene.hide_height_clip_preview：　プレビュー平面を非表示
 [公開API：カメラ操作（main.pyから呼ばれる）]
 PointCloudScene.reset_camera     ：　点群全体に合わせてカメラ位置・距離をリセット
 PointCloudScene.set_camera_center：　回転中心（カメラcenter）を設定
-PointCloudScene.world_to_screen  ：　ワールド座標→スクリーン座標への変換
+PointCloudScene.world_to_screen  ：　ワールド座標→スクリーン座標への変換（合成行列の単一matmul一本道。
+                                    検証不一致時はProjectionMismatchErrorを送出、フォールバックはしない）
 PointCloudScene.screen_projection_matrix：　ワールド→スクリーンの合成同次変換行列(4,4)を取得
 PointCloudScene.verify_projection_matrix ：　合成行列とvispyチェーン変換の一致をサンプル検証
+                                    （_map_via_chainは検証専用。もう投影のフォールバック経路には使わない）
 
 [公開API：モード切替（main.pyから呼ばれる）]
 PointCloudScene.start_center_pick_mode  ：　回転中心ピックモード開始
@@ -115,6 +117,15 @@ CENTER_GIZMO_RADIUS_RATIO = 0.15  # camera.distance に対する軸長・円半�
 INTERACTIVE_BUDGET = 1_000_000   # カメラ操作中に描画する点数の上限（フレームレート優先）
 STATIC_BUDGET = 8_000_000        # 静止時に描画する点数の上限（VRAM保護・アップロード時間の上限）
 LOD_WHEEL_LINGER_SEC = 0.3       # ホイールズーム後、LOD表示を維持する時間（秒）
+
+
+class ProjectionMismatchError(RuntimeError):
+    """合成投影行列がvispyのチェーン変換とサンプル点で一致しなかった場合に送出する（§12.3）。
+
+    黙ってチェーン経路にフォールバックすることはしない。一度も実行されない経路は
+    一度もテストされない経路であり、投影ズレという事故の再発を防ぐ意味が薄れるため。
+    呼び出し側でエラー表示のうえ処理を中止すること。
+    """
 
 
 class PointCloudScene:
@@ -666,17 +677,24 @@ class PointCloudScene:
         スクリーン座標が符号反転し、画面内の別の位置に投影されてしまう。
         有効フラグはカメラ前方にある点（W > 0）のみTrueになる。
 
-        投影は合成行列の単一matmul（サンプル検証つき）。検証に失敗した場合のみ
-        vispyのチェーン変換で全点を投影する。
+        投影は合成行列の単一matmulの一本道（§12.3）。検証（サンプル比較）に失敗した場合は
+        チェーン経路へ黙ってフォールバックせず ProjectionMismatchError を送出する。
+        呼び出し側でエラー表示のうえ処理を中止すること。
+
+        Raises
+        ------
+        ProjectionMismatchError
+            合成行列とvispyチェーン変換がサンプル点で一致しなかった場合。
         """
         M = self.screen_projection_matrix()
 
-        if self.verify_projection_matrix(M, world_pts):
-            # 同次w=1の展開: pts_h @ M == xyz @ M[:3] + M[3]（(N,1)のones結合が不要）
-            mapped = world_pts @ M[:3, :] + M[3, :]  # (N,4) homogeneous canvas座標
-        else:
-            print("[SCENE] projection matrix mismatch -> chain transform fallback")
-            mapped = self._map_via_chain(world_pts)
+        if not self.verify_projection_matrix(M, world_pts):
+            raise ProjectionMismatchError(
+                "投影行列がvispyのチェーン変換と一致しません（カメラ構成に非線形変換が"
+                "混入した可能性があります）。"
+            )
+        # 同次w=1の展開: pts_h @ M == xyz @ M[:3] + M[3]（(N,1)のones結合が不要）
+        mapped = world_pts @ M[:3, :] + M[3, :]  # (N,4) homogeneous canvas座標
 
         w = mapped[:, 3]
         valid = w > 0

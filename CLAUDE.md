@@ -2,7 +2,7 @@
 
 > **注意**: このファイルは「点群の遅延ロード化」アップデートの作業中の状態を
 > 記述している。フェーズ 3（プロジェクトパネル / ロード・アンロードUI / 高さクリップの
-> 範囲変更）まで反映済みで、フェーズ 4（clipのboolマスク化 / 投影経路の統合）、
+> 範囲変更）、フェーズ 4（clipのboolマスク化 / 投影経路の統合）まで反映済みで、
 > フェーズ 5（一括コミット / 検証・リペア）は未着手のため、
 > 該当箇所は「あるべき姿」ではなく「今のコード」を書いている。
 > **あるべき仕様は必ず `docs/data_structure.md` を見ること。**
@@ -135,7 +135,7 @@ on save, which is why **an individual can be re-segmented without its source bei
 
 Everything that spans both pools is keyed by a **PoolKey** — `("src", source_id)` or
 `("tree", tree_id)` — including `self._selected` in `main.py`, `visible_indices`,
-`selectable_indices`, `clip_indices` and the clip history. `tree_store.layer_id(key)` maps a
+`selectable_indices`, `clip_mask` and the clip history. `tree_store.layer_id(key)` maps a
 PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming is unchanged.
 
 - **Load a source** (`TreeStore.load_source`) — reads `assignment.npy`, applies any unsaved
@@ -144,7 +144,7 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   `xyz.npy` via `mmap_mode="r"` in 1M-row chunks, so the whole file is read from disk but only the
   unclassified points stay in RAM.
 - **Load an individual** (`load_tree`) — reads `Trees/<tid>/{xyz,source_id,local_id}.npy`.
-- **Unload** — drops the pool, its `clip_indices` entry and the clip history. Unloading a source
+- **Unload** — drops the pool, its `clip_mask` entry and the clip history. Unloading a source
   with unsaved `pending` shows a "this won't lose data, continue?" confirmation (`_on_source_load_
   requested` in `main.py`, docs §11.5) — its `pending` survives and is still written on the next
   save. Unloading a **dirty** individual raises `ValueError` and is refused by
@@ -233,17 +233,19 @@ items) and the loaded pools. All dicts are keyed by the integer `source_id` / `t
   individual, assigned from `PALETTE_COLORS` by id and overridable via `set_source_color` /
   `set_tree_color`. **Not persisted.**
 - `TreeStore.view_state["visible_indices"]: dict[PoolKey, np.ndarray]` — **primary output** (what
-  the view reads). Row numbers *within that pool*, i.e. `clip_indices` filtered by
+  the view reads). Row numbers *within that pool*, i.e. `clip_mask` filtered by
   `source_visible`/`tree_visible` and AND-ed with `height_range`. Because the pools are already
   the buckets, `_update_visible_indices()` is a plain loop over the two pool dicts — the old
   lookup-table over `assignment` values is gone (docs §6.3). It re-runs at the end of every
   mutator (`load_*`, `unload_*`, `set_source_visible`, `set_tree_visible`, `set_source_locked`,
   `set_tree_locked`, `set_height_range`, `clip_by_indices_exclude`, `undo_clip`, `reset_clip`,
   `create_tree`).
-- `TreeStore.view_state["clip_indices"]: dict[PoolKey, np.ndarray]` — feeds `visible_indices`.
-  Rows of that pool **not manually hidden**. `clip_by_indices_exclude` ("Hide") subtracts the
-  selected rows with a scatter mask. Hiding never changes which pool a point is in. (There is no
-  keep-outside primitive — "keep only the selection" is Invert→Hide.)
+- `TreeStore.view_state["clip_mask"]: dict[PoolKey, np.ndarray[bool]]` — feeds `visible_indices`.
+  A **bool mask** the length of that pool (`True` = not manually hidden, 1 byte/point instead of
+  the old int32 index array, docs §12.2). `clip_by_indices_exclude` ("Hide") just writes `False`
+  at the selected rows (`mask[removed] = False`); `flatnonzero` only happens once, in
+  `_update_visible_indices()`, to build `visible_indices`. Hiding never changes which pool a point
+  is in. (There is no keep-outside primitive — "keep only the selection" is Invert→Hide.)
 - `TreeStore.view_state["clip_history"]: deque(maxlen=20)` — feeds `visible_indices` (Undo).
   **Deltas, not snapshots**: `{PoolKey: removed_rows}`. Cleared by `create_tree` and by every
   load/unload, because those change pool row numbering.
@@ -279,10 +281,13 @@ touching selection logic:
      selectable, and the code treats them identically).
    - Fetches the composed scene→canvas homogeneous matrix once via
      `PointCloudScene.screen_projection_matrix()` and validates it against Vispy's actual chain
-     transform on a ≤1024-point sample (`verify_projection_matrix`); on mismatch it falls back to
-     the per-pool `world_to_screen` path. (Never hand-roll MVP math here — a hand-rolled matrix
-     once caused selection drift; the sample check exists to keep the single-matmul fast path
-     honest against Vispy.) Dropping this fallback is phase 4 (docs §12.3).
+     transform on a ≤1024-point sample (`verify_projection_matrix`). This is the **only** projection
+     path — the old per-pool `world_to_screen` chain-transform fallback was removed in phase 4
+     (docs §12.3): on mismatch `_on_polygon_selected` shows an error dialog and aborts the
+     selection instead of silently switching implementations (an untested fallback path is a
+     liability, not a safety net). (Never hand-roll MVP math here — a hand-rolled matrix once
+     caused selection drift; the sample check exists to keep the single-matmul fast path honest
+     against Vispy.)
    - Runs `_select_in_polygon` (module-level helper in `main.py`): chunked (2M-point) gather +
      single matmul projection, drops behind-camera points (`w <= 0`), prefilters by the polygon's
      screen bbox, then ray-casts (`_points_in_polygon`) only the bbox survivors.
@@ -293,7 +298,7 @@ touching selection logic:
      boundary (Hide, Create Tree); `_selection_count()` sums mask bits for status text.
    - Calls `MistApp._redraw()` to re-render.
 4. "Hide" → `MistApp._on_hide_selected` → `TreeStore.clip_by_indices_exclude`
-   removes the selected rows from `clip_indices` via a scatter mask (no sorting; pushes only
+   clears the selected rows in `clip_mask` (`mask[removed] = False`; pushes only
    the **removed-row delta** onto `clip_history` for Undo, then recomputes `visible_indices`)
    → `_redraw()`.
    Hiding never moves points between pools, so hiding part of an individual just hides those
@@ -304,12 +309,12 @@ touching selection logic:
 5. "Invert" → `MistApp._on_invert_selection` rebuilds `self._selected` as
    `selectable_indices` minus the current selection (per pool, as mask ops:
    scatter `selectable` into a fresh mask then `&= ~old`), so locked/hidden/
-   already-selected points are excluded from the result. It does not touch `clip_indices` (it
+   already-selected points are excluded from the result. It does not touch `clip_mask` (it
    only changes which points are selected) → `_redraw()`. "Keep only the selection" (the old
    "Keep In") is therefore done as **Invert then Hide**.
 6. Undo/Reset map to `TreeStore.undo_clip()` / `TreeStore.reset_clip()` — `clip_by_indices_exclude`
    pushes the removed-row delta onto the `clip_history` deque; `undo_clip` re-adds that delta
-   to `clip_indices` (keep-mask + `flatnonzero`), so Undo unwinds the last Hide.
+   to `clip_mask` (`mask[removed] = True`), so Undo unwinds the last Hide.
 
 ### Individual (tree) creation flow
 
@@ -324,9 +329,10 @@ touching selection logic:
     that individual shrinks and lands in `dirty_trees` too
   - either way a `pending` record `(local_id array, new tree_id)` is appended per originating
     source, which is what lets an individual be re-segmented **while its source is unloaded**
-- Shrinking a pool renumbers its rows, so `clip_indices` is remapped through a `cumsum` of the
-  keep-mask (manual Hides survive a Create Tree) and `clip_history` is cleared (you cannot Undo
-  past an individual-creation point — kept simple deliberately).
+- Shrinking a pool renumbers its rows, so `clip_mask` is shrunk to match (`mask = mask[keep]` —
+  simple boolean indexing now that it's a bool mask rather than an index array, docs §12.2;
+  manual Hides survive a Create Tree) and `clip_history` is cleared (you cannot Undo past an
+  individual-creation point — kept simple deliberately).
 - The new individual is registered in `meta.trees` (name, n_points, per-source counts, bbox), gets
   a `PALETTE_COLORS` color and `tree_visible`/`tree_locked` defaults, and is **loaded** — it
   appears immediately as the `tree:<tid>` layer. Nothing is written to disk until Save.
@@ -482,7 +488,7 @@ loaded (docs §1). The flip side is that it exports what is *on disk* — if
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
 - For each selected `source_id`, reads `Sources/<sid>/assignment.npy`, takes `== 0`, gathers those
   rows from `Sources/<sid>/xyz.npy` (mmap, 1M-row chunks) — independent of load state and of
-  `clip_indices`/`tree_visible`/`source_visible`/`height_range` — and writes them via
+  `clip_mask`/`tree_visible`/`source_visible`/`height_range` — and writes them via
   `core.las_io.save_las(folder / "sources" / f"{Path(meta.sources[sid].name).stem}.las", xyz)`.
   Sources with zero unclassified points are skipped.
 - For each selected `tree_id`, reads `Trees/<tid>/xyz.npy` as-is (no source file is opened) and
@@ -574,8 +580,12 @@ outside the camera's forward view can no longer be selected, picked, or identifi
 
 Internally `world_to_screen` projects with the composed 4×4 matrix from
 `screen_projection_matrix()` (one matmul, no per-link ChainTransform intermediates), verified per
-call against the chain transform on a ≤1024-point sample (`verify_projection_matrix`); on
-mismatch it transparently falls back to the chain path (`_map_via_chain`). The API is unchanged.
+call against the chain transform on a ≤1024-point sample (`verify_projection_matrix`). This is the
+only projection path (docs §12.3, phase 4) — `_map_via_chain` is kept only as the verification
+reference, never as a fallback; on mismatch `world_to_screen` raises `ProjectionMismatchError`
+(from `ui/scene.py`) instead of silently switching implementations, and callers (`_on_center_pick`,
+`_on_identify_pick`) catch it to show an error dialog and abort the pick. The API is otherwise
+unchanged — `(canvas_xy, valid)` — and `valid`'s `W > 0` semantics are unchanged too.
 
 ### Keyboard
 

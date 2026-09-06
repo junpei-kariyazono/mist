@@ -74,7 +74,7 @@ from core import project_store as ps
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.export_dialog import ExportSelectionDialog
-from ui.scene import PointCloudScene, SELECTED_COLOR
+from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
 
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
@@ -656,15 +656,15 @@ class MistApp(QMainWindow):
         """
         ポリゴン確定時のコールバック。
 
-        旧実装: スクリーン座標 → ワールド座標に変換してから判定
-                （カメラ角度・FOVの手計算ミスで選択がズレやすかった）
-
-        新実装: 点群をスクリーン座標に投影し、
-                スクリーン空間でポリゴン内判定
-                → 「見えた通りに選択」が正確に実現できる
+        点群をスクリーン座標に投影し、スクリーン空間でポリゴン内判定を行うことで
+        「見えた通りに選択」が実現できる。
 
         候補（selectable_indices）は未分類プールと個体プールの両方を含む。
         どちらも同じ扱いで、プール内の行番号のマスクとして self._selected に溜める。
+
+        投影は合成行列(M)による単一matmulの一本道（§12.3、チェーン変換へのフォールバックは
+        廃止済み）。使用前に先頭プールのサンプル点でvispyチェーン変換との一致を検証し、
+        不一致ならエラー表示のうえ選択を中止する（黙って別実装へ切り替えない）。
         """
         self.panel.reset_polygon_button()
         dlg = self._show_busy("選択範囲を計算中...")
@@ -672,15 +672,17 @@ class MistApp(QMainWindow):
         candidates = self.store.view_state["selectable_indices"]
         screen_pts = np.asarray(screen_pts, dtype=np.float64)
 
-        # 合成投影行列を1回だけ取得し、先頭プールのサンプル点でvispyチェーン変換との
-        # 一致を検証（過去に手計算の投影で選択ズレを起こした経緯があるため、
-        # 不一致時は従来のworld_to_screen経路にフォールバックする）
         M = self.scene.screen_projection_matrix()
-        use_matrix = True
         for key, indices in candidates.items():
             if len(indices) > 0:
                 sample = self.store.pool_xyz(key)[indices[:1024]]
-                use_matrix = self.scene.verify_projection_matrix(M, sample)
+                if not self.scene.verify_projection_matrix(M, sample):
+                    dlg.close()
+                    QMessageBox.critical(
+                        self, "エラー",
+                        "投影行列がvispyのチェーン変換と一致しません。選択を中止しました。"
+                    )
+                    return
                 break
 
         for key, indices in candidates.items():
@@ -688,13 +690,8 @@ class MistApp(QMainWindow):
                 continue
             pool_xyz = self.store.pool_xyz(key)
 
-            if use_matrix:
-                # チャンク投影 + スクリーンbbox絞り込み（カメラ後方の点は除外）
-                inside = _select_in_polygon(pool_xyz, indices, M, screen_pts)
-            else:
-                xyz = pool_xyz[indices]  # (M, 3) ワールド座標
-                projected, valid = self.scene.world_to_screen(xyz)  # (M, 2), (M,)
-                inside = valid & _points_in_polygon(projected, screen_pts)
+            # チャンク投影 + スクリーンbbox絞り込み（カメラ後方の点は除外）
+            inside = _select_in_polygon(pool_xyz, indices, M, screen_pts)
 
             if inside.any():
                 m = self._selected.get(key)
@@ -886,7 +883,11 @@ class MistApp(QMainWindow):
             if len(indices) == 0:
                 continue
             xyz = self.store.pool_xyz(key)[indices]
-            projected, valid = self.scene.world_to_screen(xyz)
+            try:
+                projected, valid = self.scene.world_to_screen(xyz)
+            except ProjectionMismatchError as e:
+                QMessageBox.critical(self, "エラー", str(e))
+                return
             if not valid.any():
                 continue
             d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
@@ -926,7 +927,11 @@ class MistApp(QMainWindow):
             if len(indices) == 0:
                 continue
             xyz = self.store.pool_xyz(key)[indices]
-            projected, valid = self.scene.world_to_screen(xyz)
+            try:
+                projected, valid = self.scene.world_to_screen(xyz)
+            except ProjectionMismatchError as e:
+                QMessageBox.critical(self, "エラー", str(e))
+                return
             if not valid.any():
                 continue
             d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)

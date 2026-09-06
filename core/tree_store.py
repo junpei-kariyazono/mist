@@ -37,9 +37,11 @@ tree_store.py
 view_state:
 ──────────────────────────────────────
     visible_indices    : dict[PoolKey, np.ndarray]   ★一次アウトプット（描画が読む）
-        clip_indices を source_visible/tree_visible/height_range で絞った結果。
+        clip_mask を source_visible/tree_visible/height_range で絞った結果。
         値は「そのプール内の行番号」であり、ソース内のインデックス(local_id)ではない。
-    clip_indices       : dict[PoolKey, np.ndarray]    └─ feeds visible: 手動で隠していない行
+        flatnonzeroはここを組み立てる最後の1回だけで行う（§12.2）。
+    clip_mask          : dict[PoolKey, np.ndarray[bool]]  └─ feeds visible: 手動で隠していない行
+        （長さ＝そのプールの点数のboolマスク。True=表示、1 byte/点。§12.2）
     clip_history       : deque(maxlen=20)             └─ feeds visible: Hideで除外した行の差分
     source_visible     : dict[source_id, bool]        └─ feeds visible
     tree_visible       : dict[tree_id, bool]          └─ feeds visible
@@ -92,9 +94,8 @@ TreeStore.save         ：　dirty_treesの全書き換え → pendingのassignm
 [内部メソッド]
 TreeStore._sync_catalog ：　metaに載っている全ソース・個体の色と表示フラグを初期化する
 TreeStore._record_pending：　pendingに (local_id配列, 新tree_id) を1件積む
-TreeStore._shrink_source_pool / _shrink_tree_pool：　プールから行を抜き、clipを新しい行番号へ写す
-TreeStore._remap_clip   ：　行削除に伴いclip_indicesを旧行番号から新行番号へ写す
-TreeStore._set_clip_indices：　clip_indicesを置き換えvisible_indicesを再計算する
+TreeStore._shrink_source_pool / _shrink_tree_pool：　プールから行を抜き、clip_maskを縮小する
+TreeStore._shrink_clip_mask：　行削除に伴いclip_maskを新しい行番号へ縮小する（keepで引くだけ、§12.2）
 TreeStore._update_visible_indices：　プール単位でvisible_indices/selectable_indicesを再計算する
 """
 
@@ -190,7 +191,7 @@ class TreeStore:
 
         self.view_state: dict = {
             "visible_indices": {},      # ★一次アウトプット: dict[PoolKey, np.ndarray]
-            "clip_indices": {},         #   └─ feeds visible: 手動で隠していない行
+            "clip_mask": {},            #   └─ feeds visible: 手動で隠していない行のboolマスク（§12.2）
             "clip_history": deque(maxlen=20),  #   └─ feeds visible: Hideの差分（Undo用）
             "source_visible": {},       #   └─ feeds visible: source_id -> 表示/非表示
             "tree_visible": {},         #   └─ feeds visible: tree_id -> 表示/非表示
@@ -347,8 +348,8 @@ class TreeStore:
 
         self.loaded_sources[source_id] = SourcePool(xyz=xyz, local_id=local_id)
         self._init_source_state(source_id)
-        self.view_state["clip_indices"][(POOL_SOURCE, source_id)] = \
-            np.arange(len(xyz), dtype=np.int32)
+        self.view_state["clip_mask"][(POOL_SOURCE, source_id)] = \
+            np.ones(len(xyz), dtype=bool)
         self.view_state["clip_history"].clear()  # プール構成が変わるため（§11.5）
         self._update_visible_indices()
 
@@ -361,7 +362,7 @@ class TreeStore:
         if source_id not in self.loaded_sources:
             return
         del self.loaded_sources[source_id]
-        self.view_state["clip_indices"].pop((POOL_SOURCE, source_id), None)
+        self.view_state["clip_mask"].pop((POOL_SOURCE, source_id), None)
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
 
@@ -377,8 +378,8 @@ class TreeStore:
             local_id=np.ascontiguousarray(local_id_arr, dtype=np.int32),
         )
         self._init_tree_state(tree_id)
-        self.view_state["clip_indices"][(POOL_TREE, tree_id)] = \
-            np.arange(len(xyz), dtype=np.int32)
+        self.view_state["clip_mask"][(POOL_TREE, tree_id)] = \
+            np.ones(len(xyz), dtype=bool)
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
 
@@ -396,7 +397,7 @@ class TreeStore:
                 "先に保存してください。"
             )
         del self.loaded_trees[tree_id]
-        self.view_state["clip_indices"].pop((POOL_TREE, tree_id), None)
+        self.view_state["clip_mask"].pop((POOL_TREE, tree_id), None)
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
 
@@ -427,31 +428,27 @@ class TreeStore:
         self.view_state[category][key] = value
         self._update_visible_indices()
 
-    def _set_clip_indices(self, new_clip_indices: dict[PoolKey, np.ndarray]):
-        """view_state["clip_indices"] を置き換え、派生インデックスを再計算する。"""
-        self.view_state["clip_indices"] = new_clip_indices
-        self._update_visible_indices()
-
     def _update_visible_indices(self):
         """プール単位で visible_indices / selectable_indices を再計算する。
 
         プールが最初からバケツに分かれているため、旧実装のような
         「assignmentの値で振り分けるルックアップテーブル」は不要（§6.3）。
+
+        clip_maskはboolマスクのまま保持し、flatnonzeroはここで1回だけ行う（§12.2）。
         """
         height_range = self.view_state.get("height_range")
-        clip_indices = self.view_state["clip_indices"]
+        clip_mask = self.view_state["clip_mask"]
         visible: dict[PoolKey, np.ndarray] = {}
         selectable: dict[PoolKey, np.ndarray] = {}
 
         def _add(key: PoolKey, xyz: np.ndarray, shown: bool, unlocked: bool):
-            clip = clip_indices.get(key)
-            if clip is None or len(clip) == 0 or not shown:
+            mask = clip_mask.get(key)
+            if mask is None or not shown or not mask.any():
                 return
+            idx = np.flatnonzero(mask)
             if height_range is not None:
-                z = xyz[clip, 2]
-                idx = clip[(z >= height_range[0]) & (z <= height_range[1])]
-            else:
-                idx = clip
+                z = xyz[idx, 2]
+                idx = idx[(z >= height_range[0]) & (z <= height_range[1])]
             if len(idx) == 0:
                 return
             visible[key] = idx
@@ -477,52 +474,49 @@ class TreeStore:
     def clip_by_indices_exclude(self, excluded: dict[PoolKey, np.ndarray]):
         """指定行を非表示にする（選択範囲を除外）＝Hide。
 
-        減算はソート系(setdiff1d)ではなくscatterマスクで行う（O(N)、clipは昇順なので
-        結果も昇順のまま）。Undo履歴にはclip_indices全体ではなく
+        clip_maskはプールごとのboolマスク（True=表示、§12.2）。除外はマスクへの
+        scatter書き込みだけで済む。Undo履歴にはマスク全体ではなく
         「実際に除外した行（差分）」だけを積む。
         """
         delta: dict[PoolKey, np.ndarray] = {}
-        new_clip = dict(self.view_state["clip_indices"])
+        clip_mask = self.view_state["clip_mask"]
         for key, ex_indices in excluded.items():
-            clip = new_clip.get(key)
-            if clip is None or len(ex_indices) == 0:
+            mask = clip_mask.get(key)
+            if mask is None or len(ex_indices) == 0:
                 continue
-            ex_mask = np.zeros(self.pool_len(key), dtype=bool)
-            ex_mask[ex_indices] = True
-            keep = ~ex_mask[clip]
-            removed = clip[~keep]
+            ex_indices = np.asarray(ex_indices)
+            removed = ex_indices[mask[ex_indices]]  # 実際に消えた分だけを履歴へ
             if len(removed) == 0:
                 continue
             delta[key] = removed
-            new_clip[key] = clip[keep]
+            mask[removed] = False
         self.view_state["clip_history"].append(delta)
-        self._set_clip_indices(new_clip)
+        self._update_visible_indices()
 
     def undo_clip(self) -> bool:
         """1つ前の状態に戻す。戻れたらTrue。"""
         if not self.view_state["clip_history"]:
             return False
         delta = self.view_state["clip_history"].pop()
-        new_clip = dict(self.view_state["clip_indices"])
+        clip_mask = self.view_state["clip_mask"]
         for key, removed in delta.items():
-            if key not in new_clip:
+            mask = clip_mask.get(key)
+            if mask is None:
                 continue  # 対象プールがアンロードされている
-            keep = np.zeros(self.pool_len(key), dtype=bool)
-            keep[new_clip[key]] = True
-            keep[removed] = True
-            new_clip[key] = np.flatnonzero(keep).astype(np.int32)
-        self._set_clip_indices(new_clip)
+            mask[removed] = True
+        self._update_visible_indices()
         return True
 
     def reset_clip(self):
         """ロード済みの全プールを表示に戻す。"""
         self.view_state["clip_history"].clear()
-        new_clip: dict[PoolKey, np.ndarray] = {}
         for source_id, pool in self.loaded_sources.items():
-            new_clip[(POOL_SOURCE, source_id)] = np.arange(len(pool.xyz), dtype=np.int32)
+            self.view_state["clip_mask"][(POOL_SOURCE, source_id)] = \
+                np.ones(len(pool.xyz), dtype=bool)
         for tree_id, pool in self.loaded_trees.items():
-            new_clip[(POOL_TREE, tree_id)] = np.arange(len(pool.xyz), dtype=np.int32)
-        self._set_clip_indices(new_clip)
+            self.view_state["clip_mask"][(POOL_TREE, tree_id)] = \
+                np.ones(len(pool.xyz), dtype=bool)
+        self._update_visible_indices()
 
     # ──────────────────────────────────────
     # 編集（§6.4, §6.5）
@@ -540,20 +534,16 @@ class TreeStore:
             (np.ascontiguousarray(local_ids, dtype=np.int32), int(tree_id))
         )
 
-    def _remap_clip(self, key: PoolKey, keep: np.ndarray):
-        """行削除に伴い clip_indices を旧行番号から新行番号へ写す（§6.4）。
+    def _shrink_clip_mask(self, key: PoolKey, keep: np.ndarray):
+        """行削除に伴い clip_mask を新しい行番号へ縮小する（§6.4）。
 
-        単純に全表示へ戻すとCreate Treeのたびに手動のHideが失われるため、
-        残った行の新しい位置を cumsum で求めて写像する。
+        boolマスクなので、削除されない行だけを keep で引き直すだけでよい
+        （旧実装のcumsumによる行番号の写像は不要になった、§12.2）。
         """
-        clip = self.view_state["clip_indices"].get(key)
-        if clip is None:
-            self.view_state["clip_indices"][key] = \
-                np.arange(int(keep.sum()), dtype=np.int32)
-            return
-        new_pos = np.cumsum(keep) - 1
-        kept = clip[keep[clip]]
-        self.view_state["clip_indices"][key] = new_pos[kept].astype(np.int32)
+        mask = self.view_state["clip_mask"].get(key)
+        self.view_state["clip_mask"][key] = (
+            mask[keep] if mask is not None else np.ones(int(keep.sum()), dtype=bool)
+        )
 
     def _shrink_source_pool(self, source_id: int, rows: np.ndarray):
         pool = self.loaded_sources[source_id]
@@ -561,7 +551,7 @@ class TreeStore:
         keep[rows] = False
         pool.xyz = pool.xyz[keep]
         pool.local_id = pool.local_id[keep]
-        self._remap_clip((POOL_SOURCE, source_id), keep)
+        self._shrink_clip_mask((POOL_SOURCE, source_id), keep)
 
     def _shrink_tree_pool(self, tree_id: int, rows: np.ndarray):
         pool = self.loaded_trees[tree_id]
@@ -570,7 +560,7 @@ class TreeStore:
         pool.xyz = pool.xyz[keep]
         pool.source_id = pool.source_id[keep]
         pool.local_id = pool.local_id[keep]
-        self._remap_clip((POOL_TREE, tree_id), keep)
+        self._shrink_clip_mask((POOL_TREE, tree_id), keep)
         self._refresh_tree_meta(tree_id)
 
     def _refresh_tree_meta(self, tree_id: int):
@@ -651,8 +641,8 @@ class TreeStore:
         self.dirty_trees.add(tree_id)
         self.dirty_trees |= victims
 
-        self.view_state["clip_indices"][(POOL_TREE, tree_id)] = \
-            np.arange(len(xyz), dtype=np.int32)
+        self.view_state["clip_mask"][(POOL_TREE, tree_id)] = \
+            np.ones(len(xyz), dtype=bool)
         # プール構成が変わりUndoの差分が意味を失うため履歴を捨てる（旧実装と同じ扱い）
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
