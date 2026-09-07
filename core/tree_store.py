@@ -59,7 +59,8 @@ view_state:
 layer_id               ：　PoolKeyをシーンのレイヤ名（"src:1" / "tree:12"）へ変換する
 
 [カタログ（project.json由来。ロード状態と無関係に答えられる）]
-TreeStore.open         ：　プロジェクトフォルダを開く（project.jsonが無ければ新規作成）
+TreeStore.open         ：　プロジェクトフォルダを開く（中断した保存/インポートの復旧
+                          → project.jsonが無ければ新規作成、の順。§7.4）
 TreeStore.source_names ：　source_id -> ファイル名（property）
 TreeStore.tree_names   ：　tree_id -> 個体名（property）
 TreeStore.unclassified_percent：　各ソースの未分類点の割合(%)。未ロードのソースでも返る
@@ -87,9 +88,10 @@ TreeStore.create_tree  ：　選択点を両プールから抜き取り、新し
 TreeStore.rename_tree  ：　meta上の個体名を変更する（npyには触れない、§7.5）
 TreeStore.set_source_color / set_tree_color
 
-[保存（§7.1〜7.3）]
+[保存（§7.1〜7.4）]
 TreeStore.has_unsaved_changes：　pending / dirty_trees が空でないか
 TreeStore.save         ：　dirty_treesの全書き換え → pendingのassignment書き戻し → project.json
+                          を1回のマニフェストコミット（project_store.commit）にまとめる
 
 [内部メソッド]
 TreeStore._sync_catalog ：　metaに載っている全ソース・個体の色と表示フラグを初期化する
@@ -211,12 +213,15 @@ class TreeStore:
     def open(cls, folder: str | Path) -> "TreeStore":
         """プロジェクトフォルダを開く。
 
-        project.jsonが無ければ空のプロジェクトとして新規作成する（新しいフォルダを
-        「Open Project」で指定した場合）。json_versionが無い/未知の場合は
+        まず前回の保存/インポートが中断していないかを復旧する（§7.4のマニフェスト方式。
+        manifest.jsonがあればロールフォワード、無く`.commit/`だけ残っていればロールバック、
+        冪等）。その後project.jsonが無ければ空のプロジェクトとして新規作成する（新しい
+        フォルダを「Open Project」で指定した場合）。json_versionが無い/未知の場合は
         project_store側がUnsupportedProjectVersionErrorを送出し、ここでは捕まえない（§9）。
         プールは一切ロードしない（遅延ロード、§6）。
         """
         folder = Path(folder)
+        ps.recover_commit(folder)
         if (folder / ps.PROJECT_JSON_NAME).exists():
             meta = ps.load_project_json(folder)
         else:
@@ -666,29 +671,35 @@ class TreeStore:
         return bool(self.pending or self.dirty_trees)
 
     def save(self):
-        """個体 → assignment → project.json の順に書き出す（§7.3 の書き込み順序）。
+        """個体 → assignment → project.json を、1回のマニフェストコミットにまとめて書き出す
+        （§7.3 の書き込み順序、§7.4 の一括コミット）。
 
         個体はロード中にしか変更されず、ロード中は全点がメモリにあるので全書き換えでよい（§7.1）。
         assignmentへの書き戻しはpendingをsource_idごとにまとめて適用する。対象ソースが
-        ロードされていなくても実行できる（§7.2）。
+        ロードされていなくても実行できる（§7.2）。dirty_treesの各個体・pendingの各ソース・
+        project.jsonはすべて同じCommitContextに積み、`ps.commit`が1回のmanifest.json置換
+        （★コミット点）を経てまとめて確定させるため、保存の途中で中断しても次回起動時の
+        `ps.recover_commit`が全部戻すか全部進めるかのどちらかにする。
         """
         folder = self._require_folder()
+        ctx = ps.begin_commit(folder)
 
         for tree_id in sorted(self.dirty_trees):
             pool = self.loaded_trees.get(tree_id)
             if pool is None:
                 # 個体はロード中にしか編集されないため、ここに来るのは実装バグ
                 raise RuntimeError(f"個体 {tree_id} に未保存の変更があるがロードされていない")
-            ps.save_tree_arrays(folder, tree_id, pool.xyz, pool.source_id, pool.local_id)
+            ps.save_tree_arrays(folder, tree_id, pool.xyz, pool.source_id, pool.local_id, ctx=ctx)
 
         for source_id, edits in self.pending.items():
             assignment = np.asarray(ps.load_source_assignment(folder, source_id)).copy()
             for local_ids, tree_id in edits:
                 assignment[local_ids] = tree_id
-            ps.save_source_assignment(folder, source_id, assignment)
+            ps.save_source_assignment(folder, source_id, assignment, ctx=ctx)
             self.meta.sources[source_id].n_assigned = int(np.count_nonzero(assignment > 0))
 
-        ps.save_project_json(folder, self.meta)
+        ps.save_project_json(folder, self.meta, ctx=ctx)
+        ps.commit(ctx)
 
         self.pending = {}
         self.dirty_trees = set()

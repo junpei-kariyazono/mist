@@ -311,6 +311,72 @@ def test_save_roundtrip_tree_to_tree(built_project):
     assert ps.validate_project(folder, TreeStore.open(folder).meta, deep=True).ok
 
 
+def test_save_interrupted_before_commit_point_reverts_everything(built_project, monkeypatch):
+    """§7.4: save()がコミット点(manifest.jsonの置換)より前で中断すると、保存は
+    一切反映されない（全部戻る）。TreeStore.saveの全書き込みが1つのCommitContextに
+    まとまっていることの確認でもある。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    local_id = int(store.loaded_sources[1].local_id[0])
+    tree_id = store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
+
+    original_replace = ps.os.replace
+
+    def flaky_replace(src, dst, *a, **k):
+        if str(dst).endswith(ps.MANIFEST_NAME):
+            raise RuntimeError("simulated crash before commit point")
+        return original_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(ps.os, "replace", flaky_replace)
+    with pytest.raises(RuntimeError):
+        store.save()
+    monkeypatch.undo()
+
+    assert (folder / ps.COMMIT_DIRNAME).exists()
+    assert not (folder / ps.COMMIT_DIRNAME / ps.MANIFEST_NAME).exists()
+
+    # 開き直すとrecover_commitがロールバックし、保存前と同じ状態のまま
+    reopened = TreeStore.open(folder)
+    assert not (folder / ps.COMMIT_DIRNAME).exists()
+    assert tree_id not in reopened.meta.trees
+    assert ps.load_source_assignment(folder, 1)[local_id] == 0
+
+
+def test_save_interrupted_after_commit_point_completes_on_reopen(built_project, monkeypatch):
+    """§7.4: コミット点(manifest.json置換)の後で中断しても、次に開いたときに
+    ロールフォワードで完了する（全部進む）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    local_id = int(store.loaded_sources[1].local_id[0])
+    tree_id = store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
+
+    original_replace = ps.os.replace
+    pair_replace_calls = {"n": 0}
+
+    def flaky_replace(src, dst, *a, **k):
+        if str(dst).endswith(ps.MANIFEST_NAME):
+            return original_replace(src, dst, *a, **k)  # コミット点自体は成功させる
+        pair_replace_calls["n"] += 1
+        if pair_replace_calls["n"] == 1:
+            raise RuntimeError("simulated crash mid roll-forward")
+        return original_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(ps.os, "replace", flaky_replace)
+    with pytest.raises(RuntimeError):
+        store.save()
+    monkeypatch.undo()
+
+    # コミット点は通過済み: manifest.jsonが残っている
+    assert (folder / ps.COMMIT_DIRNAME / ps.MANIFEST_NAME).exists()
+
+    reopened = TreeStore.open(folder)  # 内部のrecover_commitがロールフォワードする
+    assert not (folder / ps.COMMIT_DIRNAME).exists()
+    assert tree_id in reopened.meta.trees
+    assert ps.load_source_assignment(folder, 1)[local_id] == tree_id
+
+
 def test_load_source_applies_pending(built_project):
     """未保存のpendingがあるソースを後からロードしても、移動済みの点は復活しない。
 

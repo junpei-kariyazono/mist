@@ -14,6 +14,9 @@ MIST メインウィンドウ（最小構成）。
 [内部処理：UI構築・シーン更新（MistApp内部）]
 MistApp._setup_ui             ：　UI構築・シグナル接続
 MistApp._open_project         ：　プロジェクトフォルダを開く（新形式のみ。プールはロードしない）
+MistApp._verify_project_on_open：　開いた直後に軽量検証（§5不変条件1〜4,6,9,10）を自動実行し、
+                          サマリのキャッシュ不整合だけなら自動修復、npy自体の矛盾なら警告する（§7.6）
+MistApp._format_validation_issues：　ValidationIssueのリストを警告ダイアログ用テキストへ整形する
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）
 MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）
@@ -22,6 +25,7 @@ MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
 MistApp._on_save_project     ：　pending / dirty_trees をプロジェクトフォルダへ書き出す
+MistApp._on_repair_requested ：　「Verify / Repair」ボタン。深い検証→リペア方向の選択→実行（§7.6）
 MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）
 MistApp._on_source_load_requested：　ソースのロード / アンロード
@@ -184,6 +188,7 @@ class MistApp(QMainWindow):
         p.sig_save_project.connect(self._on_save_project)
         p.sig_import_las.connect(self._on_import_las)
         p.sig_export_las.connect(self._on_export_points)
+        p.sig_repair_requested.connect(self._on_repair_requested)
         p.sig_polygon_select.connect(self._on_start_polygon)
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
@@ -246,6 +251,8 @@ class MistApp(QMainWindow):
         self._identify_active = False
         self.right_panel.set_highlight(None, None)
 
+        verify_note = self._verify_project_on_open(folder)
+
         self._redraw()
         self._refresh_source_panel()
         self._refresh_tree_panel()
@@ -254,8 +261,60 @@ class MistApp(QMainWindow):
         self._update_window_title()
         self.panel.set_status(
             f"プロジェクトを開きました: {len(self.store.meta.sources)} ソース / "
-            f"{len(self.store.meta.trees)} 個体（未ロード）"
+            f"{len(self.store.meta.trees)} 個体（未ロード）{verify_note}"
         )
+
+    def _verify_project_on_open(self, folder: Path) -> str:
+        """プロジェクトを開いた直後に軽量な検証（§5 不変条件1〜4,6,9,10）を自動実行する（§7.6）。
+
+        検証結果がすべて「サマリのキャッシュが古いだけ」（fixable_by_summary）であれば
+        npyの実データからproject.jsonを自動で作り直し、ステータスに一言出すだけにする。
+        npy自体の矛盾（fixable_by_summary=False）が1件でもあれば、データはそのまま触らず
+        警告ダイアログを出し、「検証・リペア」ボタンからの明示操作に委ねる。
+
+        戻り値はステータスバー末尾に付け足す短い注記文字列（問題なければ空文字）。
+        """
+        try:
+            result = ps.validate_light(folder, self.store.meta)
+        except Exception as e:
+            QMessageBox.warning(self, "検証エラー", f"整合性検証中にエラーが発生しました: {e}")
+            return ""
+        if result.ok:
+            return ""
+
+        structural = [i for i in result.issues if not i.fixable_by_summary]
+        if not structural:
+            try:
+                self.store.meta = ps.recompute_summary(folder, self.store.meta)
+                ps.save_project_json(folder, self.store.meta)
+            except Exception as e:
+                QMessageBox.warning(self, "サマリの自動修復に失敗しました", str(e))
+                return "（要検証）"
+            return "（サマリの不整合を自動修復しました）"
+
+        QMessageBox.warning(
+            self, "プロジェクトの不整合を検出しました",
+            self._format_validation_issues(structural) +
+            "\n\nデータの再構築が必要です。左パネルの「Verify / Repair」から"
+            "リペア方向を選んで修復してください（自動では修復しません）。"
+        )
+        return "（要リペア）"
+
+    @staticmethod
+    def _format_validation_issues(issues: list[ps.ValidationIssue], limit: int = 15) -> str:
+        lines = []
+        for issue in issues[:limit]:
+            where = []
+            if issue.source_id is not None:
+                where.append(f"source={issue.source_id}")
+            if issue.tree_id is not None:
+                where.append(f"tree={issue.tree_id}")
+            prefix = f"[不変条件{issue.invariant}]" if issue.invariant is not None else "[構造]"
+            loc = f" ({', '.join(where)})" if where else ""
+            lines.append(f"{prefix}{loc} {issue.message}")
+        if len(issues) > limit:
+            lines.append(f"...ほか {len(issues) - limit} 件")
+        return "\n".join(lines)
 
     def _update_window_title(self):
         if self.project_folder is None:
@@ -319,6 +378,10 @@ class MistApp(QMainWindow):
         progress.setMinimumDuration(0)
         progress.setCancelButton(None)
 
+        # 複数ファイル分のxyz.npy/assignment.npyとproject.jsonの更新を1回のマニフェスト
+        # コミット（§7.4）にまとめる。中断してもロールバックされ、project.jsonに載らない
+        # 孤児ディレクトリが残らない（§11.3）
+        ctx = ps.begin_commit(self.project_folder)
         try:
             for i, p in enumerate(paths):
                 path = Path(p)
@@ -336,18 +399,23 @@ class MistApp(QMainWindow):
                 # add_source が同じidを発行することを確認してから使う
                 source_id = self.store.meta.next_source_id
                 info = ps.import_las_to_npy(
-                    path, ps.source_dir(self.project_folder, source_id), on_progress=_cb,
+                    path, ps.source_dir(self.project_folder, source_id), on_progress=_cb, ctx=ctx,
                 )
                 assigned = self.store.add_source(path.name, info["n_points"], info["bbox"])
                 assert assigned == source_id
             progress.setValue(len(paths))
+            # インポートは常にアンロード状態で完了する（§11.3）。3Dビューには何も出ない
+            ps.save_project_json(self.project_folder, self.store.meta, ctx=ctx)
+            ps.commit(ctx)
         except Exception as e:
             progress.close()
             QMessageBox.critical(self, "エラー", str(e))
+            # ctxがコミットされていない（失敗前に登録された分もロールバックされる）ため、
+            # 成功していたファイル分だけメモリのmetaが先行してしまっている。ディスクの
+            # 状態（＝失敗前の状態）に合わせてプロジェクトを開き直し、メモリを作り直す
+            self._open_project(self.project_folder)
             return
 
-        # インポートは常にアンロード状態で完了する（§11.3）。3Dビューには何も出ない
-        ps.save_project_json(self.project_folder, self.store.meta)
         progress.close()
 
         self._refresh_source_panel()
@@ -376,6 +444,74 @@ class MistApp(QMainWindow):
         self.panel.set_status(
             f"プロジェクトを保存しました（{len(self.store.meta.trees)} 個体）"
         )
+
+    def _on_repair_requested(self):
+        """「Verify / Repair」ボタン → 明示的な検証・リペア操作（§7.6）。
+
+        軽量検証だけでなく不変条件5・8（全点の相互照合）も含めた深い検証を行い、
+        不整合があれば「assignment.npyを真とする」「Trees/を真とする」のどちらでリペア
+        するかをユーザーに選ばせる（自動判定はしない）。リペアはディスクを直接書き換える
+        純粋なファイル操作なので、実行後はプロジェクトを開き直してメモリを同期する。
+        """
+        if self.project_folder is None:
+            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
+            return
+        if self.store.has_unsaved_changes():
+            QMessageBox.warning(
+                self, "未保存の変更があります",
+                "検証・リペアの前に保存するか、プロジェクトを開き直して未保存の変更を"
+                "破棄してください。"
+            )
+            return
+
+        dlg = self._show_busy("検証中...")
+        try:
+            result = ps.validate_project(self.project_folder, self.store.meta, deep=True)
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", str(e))
+            return
+        dlg.close()
+
+        if result.ok:
+            QMessageBox.information(self, "検証・リペア", "不整合は見つかりませんでした。")
+            return
+
+        choice = QMessageBox(self)
+        choice.setIcon(QMessageBox.Warning)
+        choice.setWindowTitle("プロジェクトの不整合が見つかりました")
+        choice.setText(
+            self._format_validation_issues(result.issues, limit=20) +
+            "\n\nどちらを正としてリペアしますか？この操作は元に戻せません。"
+        )
+        btn_assignment = choice.addButton("assignment.npyを正とする", QMessageBox.AcceptRole)
+        btn_trees = choice.addButton("Trees/を正とする", QMessageBox.AcceptRole)
+        choice.addButton("キャンセル", QMessageBox.RejectRole)
+        choice.exec_()
+        clicked = choice.clickedButton()
+        if clicked not in (btn_assignment, btn_trees):
+            return
+
+        dlg = self._show_busy("リペア中...")
+        try:
+            if clicked is btn_assignment:
+                ps.repair_trees_from_assignment(self.project_folder, self.store.meta)
+            else:
+                ps.repair_assignment_from_trees(self.project_folder, self.store.meta)
+        except ps.RepairConflictError as e:
+            dlg.close()
+            QMessageBox.critical(self, "リペアできませんでした", str(e))
+            return
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", str(e))
+            return
+        dlg.close()
+
+        QMessageBox.information(
+            self, "リペア完了", "リペアが完了しました。プロジェクトを開き直します。"
+        )
+        self._open_project(self.project_folder)
 
     def _on_export_points(self):
         """ロード状態と無関係に、プロジェクトフォルダのnpyから直接読んで出力する。

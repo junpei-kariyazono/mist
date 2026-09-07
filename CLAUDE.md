@@ -1,13 +1,5 @@
 # CLAUDE.md
 
-> **注意**: このファイルは「点群の遅延ロード化」アップデートの作業中の状態を
-> 記述している。フェーズ 3（プロジェクトパネル / ロード・アンロードUI / 高さクリップの
-> 範囲変更）、フェーズ 4（clipのboolマスク化 / 投影経路の統合）まで反映済みで、
-> フェーズ 5（一括コミット / 検証・リペア）は未着手のため、
-> 該当箇所は「あるべき姿」ではなく「今のコード」を書いている。
-> **あるべき仕様は必ず `docs/data_structure.md` を見ること。**
-> 本ファイルは「現状のコードがどうなっているか」を知る目的にのみ使う。
-
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## What this is
@@ -48,8 +40,11 @@ core/
                   which never materialises the whole cloud in RAM (docs §11.3)
   project_store.py - the only module that reads/writes the project folder (project.json
                   json_version:2 + Sources/NNNN/*.npy + Trees/NNNN/*.npy). Every write goes
-                  through "temp file → fsync → os.replace" (docs §7.3). Also holds
-                  import_las_to_npy and the invariant validators (validate_light/deep)
+                  through "temp file → fsync → os.replace" (docs §7.3), optionally deferred
+                  into a CommitContext (see "Multi-file commit (manifest)") so several files
+                  land in one atomic step. Also holds import_las_to_npy, the invariant
+                  validators (validate_light/deep), summary recomputation, and the two repair
+                  directions (see "Validation and repair")
   tree_store.py - TreeStore: the in-memory model — two disjoint point pools (unclassified
                   per source / classified per individual), their visibility & clip state,
                   and the pending edits to be written back on save
@@ -59,11 +54,13 @@ core/
                   the pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
-             plus a "ビュー操作" group with the "Set Center" pivot button — it relabels to
-             "Set Pivot" once reset — and an "Identify Point" button below it, see
+             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS /
+             Verify / Repair, plus a "ビュー操作" group with the "Set Center" pivot button — it
+             relabels to "Set Pivot" once reset — and an "Identify Point" button below it, see
              "所属確認 (Identify)"). "Export LAS" opens `ExportSelectionDialog` via
-             `sig_export_las` → `MistApp._on_export_points` (see "Export").
+             `sig_export_las` → `MistApp._on_export_points` (see "Export"). "Verify / Repair"
+             emits `sig_repair_requested` → `MistApp._on_repair_requested` (see "Validation
+             and repair").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
              layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Hide / Invert,
              Undo / Reset, Create Tree. "Hide" emits sig_hide_selected (hide the selected points)
@@ -176,36 +173,104 @@ A project folder has this layout (json_version: 2, docs/data_structure.md §2–
 
 `core/project_store.py` is the only module that touches this layout. Every write is
 "temp file → fsync → `os.replace`"; nothing is overwritten in place and `mmap_mode="r+"` is never
-used for writing (docs §7.2/§7.3). `mmap_mode="r"` *is* used for reads. **Colors and view_state
-(visibility/lock/clip) are still not persisted** — they are reassigned from `PALETTE_COLORS` and
-default flags on every open (docs §3.2).
+used for writing (docs §7.2/§7.3). `mmap_mode="r"` *is* used for reads. A write that needs to land
+together with other writes goes through a `CommitContext` instead of replacing immediately (see
+"Multi-file commit (manifest)"). **Colors and view_state (visibility/lock/clip) are still not
+persisted** — they are reassigned from `PALETTE_COLORS` and default flags on every open (docs §3.2).
 
 **Old-format projects are not supported.** `load_project_json` raises
 `UnsupportedProjectVersionError` when `json_version` is missing or unknown, and
 `_open_project` shows an error dialog and aborts (docs §9). There is no migration path.
 
 - "Open Project" → `MistApp._on_open_project` picks/creates a folder and calls
-  `_open_project(folder)` → `TreeStore.open(folder)`, which reads `project.json` only (or creates
-  an empty one for a fresh folder). **No point data is read and nothing is loaded** — the lists
-  fill from the json cache and the 3D view stays empty until something is loaded.
-- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then for each file calls
-  `project_store.import_las_to_npy(path, Sources/NNNN/)`, which streams laspy chunks straight into
-  an `open_memmap`-allocated `xyz.npy` (peak RAM = one chunk) and writes a zeroed `assignment.npy`.
-  `TreeStore.add_source(name, n_points, bbox)` registers it in `meta` and `project.json` is
-  rewritten. **The import always finishes unloaded** (docs §11.3) — the new row appears in the
-  list, nothing appears in the 3D view.
-- "Save Project" → `MistApp._on_save_project` → `TreeStore.save()`, in the order npy → json
-  (docs §7.3):
-  1. every `tid` in `dirty_trees` → `save_tree_arrays` rewrites all three files wholesale
+  `_open_project(folder)` → `TreeStore.open(folder)`. `TreeStore.open` first calls
+  `project_store.recover_commit(folder)` to finish or discard any interrupted save/import (see
+  "Multi-file commit (manifest)"), then reads `project.json` only (or creates an empty one for a
+  fresh folder). **No point data is read and nothing is loaded** — the lists fill from the json
+  cache and the 3D view stays empty until something is loaded. `_open_project` then runs
+  `MistApp._verify_project_on_open` (see "Validation and repair") before refreshing the panels.
+- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then opens one
+  `CommitContext` for the whole batch and for each file calls
+  `project_store.import_las_to_npy(path, Sources/NNNN/, ctx=ctx)`, which streams laspy chunks
+  straight into an `open_memmap`-allocated tmp file (peak RAM = one chunk) and stages a zeroed
+  `assignment.npy` in the same context. `TreeStore.add_source(name, n_points, bbox)` registers
+  each file in `meta`; `save_project_json(..., ctx=ctx)` and a single `commit(ctx)` land the whole
+  batch (all files' npy + `project.json`) atomically. **The import always finishes unloaded**
+  (docs §11.3) — the new rows appear in the list, nothing appears in the 3D view. If any file
+  fails, nothing in the batch is committed and `_open_project` re-opens the folder to resync memory
+  with the (unchanged) disk state.
+- "Save Project" → `MistApp._on_save_project` → `TreeStore.save()`, which opens one
+  `CommitContext` and stages every write into it, still in npy-before-json order (docs §7.3):
+  1. every `tid` in `dirty_trees` → `save_tree_arrays(..., ctx=ctx)` stages all three files wholesale
      (an individual is only ever edited while loaded, so memory holds all of its points, docs §7.1)
   2. every source in `pending` → read `assignment.npy`, scatter the recorded
-     `(local_id array, tree_id)` edits into it, write it back atomically; `n_assigned` is
-     recomputed. **This works for sources that are not loaded** (docs §7.2)
-  3. `save_project_json`, then `pending` / `dirty_trees` are cleared
+     `(local_id array, tree_id)` edits into it, stage it via `save_source_assignment(..., ctx=ctx)`;
+     `n_assigned` is recomputed. **This works for sources that are not loaded** (docs §7.2)
+  3. `save_project_json(..., ctx=ctx)`, then a single `commit(ctx)` lands everything atomically,
+     and `pending` / `dirty_trees` are cleared
 
   Renaming an individual writes `project.json` immediately **only when there are no unsaved
   changes**; otherwise the new name rides along with the next save, so the json summary can never
   get ahead of the npy files.
+
+### Multi-file commit (manifest, docs §7.4)
+
+A single save or import touches several files at once (each dirty tree's 3 files, each pending
+source's `assignment.npy`, `project.json`), but `os.replace` is only atomic per file. Instead of
+replacing each file as it's written, `project_store.CommitContext` collects `(tmp, final)` pairs
+and `commit(ctx)` lands all of them behind **one** atomic step:
+
+1. every write staged into the context (`_atomic_save_npy`/`_atomic_write_bytes` called with
+   `ctx=...`) writes its tmp file under `<project_folder>/.commit/` and fsyncs it, without touching
+   its final path yet — this also means a brand-new directory (e.g. a fresh `Sources/NNNN/`) is
+   never created before the commit, so an interrupted import leaves no orphan directory (docs §11.3)
+2. `commit(ctx)` writes `.commit/manifest.json` (the pair list) to a tmp file, fsyncs it, then
+   `os.replace`s it into place — **this single replace is the commit point**
+3. every pair is then replaced in turn via `_replace_with_retry` (a short retry loop, since
+   `os.replace` can fail on Windows if another process has the file open), and `.commit/` is removed
+
+`TreeStore.open` calls `project_store.recover_commit(folder)` before anything else, which is
+idempotent and handles both interrupted cases: if `.commit/` exists but `manifest.json` doesn't,
+the whole directory is discarded (**rollback** — nothing was committed); if `manifest.json` exists,
+its pairs are replayed (**roll-forward** — replacing a pair is skipped if its tmp file is already
+gone, so re-running a partially-applied manifest finishes it safely). Either way `TreeStore.save()`
+and a batched `import_las_to_npy` end up all-or-nothing across a crash.
+
+Every `_atomic_*`/`save_*`/`import_las_to_npy` function takes an optional `ctx: CommitContext`;
+passing `None` (the default) keeps the old immediate "temp file → replace" behavior, which is what
+the standalone helpers (`repair_*`, ad-hoc scripts, tests) still use when they don't need to bundle
+several writes together.
+
+### Validation and repair (docs §5, §7.6)
+
+`project.json`'s `n_points`/`n_assigned`/`sources` map/`bbox` are caches, always safely
+regenerable from the npy files (docs §4); `Sources/*/assignment.npy` and `Trees/*/` are each other's
+source of truth and can rebuild one another, but only one direction can be trusted at a time.
+
+- **`project_store.validate_light(folder, meta)`** checks invariants 1–4, 6, 9, 10 — json-summary
+  vs. npy-length comparisons and small-array scans only, no `xyz.npy` reads. Each `ValidationIssue`
+  carries `fixable_by_summary`: `True` when the npy files agree with each other and only the json
+  cache is stale (invariants 1–4, when the underlying arrays' lengths already match each other);
+  `False` when the npy data itself is inconsistent (invariants 6, 9, 10, or a length mismatch
+  between sibling npy files). `validate_deep` additionally checks invariants 5 and 8 (full
+  cross-reference against every `Sources/*/assignment.npy` and `xyz.npy`) — expensive, so it only
+  runs when explicitly requested.
+- `MistApp._verify_project_on_open` runs `validate_light` after every `_open_project`. If every
+  issue is `fixable_by_summary`, it silently calls `project_store.recompute_summary` and re-saves
+  `project.json` (status bar gets a one-line note); if any issue is not, it leaves the data alone
+  and shows a warning dialog pointing at "Verify / Repair" — **nothing is auto-repaired** when the
+  npy data itself is inconsistent.
+- "Verify / Repair" (`LeftPanel.sig_repair_requested` → `MistApp._on_repair_requested`) runs
+  `validate_project(..., deep=True)`, and if it finds issues, asks the user to pick a direction:
+  `repair_trees_from_assignment` (assignment.npy is truth — rebuilds every `Trees/<tid>/`, using
+  `recovered_<tid>` as the name for any tree_id that only appears in the npy) or
+  `repair_assignment_from_trees` (Trees/ is truth — rebuilds every `Sources/<sid>/assignment.npy`
+  from scratch). Both stage everything into one `CommitContext` and commit atomically.
+  `repair_assignment_from_trees` refuses to write anything and raises `RepairConflictError` if two
+  individuals claim the same `(source_id, local_id)` — that can't be resolved automatically.
+  Repair is a pure disk operation (like Export), so `_on_repair_requested` re-opens the project
+  afterward to resync memory with the repaired disk state, and it refuses to run while
+  `TreeStore.has_unsaved_changes()` is true.
 
 ### Data model
 
@@ -506,7 +571,7 @@ frozen:
   needs one — it only reads `project.json`.
 - `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
   used by polygon-selection projection, Hide clipping, Undo/Reset, Create Tree, load/unload,
-  Save and Export.
+  Save, Export, and Verify/Repair.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
 `dlg.close()` when done.
