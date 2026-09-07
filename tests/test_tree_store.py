@@ -3,13 +3,17 @@ test_tree_store.py
 ==================
 core/tree_store.py（2プール構成のメモリモデル、docs/data_structure.md §6）のテスト。
 
+メモリモデルは v2 から変更されておらず、永続層だけが `docs/data_structure_v3.md`
+（世代つきの参照方式）に置き換わっている。
+
 GUIには一切依存しない。tests/conftest.py の `built_project` フィクスチャが用意する
 合成プロジェクト（2ソース・2個体）をディスクから開いて検証する。
 
 検証の柱:
 - 未分類プールから個体を作る … 両プールの点数と pending / dirty_trees の内容
 - 個体の点を別個体へ移す     … 由来ソースが一度もロードされていなくても成立すること
-- 保存 → 読み直し            … project_store と結合したラウンドトリップ
+- 保存 → 読み直し            … project_store と結合したラウンドトリップ（v3 §5.2）
+- 世代                       … 保存が1世代を作り、dirtyでないオブジェクトを書かないこと
 - 不変条件11                 … 2つのプールが点として交わらない（§5）
 """
 
@@ -18,8 +22,36 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import laspy
+
 from core import project_store as ps
-from core.tree_store import POOL_SOURCE, POOL_TREE, TreeStore, layer_id
+from core.tree_store import (
+    POOL_SOURCE, POOL_TREE, TreeStore, layer_id,
+    ProjectPointerMissingError, ProjectRefsMissingError,
+)
+
+
+def _data_file_set(folder) -> set[tuple[str, ...]]:
+    """data/ 配下のファイルを (Sources|Trees, id, rev, filename) の集合として返す。
+
+    「dirtyでないオブジェクトのファイルが書かれていない」ことを、増えたファイルの
+    差分として確認するために使う。
+    """
+    data_dir = folder / ps.DATA_DIRNAME
+    if not data_dir.is_dir():
+        return set()
+    return {p.relative_to(data_dir).parts for p in data_dir.rglob("*") if p.is_file()}
+
+
+def _write_las_file(path, xyz: np.ndarray):
+    """テスト用の小さなLASファイルを書く。"""
+    header = laspy.LasHeader(point_format=3, version="1.2")
+    header.offsets = xyz.min(axis=0)
+    header.scales = [0.001, 0.001, 0.001]
+    las = laspy.LasData(header)
+    las.x, las.y, las.z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+    las.write(str(path))
+    return path
 
 
 def _pool_point_ids(store: TreeStore) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
@@ -64,7 +96,12 @@ def test_open_creates_new_project(tmp_path):
     store = TreeStore.open(folder)
     assert store.meta.sources == {} and store.meta.trees == {}
     assert (folder / "project.json").exists()
-    assert ps.load_project_json(folder).json_version == ps.PROJECT_JSON_VERSION
+    pointer = ps.load_pointer(folder)
+    assert pointer.json_version == ps.PROJECT_JSON_VERSION
+    # 最初の世代が作られ、ポインタがそれを指している（1つ前は無い）
+    assert pointer.rev == store.meta.rev
+    assert pointer.prev_rev is None
+    assert (folder / ps.REVS_DIRNAME / f"{store.meta.rev}.json").exists()
 
 
 def test_open_loads_nothing(built_project):
@@ -258,17 +295,17 @@ def test_save_roundtrip(built_project):
     store.save()
     assert not store.has_unsaved_changes()
 
-    # ディスク側: Trees/<tid>/ の3ファイル
-    xyz, sid_arr, lid_arr = ps.load_tree_arrays(folder, tree_id)
+    # ディスク側: data/Trees/<tid>/<ref>/ の3ファイル
+    xyz, sid_arr, lid_arr = ps.load_tree_arrays(folder, store.meta, tree_id)
     assert len(xyz) == 3
     assert {(int(s), int(l)) for s, l in zip(sid_arr, lid_arr)} == expected
     # 並びはsource_id昇順に整えられるので、集合として一致することを確認する
     assert sorted(map(tuple, xyz.tolist())) == sorted(map(tuple, xyz_before.tolist()))
 
-    # ディスク側: Sources/<sid>/assignment.npy が新しい個体IDになっている
+    # ディスク側: 新しい版の assignment.npy が新しい個体IDになっている
     for sid, local_id in expected:
-        assert ps.load_source_assignment(folder, sid)[local_id] == tree_id
-    # xyz.npy は不変（§4）
+        assert ps.load_source_assignment(folder, store.meta, sid)[local_id] == tree_id
+    # raw/ の xyz.npy は不変（v3 §2.1）
     assert np.array_equal(ps.load_source_xyz(folder, 1), built_project.source_xyz[1])
 
     # 読み直し: 名前・点数・未分類%が一致する
@@ -288,7 +325,8 @@ def test_save_roundtrip(built_project):
     reopened.load_source(1)
     reopened.load_source(2)
     assert_pools_disjoint(reopened)
-    assert ps.validate_project(folder, reopened.meta, deep=True).ok
+    # 目録が参照するファイルはすべて実在する（不変条件12、v3 §6.2）
+    assert ps.check_refs(folder, reopened.meta) == []
 
 
 def test_save_roundtrip_tree_to_tree(built_project):
@@ -304,28 +342,33 @@ def test_save_roundtrip_tree_to_tree(built_project):
     store.save()
 
     for sid, local_id in moved:
-        assert ps.load_source_assignment(folder, sid)[local_id] == tree_id
+        assert ps.load_source_assignment(folder, store.meta, sid)[local_id] == tree_id
     # 奪われた側も書き直されている
-    _, sid_arr, lid_arr = ps.load_tree_arrays(folder, 1)
+    _, sid_arr, lid_arr = ps.load_tree_arrays(folder, store.meta, 1)
     assert {(int(s), int(l)) for s, l in zip(sid_arr, lid_arr)} & moved == set()
-    assert ps.validate_project(folder, TreeStore.open(folder).meta, deep=True).ok
+    assert ps.check_refs(folder, TreeStore.open(folder).meta) == []
 
 
-def test_save_interrupted_before_commit_point_reverts_everything(built_project, monkeypatch):
-    """§7.4: save()がコミット点(manifest.jsonの置換)より前で中断すると、保存は
-    一切反映されない（全部戻る）。TreeStore.saveの全書き込みが1つのCommitContextに
-    まとまっていることの確認でもある。"""
+def test_save_interrupted_before_commit_point_changes_nothing(built_project, monkeypatch):
+    """コミット点（project.jsonの置換）より前で中断すると、ディスクの状態は変わらない
+    （v3 §5.2）。
+
+    v3の保存は既存のファイルに一切触れないので、中断しても中間状態は生まれない。
+    書きかけの版はどちらの目録にも載らない孤児として残るだけで、次のゴミ回収で消える。
+    ロールフォワード / ロールバックの復旧処理は不要になった（§9.1）。
+    """
     folder = built_project.folder
     store = TreeStore.open(folder)
     store.load_source(1)
     local_id = int(store.loaded_sources[1].local_id[0])
     tree_id = store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
 
+    pointer_before = (folder / ps.PROJECT_JSON_NAME).read_bytes()
     original_replace = ps.os.replace
 
     def flaky_replace(src, dst, *a, **k):
-        if str(dst).endswith(ps.MANIFEST_NAME):
-            raise RuntimeError("simulated crash before commit point")
+        if str(dst).endswith(ps.PROJECT_JSON_NAME):
+            raise RuntimeError("simulated crash at the commit point")
         return original_replace(src, dst, *a, **k)
 
     monkeypatch.setattr(ps.os, "replace", flaky_replace)
@@ -333,48 +376,242 @@ def test_save_interrupted_before_commit_point_reverts_everything(built_project, 
         store.save()
     monkeypatch.undo()
 
-    assert (folder / ps.COMMIT_DIRNAME).exists()
-    assert not (folder / ps.COMMIT_DIRNAME / ps.MANIFEST_NAME).exists()
+    # ポインタは元のまま。未保存の変更も残っている（保存は完了していない）
+    assert (folder / ps.PROJECT_JSON_NAME).read_bytes() == pointer_before
+    assert store.has_unsaved_changes()
 
-    # 開き直すとrecover_commitがロールバックし、保存前と同じ状態のまま
+    # 開き直すと保存前と同じ状態。書きかけの版はゴミ回収で消える
     reopened = TreeStore.open(folder)
-    assert not (folder / ps.COMMIT_DIRNAME).exists()
+    assert reopened.meta.rev == built_project.meta.rev
     assert tree_id not in reopened.meta.trees
-    assert ps.load_source_assignment(folder, 1)[local_id] == 0
+    assert ps.load_source_assignment(folder, reopened.meta, 1)[local_id] == 0
+    assert not (folder / ps.DATA_DIRNAME / ps.TREES_DIRNAME / f"{tree_id:04d}").exists()
 
 
-def test_save_interrupted_after_commit_point_completes_on_reopen(built_project, monkeypatch):
-    """§7.4: コミット点(manifest.json置換)の後で中断しても、次に開いたときに
-    ロールフォワードで完了する（全部進む）。"""
+def test_save_creates_one_generation_and_writes_only_dirty_objects(built_project):
+    """保存は1つの世代を作り、dirtyでないオブジェクトのファイルは1バイトも書かない
+    （v3 §5.2 / §5.5）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+    store.load_source(1)
+    # ソース1と、そこから作る新しい個体だけがdirtyになる。個体1・2とソース2は触らない
+    tree_id = store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
+    assert store.dirty_trees == {tree_id}
+    assert set(store.pending) == {1}
+
+    files_before = _data_file_set(folder)
+    assert store.save() is True
+
+    # 1世代だけ増え、ポインタが指す先も1つ進んでいる
+    assert store.meta.rev != old_rev
+    assert store.meta.parent == old_rev
+    pointer = ps.load_pointer(folder)
+    assert (pointer.rev, pointer.prev_rev) == (store.meta.rev, old_rev)
+
+    # 書かれたのは dirty なオブジェクトの版だけ
+    new_files = _data_file_set(folder) - files_before
+    assert new_files == {
+        (ps.SOURCES_DIRNAME, "0001", store.meta.rev, "assignment.npy"),
+        (ps.TREES_DIRNAME, f"{tree_id:04d}", store.meta.rev, "xyz.npy"),
+        (ps.TREES_DIRNAME, f"{tree_id:04d}", store.meta.rev, "source_id.npy"),
+        (ps.TREES_DIRNAME, f"{tree_id:04d}", store.meta.rev, "local_id.npy"),
+    }
+    # 触れなかったオブジェクトは前の世代のrefをそのまま参照し続ける（§4.4）
+    assert store.meta.sources[2].ref == old_rev
+    assert store.meta.trees[1].ref == old_rev
+    assert store.meta.trees[2].ref == old_rev
+    assert store.meta.sources[1].ref == store.meta.rev
+
+
+def test_save_without_changes_creates_no_generation(built_project):
+    """pendingもdirty_treesも空なら、保存は何も書かない（v3 §5.2）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    rev_before = store.meta.rev
+    pointer_before = (folder / ps.PROJECT_JSON_NAME).read_bytes()
+    revs_before = {p.name for p in (folder / ps.REVS_DIRNAME).iterdir()}
+
+    assert store.save() is False
+
+    assert store.meta.rev == rev_before
+    assert (folder / ps.PROJECT_JSON_NAME).read_bytes() == pointer_before
+    assert {p.name for p in (folder / ps.REVS_DIRNAME).iterdir()} == revs_before
+
+
+def test_repeated_saves_keep_only_two_generations(built_project):
+    """3回保存しても、各オブジェクトのディレクトリに版は2つまでしか残らない（v3 §5.4）。"""
     folder = built_project.folder
     store = TreeStore.open(folder)
     store.load_source(1)
-    local_id = int(store.loaded_sources[1].local_id[0])
-    tree_id = store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
-
-    original_replace = ps.os.replace
-    pair_replace_calls = {"n": 0}
-
-    def flaky_replace(src, dst, *a, **k):
-        if str(dst).endswith(ps.MANIFEST_NAME):
-            return original_replace(src, dst, *a, **k)  # コミット点自体は成功させる
-        pair_replace_calls["n"] += 1
-        if pair_replace_calls["n"] == 1:
-            raise RuntimeError("simulated crash mid roll-forward")
-        return original_replace(src, dst, *a, **k)
-
-    monkeypatch.setattr(ps.os, "replace", flaky_replace)
-    with pytest.raises(RuntimeError):
+    revs = []
+    for i in range(3):
+        store.create_tree(f"t{i}", {(POOL_SOURCE, 1): np.array([0])})
         store.save()
-    monkeypatch.undo()
+        revs.append(store.meta.rev)
 
-    # コミット点は通過済み: manifest.jsonが残っている
-    assert (folder / ps.COMMIT_DIRNAME / ps.MANIFEST_NAME).exists()
+    # 目録は現在と1つ前の2つだけ
+    kept = {p.stem for p in (folder / ps.REVS_DIRNAME).iterdir()}
+    assert kept == {revs[-1], revs[-2]}
 
-    reopened = TreeStore.open(folder)  # 内部のrecover_commitがロールフォワードする
-    assert not (folder / ps.COMMIT_DIRNAME).exists()
-    assert tree_id in reopened.meta.trees
-    assert ps.load_source_assignment(folder, 1)[local_id] == tree_id
+    # ソース1のassignmentも2版だけ（毎回pendingに載るので毎回新しい版が増える）
+    source_versions = {d.name for d in
+                       (folder / ps.DATA_DIRNAME / ps.SOURCES_DIRNAME / "0001").iterdir()}
+    assert source_versions == {revs[-1], revs[-2]}
+
+    # 参照が壊れていないこと
+    assert ps.check_refs(folder, TreeStore.open(folder).meta) == []
+
+
+def test_edit_tree_of_an_unloaded_source_survives_a_reopen(built_project):
+    """未ロードのソースに属する個体を編集 → 保存 → 読み直し → そのソースをロードしても、
+    移した点は未分類プールに現れない（v3 §5.2 手順3 / §10.3）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_tree(1)          # ソースは一度もロードしない
+    assert store.loaded_sources == {}
+
+    rows = np.array([0, 1])
+    pool = store.loaded_trees[1]
+    moved = {(int(s), int(l)) for s, l in zip(pool.source_id[rows], pool.local_id[rows])}
+    tree_id = store.create_tree("moved", {(POOL_TREE, 1): rows})
+    store.save()
+
+    reopened = TreeStore.open(folder)
+    for sid in {sid for sid, _ in moved}:
+        reopened.load_source(sid)
+    reopened.load_tree(tree_id)
+
+    unclassified, classified = _pool_point_ids(reopened)
+    assert moved & unclassified == set()   # 未分類プールに再出現していない
+    assert moved <= classified             # 新しい個体側にいる
+    assert_pools_disjoint(reopened)
+
+
+def test_open_with_prev_rev_after_a_broken_reference(built_project):
+    """目録の参照先が欠けていると開けないが、1つ前の世代でなら開ける（v3 §6.1 手順4）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    prev_rev = store.meta.rev
+    store.load_source(1)
+    tree_id = store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
+    store.save()
+    current_rev = store.meta.rev
+
+    # 現在の世代が参照する個体のファイルを1つ失う
+    broken = ps.tree_dir(folder, store.meta, tree_id) / "local_id.npy"
+    broken.unlink()
+
+    with pytest.raises(ProjectRefsMissingError) as e:
+        TreeStore.open(folder)
+    assert e.value.rev == current_rev
+    assert e.value.prev_rev == prev_rev
+    assert str(broken) in e.value.missing
+
+    # 1つ前の世代でなら開ける（保存前の状態）
+    recovered = TreeStore.open(folder, prev_rev)
+    assert recovered.meta.rev == prev_rev
+    assert tree_id not in recovered.meta.trees
+    assert ps.check_refs(folder, recovered.meta) == []
+
+
+def test_open_without_pointer_reports_the_latest_rev(built_project):
+    """project.jsonを失うと、再構成に使うrev IDを添えて例外になる（v3 §6.3）。
+
+    自動では書き込まない。再生成の可否は呼び出し側（GUI）がユーザーに確認する。
+    """
+    folder = built_project.folder
+    (folder / ps.PROJECT_JSON_NAME).unlink()
+
+    with pytest.raises(ProjectPointerMissingError) as e:
+        TreeStore.open(folder)
+    assert e.value.latest_rev == built_project.meta.rev
+    assert not (folder / ps.PROJECT_JSON_NAME).exists()  # 勝手に書かない
+
+    # 指定して開けば復旧できる
+    assert TreeStore.open(folder, e.value.latest_rev).meta.rev == built_project.meta.rev
+
+
+def test_open_with_a_corrupt_pointer_reports_the_latest_rev(built_project):
+    """project.jsonが壊れている場合も、無い場合と同じ再構成の経路に乗る（v3 §6.1 手順1）。"""
+    folder = built_project.folder
+    (folder / ps.PROJECT_JSON_NAME).write_text("{ this is not json", encoding="utf-8")
+
+    with pytest.raises(ProjectPointerMissingError) as e:
+        TreeStore.open(folder)
+    assert e.value.latest_rev == built_project.meta.rev
+
+
+def test_open_with_a_pointer_to_a_missing_catalog_reports_the_latest_rev(built_project):
+    """ポインタが指す目録が失われていても、残っている目録から再構成できる（v3 §6.3）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
+    store.save()
+    prev_rev = store.meta.parent
+
+    (folder / ps.REVS_DIRNAME / f"{store.meta.rev}.json").unlink()
+
+    with pytest.raises(ProjectPointerMissingError) as e:
+        TreeStore.open(folder)
+    assert e.value.latest_rev == prev_rev  # 残っている中で連番が最大のもの
+
+
+def test_open_still_rejects_a_legacy_pointer_even_with_revs_present(built_project):
+    """旧形式は再生成の対象にしない。必ずUnsupportedProjectVersionErrorで中止する（§8）。"""
+    folder = built_project.folder
+    (folder / ps.PROJECT_JSON_NAME).write_text(
+        '{"json_version": 2, "sources": {}, "trees": {}}', encoding="utf-8")
+
+    with pytest.raises(ps.UnsupportedProjectVersionError):
+        TreeStore.open(folder)
+
+
+def test_import_las_files_makes_one_generation(built_project, tmp_path):
+    """複数ファイルの一括インポートは、まとめて1つの世代になる（v3 §10.1）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+
+    paths = [_write_las_file(tmp_path / f"in{i}.las", np.full((4, 3), float(i + 1)))
+             for i in range(2)]
+    added = store.import_las_files(paths)
+
+    assert added == [3, 4]
+    assert store.meta.next_source_id == 5
+    # 世代は1つしか増えない
+    assert store.meta.parent == old_rev
+    imported_refs = {e.ref for sid, e in store.meta.sources.items() if sid in added}
+    assert imported_refs == {store.meta.rev}
+    # インポートは常にアンロード状態で完了する（§10.1）
+    assert store.loaded_sources == {}
+
+    reopened = TreeStore.open(folder)
+    assert set(reopened.meta.sources) == {1, 2, 3, 4}
+    assert ps.check_refs(folder, reopened.meta) == []
+
+
+def test_import_las_files_rolls_back_memory_on_failure(built_project, tmp_path):
+    """途中で失敗したインポートは、ディスクにもメモリにも残らない（v3 §10.1）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+
+    good = _write_las_file(tmp_path / "good.las", np.full((4, 3), 1.0))
+    missing = tmp_path / "nope.las"
+
+    with pytest.raises(FileNotFoundError):
+        store.import_las_files([good, missing])
+
+    assert set(store.meta.sources) == {1, 2}
+    assert store.meta.next_source_id == 3
+    assert store.meta.rev == old_rev
+    assert ps.load_pointer(folder).rev == old_rev
+
+    # やり直せる（1本目のsidは同じ3が再発行され、残骸は回収される）
+    added = store.import_las_files([good])
+    assert added == [3]
 
 
 def test_load_source_applies_pending(built_project):
@@ -424,7 +661,7 @@ def test_unloaded_source_keeps_pending(built_project):
     store.unload_source(1)
     assert store.pending  # pendingはプールと独立に残る
     store.save()
-    assert ps.load_source_assignment(folder, 1)[local_id] == tree_id
+    assert ps.load_source_assignment(folder, store.meta, 1)[local_id] == tree_id
 
 
 # ──────────────────────────────────────
@@ -569,17 +806,50 @@ def test_loaded_bbox_combines_only_loaded_pools(built_project):
 def test_add_source_registers_without_loading(built_project):
     """インポートは常にアンロード状態で完了する（§11.3）。"""
     store = TreeStore.open(built_project.folder)
-    source_id = store.add_source("c.las", 100, ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)))
+    source_id = store.add_source("c.las", 100, ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+                                ref=store.meta.rev)
     assert source_id == 3 and store.meta.next_source_id == 4
     assert store.meta.sources[source_id].n_assigned == 0
     assert store.loaded_sources == {}
     assert store.unclassified_percent()[source_id] == pytest.approx(100.0)
 
 
-def test_rename_tree_touches_only_meta(built_project):
-    store = TreeStore.open(built_project.folder)
-    store.rename_tree(1, "renamed")
+def test_rename_tree_commits_a_catalog_only_generation(built_project):
+    """未保存の変更が無いリネームは、その場で目録だけの新しい世代を作る（v3 §5.6）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+    data_before = _data_file_set(folder)
+
+    assert store.rename_tree(1, "renamed") is True
     assert store.tree_names[1] == "renamed"
-    assert not store.has_unsaved_changes()  # npyは書き直さない（§7.5）
-    ps.save_project_json(built_project.folder, store.meta)
-    assert TreeStore.open(built_project.folder).tree_names[1] == "renamed"
+    assert not store.has_unsaved_changes()  # npyは書き直さない（§5.6）
+
+    # 新しい世代になっているが、データファイルは1バイトも増えていない
+    assert store.meta.rev != old_rev
+    assert store.meta.parent == old_rev
+    assert _data_file_set(folder) == data_before
+    # すべてのオブジェクトのrefは前の世代から引き継がれている
+    assert {e.ref for e in store.meta.sources.values()} == {old_rev}
+    assert {e.ref for e in store.meta.trees.values()} == {old_rev}
+
+    assert TreeStore.open(folder).tree_names[1] == "renamed"
+
+
+def test_rename_tree_rides_along_with_the_next_save_when_dirty(built_project):
+    """未保存の変更があるリネームは世代を作らず、次の保存に相乗りする（v3 §5.6）。
+
+    目録のサマリがnpyより先に進むのを防ぐため。
+    """
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    store.create_tree("t", {(POOL_SOURCE, 1): np.array([0])})
+    rev_before = store.meta.rev
+
+    assert store.rename_tree(1, "renamed") is False
+    assert store.meta.rev == rev_before  # 世代は増えていない
+    assert TreeStore.open(folder).tree_names[1] == "tree_001"  # ディスクはまだ旧名
+
+    store.save()
+    assert TreeStore.open(folder).tree_names[1] == "renamed"

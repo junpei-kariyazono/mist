@@ -1,82 +1,74 @@
 """
 project_store.py
-=================
-新しいプロジェクト永続層（`docs/data_structure.md` json_version: 2）。
+================
+プロジェクト永続層（`docs/data_structure_v3.md` json_version: 3）。
 
-`core/tree_store.py`（メモリモデル）と `main.py` がこのモジュールを通してのみ
-プロジェクトフォルダを読み書きする。旧形式（`.npz` ベース）を読む経路は持たない（§9）。
+世代（rev）つきの参照方式。**プロジェクトフォルダを読み書きする唯一のモジュール**であり、
+パス解決（§4.3）もここに集約する。旧 v2 の永続層（マニフェスト方式の一括コミット、
+検証とリペア）は §9 のとおり削除済みで、互換コードも移行スクリプトも持たない（§8）。
 
-ディレクトリ構造（docs/data_structure.md §2）:
+ディレクトリ構造（docs/data_structure_v3.md §2）:
 ──────────────────────────────────────
 <project_folder>/
-├── project.json                     - json_version: 2 のプロジェクトメタデータ
-├── Sources/
-│   └── 0001/                        - ゼロ埋め4桁のsource_id（表示名はproject.jsonのみが持つ）
-│       ├── xyz.npy                  - (N,3) float64  不変（インポート時に確定）
-│       └── assignment.npy           - (N,)  int32    0=未分類, n>0=個体n
-└── Trees/
-    └── 0001/                        - ゼロ埋め4桁のtree_id
-        ├── xyz.npy                  - (M,3) float64  Sourcesからのコピー（キャッシュ）
-        ├── source_id.npy            - (M,)  uint16   各点の由来ソースID（1以上）
-        └── local_id.npy             - (M,)  int32    由来ソース内でのインデックス
+├── project.json              - {json_version:3, rev, prev_rev} だけを持つポインタ。唯一の可変ファイル
+├── raw/
+│   └── Sources/<sid>/xyz.npy         - (N,3) float64  不変・版を持たない
+├── revs/
+│   └── <rev>.json                    - 世代の目録。書いたら不変
+└── data/
+    ├── Sources/<sid>/<ref>/assignment.npy          - (N,) int32
+    └── Trees/<tid>/<ref>/{xyz,source_id,local_id}.npy
 
-すべての書き込みは「一時ファイル → os.fsync → os.replace」で行う（§7.3）。
-既存ファイルへの直接上書き・mmap_mode="r+"での部分書き込みは行わない（§7.2 に理由がある）。
-複数ファイルにまたがる一括コミット（§7.4 マニフェスト方式）はこのフェーズのスコープ外。
+`raw/` と `revs/<rev>.json`・`data/` 配下のオブジェクト版は書いたら不変。
+`project.json` の置換 1 回だけがコミット点（§5.2 手順5）。
 
 関数一覧：
 ──────────────────────────────────────
-[project.json]
-load_project_json      ：　project.jsonを読み込みProjectMetaを返す。json_versionが無い/
-                          未知の場合はUnsupportedProjectVersionErrorを送出する（§9）
-save_project_json      ：　ProjectMetaをproject.jsonへアトミックに書き出す（§7.3）
+[rev ID・目録の生成]
+new_rev_id              ：　親revから次のrev IDを採番する（§3.1）。連番+ランダム4桁で名前の再利用を防ぐ
+utc_now_iso             ：　目録のcreated_at用のUTCタイムスタンプ（RFC 3339）
+empty_catalog           ：　ソースも個体も無い最初の世代の目録を作る
 
-[Sources npy]
-source_dir              ：　Sources/<source_id 0埋め>/ のパスを返す
-load_source_xyz         ：　Sources/<id>/xyz.npyを読み込む
-load_source_assignment  ：　Sources/<id>/assignment.npyを読み込む
-save_source_arrays      ：　xyz.npy/assignment.npyを両方アトミックに書き出す（インポート後の初回書き込み用）
-save_source_assignment  ：　assignment.npyのみをアトミックに書き換える（§7.2の書き戻しに使う実体）
+[パス解決（§4.3）]
+raw_xyz_path            ：　raw/Sources/<sid>/xyz.npy
+assignment_path         ：　目録cat経由でdata/Sources/<sid>/<ref>/assignment.npyを解決する
+tree_dir                ：　目録cat経由でdata/Trees/<tid>/<ref>/を解決する
 
-[Trees npy]
-tree_dir                ：　Trees/<tree_id 0埋め>/ のパスを返す
-load_tree_arrays        ：　Trees/<id>/{xyz,source_id,local_id}.npyを読み込む
-save_tree_arrays        ：　3ファイルをアトミックに全書き換えする（source_id昇順にソートしてから書く、§5末尾/§7.1）
+[読み込み]
+load_pointer            ：　project.jsonを読みProjectPointerを返す。json_versionが3以外ならエラー（§8）
+find_latest_rev         ：　revs/*.jsonの連番が最大のrev IDを返す。project.jsonを失った際の再構成用（§6.3）
+load_catalog            ：　revs/<rev>.jsonを読みCatalogを返す
+load_source_xyz         ：　raw/Sources/<sid>/xyz.npyを読む
+load_source_assignment  ：　目録cat経由でassignment.npyを読む
+load_tree_arrays        ：　目録cat経由でTrees/<tid>/<ref>/の3ファイルを読む
 
-[LASインポート]
-import_las_to_npy       ：　LASファイルをdst_dir直下にxyz.npy(open_memmapで直接書き込み、
-                          全点をRAMに載せない)+assignment.npy(ゼロ配列)として書き出す（§11.3）
+[書き込み（§5.2, §5.3）]
+write_tree_arrays       ：　data/Trees/<tid>/<rev>/へ3ファイルを新規に書く（最終パス直書き+fsync）
+write_source_assignment ：　data/Sources/<sid>/<rev>/へassignment.npyを新規に書く（同上）
+write_pointer           ：　project.jsonを{rev, prev_rev}で置換する（★コミット点、§5.2手順5）
+commit_catalog          ：　revs/<rev>.jsonを書き、write_pointerでコミットする（§5.2手順4-5）
 
-[検証]
-ValidationIssue         ：　1件の不整合を表すdataclass（invariant番号・メッセージ・関連id・
-                          fixable_by_summary＝サマリ再計算だけで直るか）
-ValidationResult         ：　ValidationIssueのリスト+ok(bool)
-validate_light           ：　不変条件1〜4, 6, 9, 10を検査する（json要約とnpyの長さ/小さい配列の
-                          全走査のみ。Sources/Trees双方のxyz.npyは読まない、軽量）
-validate_deep            ：　不変条件5, 8を検査する（全点の相互照合、重い。明示的に呼んだ時のみ）
-validate_project         ：　validate_lightのラッパー。deep=Trueでvalidate_deepも合わせて実行する
+[LASインポート（§10.1）]
+import_las_to_npy       ：　raw/Sources/<sid>/xyz.npy（open_memmapで直接書き込み、全点を
+                          RAMに載せない）と、ゼロ配列のdata/Sources/<sid>/<rev>/assignment.npy
+                          を書く
 
-[サマリ再計算・リペア（§7.6）]
-recompute_summary        ：　n_points/n_assigned/bbox（Sources）、n_points/sources/bbox（Trees）を
-                          npyから再計算したProjectMetaを返す（jsonへの保存は呼び出し側が行う）
-repair_trees_from_assignment：　assignment.npyを真としてTrees/*/を再構築する
-repair_assignment_from_trees：　Trees/*/を真としてSources/*/assignment.npyを再構築する
-RepairConflictError      ：　同一(source_id, local_id)を複数個体が主張しておりリペア不能な場合
+[検証（§6.2）]
+check_refs              ：　目録が参照するファイルが実在するかだけを確認する。存在しないパスの一覧を返す
 
-[一括コミット（マニフェスト方式、§7.4）]
-CommitContext            ：　1回の保存/インポートで書くtmpファイルと最終パスの対応を溜める入れ物
-begin_commit             ：　`.commit/`ディレクトリを用意しCommitContextを返す
-commit                   ：　manifest.jsonをアトミックに置いてから（★コミット点）全ペアを置換する
-recover_commit           ：　プロジェクトを開いた際に呼ぶ。中断した保存/インポートを冪等に復旧する
+[ゴミ回収（§5.4）]
+collect_garbage         ：　rev/prev_revの2世代から参照されないrevs/*.json・data/配下の版を削除する。
+                          raw/の孤児は削除せず、報告のみ（戻り値のsid一覧）。削除の失敗は無視する
 """
 
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
-import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -84,233 +76,264 @@ import laspy
 import numpy as np
 
 
-PROJECT_JSON_VERSION = 2
+PROJECT_JSON_VERSION = 3
 PROJECT_JSON_NAME = "project.json"
+RAW_DIRNAME = "raw"
+DATA_DIRNAME = "data"
+REVS_DIRNAME = "revs"
 SOURCES_DIRNAME = "Sources"
 TREES_DIRNAME = "Trees"
-ID_DIR_WIDTH = 4  # ゼロ埋め幅（表示上の都合。IDがこれを超えれば自然に桁が増える。§2.1）
+ID_DIR_WIDTH = 4  # ゼロ埋め幅（表示上の都合。IDがこれを超えれば自然に桁が増える。§2.3）
 
 CHUNK_SIZE = 500_000  # LASインポートのチャンクサイズ
 
-COMMIT_DIRNAME = ".commit"       # マニフェスト方式の一時領域（§7.4）
-MANIFEST_NAME = "manifest.json"
-_REPLACE_RETRIES = 5             # os.replaceのリトライ回数（Windows: 他プロセスが開いている対策）
-_REPLACE_RETRY_DELAY = 0.2       # 秒
-
 BBox = tuple[tuple[float, float, float], tuple[float, float, float]]  # (min, max)
+
+UNWRITTEN_REF = ""
+"""まだディスクに書かれていないオブジェクト・世代を表すrefのセンチネル。
+
+新しく作られた個体（`create_tree`）は、保存されるまでどの版も持たない。その状態を
+`ref=UNWRITTEN_REF`で表す。保存時に必ずその世代のrev IDへ差し替えられるため、
+**この値が`revs/<rev>.json`に書かれることはない**。
+"""
 
 
 class UnsupportedProjectVersionError(Exception):
-    """project.jsonにjson_versionが無い、または未知のバージョンの場合に送出する（§9）。
+    """project.jsonにjson_versionが無い、または3以外の場合に送出する（§8）。
 
-    旧形式（`.npz`ベース、json_versionキー無し）との互換コードは持たない。
-    黙って部分的に読み込んではならず、常にこの例外で読み込みを中止する。
+    v2（json_version:2）・v1（キー無し）との互換コードは持たない。黙って部分的に
+    読み込んではならず、常にこの例外で読み込みを中止する。
     """
 
 
 # ──────────────────────────────────────
-# project.json のデータモデル
+# データモデル（§4.1, §4.2）
 # ──────────────────────────────────────
 
 @dataclass
-class SourceMeta:
+class ProjectPointer:
+    """project.jsonの内容（§4.1）。プロジェクト内で唯一の可変ファイル。"""
+    json_version: int
+    rev: str
+    prev_rev: Optional[str]
+
+
+@dataclass
+class SourceEntry:
     name: str
+    ref: str  # このソースのassignment.npyを持つrev ID（§4.3）
     n_points: int
     n_assigned: int
     bbox: BBox
 
 
 @dataclass
-class TreeMeta:
+class TreeEntry:
     name: str
+    ref: str  # この個体のTrees/<tid>/<ref>/を指すrev ID（§4.3）
     n_points: int
     sources: dict[int, int]  # source_id -> そのソース由来の点数
     bbox: BBox
 
 
 @dataclass
-class ProjectMeta:
-    json_version: int = PROJECT_JSON_VERSION
-    next_source_id: int = 1
-    next_tree_id: int = 1
-    sources: dict[int, SourceMeta] = field(default_factory=dict)
-    trees: dict[int, TreeMeta] = field(default_factory=dict)
+class Catalog:
+    """revs/<rev>.jsonの内容（§4.2）。世代1つの完全な状態（差分ではない、§4.4）。"""
+    rev: str
+    parent: Optional[str]
+    created_at: str
+    next_source_id: int
+    next_tree_id: int
+    sources: dict[int, SourceEntry] = field(default_factory=dict)
+    trees: dict[int, TreeEntry] = field(default_factory=dict)
 
 
 # ──────────────────────────────────────
-# アトミック書き込み（§7.3）／一括コミット（マニフェスト方式、§7.4）
+# rev ID（§3.1）
 # ──────────────────────────────────────
 
-@dataclass
-class CommitContext:
-    """1回の保存/インポートで書き出す (tmpファイル, 最終パス) の対応を溜める入れ物（§7.4）。
+def new_rev_id(parent_rev: Optional[str]) -> str:
+    """親世代のrev IDから次のrev IDを採番する。
 
-    `_atomic_write_bytes` / `_atomic_save_npy` に渡すと、即座にos.replaceする代わりに
-    tmpを`.commit/`配下へ書いてfsyncし、ペアを`pairs`に登録するだけになる。実際の置換は
-    `commit(ctx)`が1回のmanifest.jsonコミットを経てまとめて行う。
+    形式は `<連番6桁ゼロ埋め>-<ランダム16進4桁>`。連番は親の連番+1（親がNoneなら
+    000001）。ランダムサフィックスは名前の再利用を防ぐためのもので、作成時刻に
+    依存しない（§3.2: 中断した保存の残骸が新しい保存と同じディレクトリを共有しないため）。
     """
-    folder: Path
-    commit_dir: Path
-    pairs: list[tuple[str, str]] = field(default_factory=list)  # (tmp_relpath, final_relpath)
-    _seq: int = 0
-
-    def new_tmp_path(self) -> Path:
-        self._seq += 1
-        return self.commit_dir / f"c{self._seq:06d}.tmp"
-
-    def add_pair(self, tmp_path: Path, final_path: Path):
-        self.pairs.append((
-            tmp_path.relative_to(self.folder).as_posix(),
-            final_path.relative_to(self.folder).as_posix(),
-        ))
-
-
-def begin_commit(folder: str | Path) -> CommitContext:
-    """`.commit/`ディレクトリを用意し、空のCommitContextを返す（§7.4）。"""
-    folder = Path(folder)
-    commit_dir = folder / COMMIT_DIRNAME
-    commit_dir.mkdir(parents=True, exist_ok=True)
-    return CommitContext(folder=folder, commit_dir=commit_dir)
-
-
-def _replace_with_retry(src: Path, dst: Path,
-                         attempts: int = _REPLACE_RETRIES, delay: float = _REPLACE_RETRY_DELAY):
-    """os.replaceを短いリトライ付きで実行する。
-
-    Windowsではアンチウイルス等の他プロセスが対象ファイルを開いていると
-    os.replaceが失敗することがあるため（§7.4 Windows固有の注意）。
-    """
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    last_exc: Optional[OSError] = None
-    for i in range(attempts):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as e:
-            last_exc = e
-            if i < attempts - 1:
-                time.sleep(delay)
-    raise last_exc
-
-
-def _apply_manifest(folder: Path, pairs: list[tuple[str, str]]):
-    """マニフェストの全ペアを順にos.replaceする。冪等（tmpが無ければ適用済みとみなす、§7.4）。"""
-    for tmp_rel, final_rel in pairs:
-        tmp_path = folder / tmp_rel
-        final_path = folder / final_rel
-        if tmp_path.exists():
-            _replace_with_retry(tmp_path, final_path)
-
-
-def _cleanup_commit_dir(commit_dir: Path):
-    if commit_dir.exists():
-        shutil.rmtree(commit_dir, ignore_errors=True)
-
-
-def commit(ctx: CommitContext):
-    """CommitContextに積まれた全ペアを1回のmanifest.jsonコミットで一括置換する（§7.4）。
-
-    手順:
-      1. tmpは`ctx.add_pair`の時点で既に書かれ、fsync済み（呼び出し側の責務）
-      2. manifest.jsonをtmpへ書いてfsync
-      3. os.replace(manifest.tmp, .commit/manifest.json) … ★コミット点
-      4. マニフェストの全ペアを順にos.replace（リトライ付き）
-      5. `.commit/`を削除
-    書くものが1件も無い場合（pending/dirty_treesが空の保存など）は`.commit/`を片付けて終わる。
-    """
-    if not ctx.pairs:
-        _cleanup_commit_dir(ctx.commit_dir)
-        return
-
-    manifest_path = ctx.commit_dir / MANIFEST_NAME
-    manifest_tmp = ctx.commit_dir / f"{MANIFEST_NAME}.tmp{os.getpid()}"
-    data = json.dumps({"pairs": ctx.pairs}, ensure_ascii=False).encode("utf-8")
-    with open(manifest_tmp, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(manifest_tmp, manifest_path)  # ★コミット点
-
-    _apply_manifest(ctx.folder, ctx.pairs)
-    _cleanup_commit_dir(ctx.commit_dir)
-
-
-def recover_commit(folder: str | Path):
-    """プロジェクトを開いた際に呼ぶ。前回の保存/インポートが中断していれば復旧する（§7.4）。
-
-    | 中断した位置              | manifest.json | 処理                          |
-    |---------------------------|----------------|-------------------------------|
-    | tmp書き込み〜manifest書込前 | 無い           | `.commit/`を破棄（ロールバック） |
-    | ペア置換の途中             | 有る           | マニフェストを再実行（ロールフォワード）|
-
-    ロールフォワードは冪等（「tmpが存在すれば置換、無ければ適用済み」で判定するだけ）なので、
-    この関数自体を2回続けて呼んでも安全。
-    """
-    folder = Path(folder)
-    commit_dir = folder / COMMIT_DIRNAME
-    if not commit_dir.exists():
-        return
-    manifest_path = commit_dir / MANIFEST_NAME
-    if not manifest_path.exists():
-        _cleanup_commit_dir(commit_dir)
-        return
-    with open(manifest_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    pairs = [tuple(p) for p in data.get("pairs", [])]
-    _apply_manifest(folder, pairs)
-    _cleanup_commit_dir(commit_dir)
-
-
-def _atomic_write_bytes(path: Path, data: bytes, ctx: Optional[CommitContext] = None):
-    """一時ファイルへ書いてfsyncし、os.replaceで置き換える。既存ファイルの直接上書きはしない。
-
-    `ctx`（CommitContext）を渡すと即座には置換せず、tmpを`.commit/`へ書いてペア登録するだけに
-    なる。実際の置換は`commit(ctx)`が他の書き込みとまとめて1回のコミットで行う（§7.4）。
-    このとき`path.parent`はまだ作らない — コミット前に新規ディレクトリ（例えばインポート
-    先のSources/NNNN/）を先に作ってしまうと、コミットされずに終わった場合そのディレクトリが
-    project.jsonに載らない孤児として残ってしまうため（§11.3）。最終的な配置先の作成は
-    `_replace_with_retry`が置換の直前に行う。
-    """
-    tmp_path = ctx.new_tmp_path() if ctx is not None else path.with_name(
-        path.name + f".tmp{os.getpid()}")
-    if ctx is None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    with open(tmp_path, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    if ctx is not None:
-        ctx.add_pair(tmp_path, path)
+    if parent_rev is None:
+        seq = 1
     else:
-        os.replace(tmp_path, path)
+        seq = int(parent_rev.split("-", 1)[0]) + 1
+    suffix = secrets.token_hex(2)  # 4桁の16進文字列
+    return f"{seq:06d}-{suffix}"
 
 
-def _atomic_save_npy(path: Path, array: np.ndarray, ctx: Optional[CommitContext] = None):
-    """np.saveの結果を一時ファイルへ書いてfsyncし、os.replaceで置き換える。
+def utc_now_iso() -> str:
+    """目録の`created_at`に入れる現在時刻（UTC、RFC 3339、秒精度）。
 
-    np.save(path_str, arr)は拡張子が".npy"でないと自動で".npy"を付け足してしまうため、
-    tmp用のファイル名をそのまま渡すと意図しないパスに書かれる。ファイルオブジェクトを
-    渡せばその補完は起きないため、openしたファイルハンドルへ書き込む。
-
-    `ctx`の扱いは`_atomic_write_bytes`と同じ（§7.4、孤児ディレクトリを作らないための
-    ディレクトリ作成の遅延も含む）。
+    rev IDには作成時刻を入れない（§3.1）ため、時刻を持つのは目録のこのフィールドだけ。
     """
-    tmp_path = ctx.new_tmp_path() if ctx is not None else path.with_name(
-        path.name + f".tmp{os.getpid()}")
-    if ctx is None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def empty_catalog(rev: str) -> Catalog:
+    """ソースも個体も持たない目録を作る（新規プロジェクトの最初の世代用）。"""
+    return Catalog(rev=rev, parent=None, created_at=utc_now_iso(),
+                   next_source_id=1, next_tree_id=1)
+
+
+# ──────────────────────────────────────
+# パス解決（§4.3）— モジュール外はここを経由すること
+# ──────────────────────────────────────
+
+def _source_id_dirname(source_id: int) -> str:
+    return f"{source_id:0{ID_DIR_WIDTH}d}"
+
+
+def _tree_id_dirname(tree_id: int) -> str:
+    return f"{tree_id:0{ID_DIR_WIDTH}d}"
+
+
+def raw_xyz_path(folder: str | Path, source_id: int) -> Path:
+    """raw/Sources/<sid>/xyz.npy （不変・版を持たない）。"""
+    return Path(folder) / RAW_DIRNAME / SOURCES_DIRNAME / _source_id_dirname(source_id) / "xyz.npy"
+
+
+def _source_data_dir(folder: str | Path, source_id: int, rev: str) -> Path:
+    return Path(folder) / DATA_DIRNAME / SOURCES_DIRNAME / _source_id_dirname(source_id) / rev
+
+
+def _tree_data_dir(folder: str | Path, tree_id: int, rev: str) -> Path:
+    return Path(folder) / DATA_DIRNAME / TREES_DIRNAME / _tree_id_dirname(tree_id) / rev
+
+
+def assignment_path(folder: str | Path, cat: Catalog, source_id: int) -> Path:
+    """data/Sources/<sid>/<cat.sources[sid].ref>/assignment.npy。"""
+    ref = cat.sources[source_id].ref
+    return _source_data_dir(folder, source_id, ref) / "assignment.npy"
+
+
+def tree_dir(folder: str | Path, cat: Catalog, tree_id: int) -> Path:
+    """data/Trees/<tid>/<cat.trees[tid].ref>/。"""
+    ref = cat.trees[tree_id].ref
+    return _tree_data_dir(folder, tree_id, ref)
+
+
+def _revs_path(folder: str | Path, rev: str) -> Path:
+    return Path(folder) / REVS_DIRNAME / f"{rev}.json"
+
+
+def _pointer_path(folder: str | Path) -> Path:
+    return Path(folder) / PROJECT_JSON_NAME
+
+
+# ──────────────────────────────────────
+# アトミック書き込み（§5.3）
+# ──────────────────────────────────────
+
+def _atomic_write_json(path: Path, data: dict):
+    """一時ファイルへ書いてfsyncし、os.replaceで置き換える（revs/<rev>.json・project.json用）。
+
+    どちらも「置換する」対象になり得るファイル（project.jsonは常に、revs/<rev>.jsonは
+    project.jsonを失った際の再構成で読まれる、§6.3）なので、半端な内容が最終パスに
+    現れてはならない（§5.3）。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + f".tmp{os.getpid()}")
+    text = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
     with open(tmp_path, "wb") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
+def _write_new_npy(path: Path, array: np.ndarray):
+    """新しい名前のパスへ直接npyを書いてfsyncする（tmp経由しない、§5.3）。
+
+    `data/`・`raw/`は新しいrev名で書かれるため誰にも参照されておらず、中断しても
+    目録に載らないゴミが残るだけ。既存ファイルへの上書きは不変条件違反として拒否する。
+    """
+    if path.exists():
+        raise FileExistsError(f"既存のファイルを上書きすることはできません: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
         np.save(f, array)
         f.flush()
         os.fsync(f.fileno())
-    if ctx is not None:
-        ctx.add_pair(tmp_path, path)
-    else:
-        os.replace(tmp_path, path)
 
 
 # ──────────────────────────────────────
-# project.json
+# project.json（ポインタ）
+# ──────────────────────────────────────
+
+def load_pointer(folder: str | Path) -> ProjectPointer:
+    """project.jsonを読みProjectPointerを返す。
+
+    `json_version`キーが無い（v1形式）、`2`（v2形式）、またはその他未知の値の場合は
+    UnsupportedProjectVersionErrorを送出し、部分的な読み込みは行わない（§8）。
+    """
+    path = _pointer_path(folder)
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    version = data.get("json_version")
+    if version != PROJECT_JSON_VERSION:
+        raise UnsupportedProjectVersionError(
+            f"このプロジェクトは対応していない形式です（json_version={version!r}）。"
+            "元のLASファイルから新規プロジェクトを作成してください。"
+        )
+    return ProjectPointer(
+        json_version=version,
+        rev=data["rev"],
+        prev_rev=data.get("prev_rev"),
+    )
+
+
+def write_pointer(folder: str | Path, rev: str, prev_rev: Optional[str]) -> None:
+    """project.jsonを`{rev, prev_rev}`で置換する（§5.2 手順5）。
+
+    **プロジェクト内で唯一置換されるファイルであり、唯一のコミット点**。数百バイトなので
+    「一時ファイル → fsync → os.replace」で完全にアトミックに更新できる（§4.1）。
+    保存・インポートの確定（`commit_catalog`）のほか、§6.1手順4の「1つ前の世代で開く」と
+    §6.3のポインタ再生成からも呼ばれる。どちらも目録は既にディスクにあるため、
+    ポインタだけを差し替えれば足りる。
+    """
+    _atomic_write_json(_pointer_path(folder), {
+        "json_version": PROJECT_JSON_VERSION,
+        "rev": rev,
+        "prev_rev": prev_rev,
+    })
+
+
+def find_latest_rev(folder: str | Path) -> Optional[str]:
+    """`revs/*.json`を走査し、連番（rev IDの`-`より前）が最大のrev IDを返す（§6.3）。
+
+    `project.json`を失った際に「現在の世代」を推定するために使う。その目録の`parent`が
+    1つ前の世代になる。目録が1つも無ければNone。連番として解釈できない名前は無視する
+    （`revs/`に手で置かれた無関係なjsonを現在の世代に採用しないため）。
+
+    半端な内容の目録が最終パスに現れない（`revs/<rev>.json`は必ず一時ファイル経由で
+    置換される、§5.3）ことが、この経路が成り立つ前提である。
+    """
+    revs_dir = Path(folder) / REVS_DIRNAME
+    if not revs_dir.is_dir():
+        return None
+    best: Optional[tuple[int, str]] = None
+    for entry in revs_dir.iterdir():
+        if entry.suffix != ".json" or not entry.is_file():
+            continue
+        seq_text = entry.stem.split("-", 1)[0]
+        try:
+            seq = int(seq_text)
+        except ValueError:
+            continue
+        if best is None or seq > best[0]:
+            best = (seq, entry.stem)
+    return None if best is None else best[1]
+
+
+# ──────────────────────────────────────
+# 目録（revs/<rev>.json）
 # ──────────────────────────────────────
 
 def _bbox_to_json(bbox: BBox) -> list[list[float]]:
@@ -322,26 +345,42 @@ def _bbox_from_json(raw) -> BBox:
     return (tuple(float(v) for v in lo), tuple(float(v) for v in hi))
 
 
-def load_project_json(folder: str | Path) -> ProjectMeta:
-    """project.jsonを読み込みProjectMetaを返す。
+def _catalog_to_dict(cat: Catalog) -> dict:
+    return {
+        "json_version": PROJECT_JSON_VERSION,
+        "rev": cat.rev,
+        "parent": cat.parent,
+        "created_at": cat.created_at,
+        "next_source_id": cat.next_source_id,
+        "next_tree_id": cat.next_tree_id,
+        "sources": {
+            str(sid): {
+                "name": s.name,
+                "ref": s.ref,
+                "n_points": s.n_points,
+                "n_assigned": s.n_assigned,
+                "bbox": _bbox_to_json(s.bbox),
+            }
+            for sid, s in cat.sources.items()
+        },
+        "trees": {
+            str(tid): {
+                "name": t.name,
+                "ref": t.ref,
+                "n_points": t.n_points,
+                "sources": {str(sid): n for sid, n in t.sources.items()},
+                "bbox": _bbox_to_json(t.bbox),
+            }
+            for tid, t in cat.trees.items()
+        },
+    }
 
-    json_versionキーが無い場合（旧形式）、または既知でないバージョンの場合は
-    UnsupportedProjectVersionErrorを送出し、部分的な読み込みは行わない（§9）。
-    """
-    path = Path(folder) / PROJECT_JSON_NAME
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
 
-    version = data.get("json_version")
-    if version != PROJECT_JSON_VERSION:
-        raise UnsupportedProjectVersionError(
-            f"このプロジェクトは対応していない形式です（json_version={version!r}）。"
-            "元のLASファイルから新規プロジェクトを作成してください。"
-        )
-
+def _catalog_from_dict(data: dict) -> Catalog:
     sources = {
-        int(sid): SourceMeta(
+        int(sid): SourceEntry(
             name=s["name"],
+            ref=s["ref"],
             n_points=int(s["n_points"]),
             n_assigned=int(s["n_assigned"]),
             bbox=_bbox_from_json(s["bbox"]),
@@ -349,16 +388,19 @@ def load_project_json(folder: str | Path) -> ProjectMeta:
         for sid, s in data.get("sources", {}).items()
     }
     trees = {
-        int(tid): TreeMeta(
+        int(tid): TreeEntry(
             name=t["name"],
+            ref=t["ref"],
             n_points=int(t["n_points"]),
             sources={int(sid): int(n) for sid, n in t["sources"].items()},
             bbox=_bbox_from_json(t["bbox"]),
         )
         for tid, t in data.get("trees", {}).items()
     }
-    return ProjectMeta(
-        json_version=version,
+    return Catalog(
+        rev=data["rev"],
+        parent=data.get("parent"),
+        created_at=data["created_at"],
         next_source_id=int(data["next_source_id"]),
         next_tree_id=int(data["next_tree_id"]),
         sources=sources,
@@ -366,98 +408,63 @@ def load_project_json(folder: str | Path) -> ProjectMeta:
     )
 
 
-def save_project_json(folder: str | Path, meta: ProjectMeta, ctx: Optional[CommitContext] = None):
-    """ProjectMetaをproject.jsonへアトミックに書き出す。
+def load_catalog(folder: str | Path, rev: str) -> Catalog:
+    """revs/<rev>.jsonを読みCatalogを返す。"""
+    path = _revs_path(folder, rev)
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return _catalog_from_dict(data)
 
-    色（source_colors/tree_colors）とview_state（表示/非表示・ロック・クリップ）は
-    このスキーマに含まれない＝保存しない（§3.2）。開くたびにPALETTE_COLORSと既定値から作り直す。
 
-    `ctx`を渡すと一括コミット（§7.4）に組み込まれ、即座には置換されない。
+def commit_catalog(folder: str | Path, cat: Catalog, prev_rev: Optional[str]) -> None:
+    """目録を`revs/<cat.rev>.json`へ書き、`project.json`を置換する（§5.2 手順4-5）。
+
+    `fsync`の順序は データ→目録→ポインタ（§5.3）。この関数が呼ばれる時点で
+    dirtyなオブジェクトのnpyは既に`write_tree_arrays`/`write_source_assignment`で
+    書かれ、fsync済みであることが前提。目録の書き出し→`project.json`の置換の順で行い、
+    **`project.json`の置換だけがコミット点**（★）。ここで例外が起きても、その前後の
+    どちらかの状態にしかなり得ない。
     """
-    data = {
-        "json_version": meta.json_version,
-        "next_source_id": meta.next_source_id,
-        "next_tree_id": meta.next_tree_id,
-        "sources": {
-            str(sid): {
-                "name": s.name,
-                "n_points": s.n_points,
-                "n_assigned": s.n_assigned,
-                "bbox": _bbox_to_json(s.bbox),
-            }
-            for sid, s in meta.sources.items()
-        },
-        "trees": {
-            str(tid): {
-                "name": t.name,
-                "n_points": t.n_points,
-                "sources": {str(sid): n for sid, n in t.sources.items()},
-                "bbox": _bbox_to_json(t.bbox),
-            }
-            for tid, t in meta.trees.items()
-        },
-    }
-    text = json.dumps(data, ensure_ascii=False, indent=2)
-    _atomic_write_bytes(Path(folder) / PROJECT_JSON_NAME, text.encode("utf-8"), ctx=ctx)
+    folder = Path(folder)
+    _atomic_write_json(_revs_path(folder, cat.rev), _catalog_to_dict(cat))
+    write_pointer(folder, cat.rev, prev_rev)  # ★ コミット点
 
 
 # ──────────────────────────────────────
-# Sources npy
+# Sources
 # ──────────────────────────────────────
-
-def source_dir(folder: str | Path, source_id: int) -> Path:
-    return Path(folder) / SOURCES_DIRNAME / f"{source_id:0{ID_DIR_WIDTH}d}"
-
 
 def load_source_xyz(folder: str | Path, source_id: int, mmap: bool = False) -> np.ndarray:
-    """Sources/<id>/xyz.npy を読み込む。mmap=Trueならmmap_mode="r"で読む（読み取り専用のみ許可、§7.2）。"""
-    path = source_dir(folder, source_id) / "xyz.npy"
+    """raw/Sources/<sid>/xyz.npyを読む。mmap=Trueならmmap_mode="r"（読み取り専用のみ許可）。"""
+    path = raw_xyz_path(folder, source_id)
     return np.load(path, mmap_mode="r" if mmap else None)
 
 
-def load_source_assignment(folder: str | Path, source_id: int, mmap: bool = False) -> np.ndarray:
-    """Sources/<id>/assignment.npy を読み込む。"""
-    path = source_dir(folder, source_id) / "assignment.npy"
+def load_source_assignment(folder: str | Path, cat: Catalog, source_id: int,
+                            mmap: bool = False) -> np.ndarray:
+    """目録cat経由でdata/Sources/<sid>/<ref>/assignment.npyを読む。"""
+    path = assignment_path(folder, cat, source_id)
     return np.load(path, mmap_mode="r" if mmap else None)
 
 
-def save_source_arrays(folder: str | Path, source_id: int, xyz: np.ndarray, assignment: np.ndarray,
-                        ctx: Optional[CommitContext] = None):
-    """xyz.npy/assignment.npyを両方アトミックに書き出す（dtypeは§2.3の表に従う）。
+def write_source_assignment(folder: str | Path, source_id: int, rev: str,
+                             assignment: np.ndarray) -> None:
+    """data/Sources/<sid>/<rev>/assignment.npyを新規に書く（最終パス直書き+fsync、§5.3）。
 
-    xyzは不変の真値（§4）のため、通常はソース新規作成時（インポート直後）にのみ呼ぶ。
-    assignmentだけを更新したい場合はsave_source_assignmentを使う（xyz.npyに触れない）。
-    `ctx`を渡すと一括コミット（§7.4）に組み込まれる。
+    既存の版には一切触れない。呼び出し側が全量のassignment配列を組み立てて渡すこと。
     """
-    d = source_dir(folder, source_id)
-    _atomic_save_npy(d / "xyz.npy", np.ascontiguousarray(xyz, dtype=np.float64), ctx=ctx)
-    _atomic_save_npy(d / "assignment.npy", np.ascontiguousarray(assignment, dtype=np.int32), ctx=ctx)
-
-
-def save_source_assignment(folder: str | Path, source_id: int, assignment: np.ndarray,
-                            ctx: Optional[CommitContext] = None):
-    """assignment.npyのみをアトミックに書き換える（xyz.npyには一切触れない、§7.2）。
-
-    mmap_mode="r+"による部分書き込みは使わない。呼び出し側で全量のassignment配列を
-    組み立てて渡すこと（読み込み→変更→アトミック置換、という§7.2の方式そのもの）。
-    `ctx`を渡すと一括コミット（§7.4）に組み込まれる。
-    """
-    path = source_dir(folder, source_id) / "assignment.npy"
-    _atomic_save_npy(path, np.ascontiguousarray(assignment, dtype=np.int32), ctx=ctx)
+    path = _source_data_dir(folder, source_id, rev) / "assignment.npy"
+    _write_new_npy(path, np.ascontiguousarray(assignment, dtype=np.int32))
 
 
 # ──────────────────────────────────────
-# Trees npy
+# Trees
 # ──────────────────────────────────────
 
-def tree_dir(folder: str | Path, tree_id: int) -> Path:
-    return Path(folder) / TREES_DIRNAME / f"{tree_id:0{ID_DIR_WIDTH}d}"
-
-
-def load_tree_arrays(folder: str | Path, tree_id: int, mmap: bool = False
+def load_tree_arrays(folder: str | Path, cat: Catalog, tree_id: int, mmap: bool = False
                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Trees/<id>/{xyz,source_id,local_id}.npy を読み込む。戻り値は(xyz, source_id, local_id)。"""
-    d = tree_dir(folder, tree_id)
+    """目録cat経由でTrees/<tid>/<ref>/の3ファイルを読む。戻り値は(xyz, source_id, local_id)。"""
+    d = tree_dir(folder, cat, tree_id)
     mode = "r" if mmap else None
     xyz = np.load(d / "xyz.npy", mmap_mode=mode)
     source_id_arr = np.load(d / "source_id.npy", mmap_mode=mode)
@@ -465,83 +472,82 @@ def load_tree_arrays(folder: str | Path, tree_id: int, mmap: bool = False
     return xyz, source_id_arr, local_id_arr
 
 
-def save_tree_arrays(folder: str | Path, tree_id: int,
-                      xyz: np.ndarray, source_id_arr: np.ndarray, local_id_arr: np.ndarray,
-                      ctx: Optional[CommitContext] = None):
-    """3ファイルをアトミックに全書き換えする（§7.1: 個体は差分更新せず毎回全書き換え）。
+def write_tree_arrays(folder: str | Path, tree_id: int, rev: str,
+                       xyz: np.ndarray, source_id: np.ndarray, local_id: np.ndarray) -> None:
+    """data/Trees/<tid>/<rev>/へ3ファイルを新規に書く（最終パス直書き+fsync、§5.3）。
 
-    書き出す前にsource_id昇順（stable）に並べ替える。これは局所性のための実装上の
-    約束であり、読み込み側はこの順序に依存してはならない（§5末尾）。
-    `ctx`を渡すと一括コミット（§7.4）に組み込まれる（3ファイルとも同じctxに積まれる）。
+    個体はロード中にしか変更されず、ロード中は全点がメモリにあるため全量書き換えでよい
+    （§5.2手順2）。書き出し前にsource_id昇順（stable）へ並べ替える。これは局所性のための
+    実装上の約束であり、目録はこの並び順に依存してはならない（§7.1）。
     """
     n = len(xyz)
-    if len(source_id_arr) != n or len(local_id_arr) != n:
+    if len(source_id) != n or len(local_id) != n:
         raise ValueError(
             f"tree {tree_id}: xyz/source_id/local_id の長さが揃っていない "
-            f"({n}, {len(source_id_arr)}, {len(local_id_arr)})"
+            f"({n}, {len(source_id)}, {len(local_id)})"
         )
-    order = np.argsort(np.asarray(source_id_arr), kind="stable")
-    d = tree_dir(folder, tree_id)
-    _atomic_save_npy(d / "xyz.npy", np.ascontiguousarray(xyz, dtype=np.float64)[order], ctx=ctx)
-    _atomic_save_npy(d / "source_id.npy",
-                      np.ascontiguousarray(source_id_arr, dtype=np.uint16)[order], ctx=ctx)
-    _atomic_save_npy(d / "local_id.npy",
-                      np.ascontiguousarray(local_id_arr, dtype=np.int32)[order], ctx=ctx)
+    order = np.argsort(np.asarray(source_id), kind="stable")
+    d = _tree_data_dir(folder, tree_id, rev)
+    _write_new_npy(d / "xyz.npy", np.ascontiguousarray(xyz, dtype=np.float64)[order])
+    _write_new_npy(d / "source_id.npy", np.ascontiguousarray(source_id, dtype=np.uint16)[order])
+    _write_new_npy(d / "local_id.npy", np.ascontiguousarray(local_id, dtype=np.int32)[order])
 
 
 # ──────────────────────────────────────
-# LASインポート（§11.3）
+# LASインポート（§10.1）
 # ──────────────────────────────────────
 
-def import_las_to_npy(path: str | Path, dst_dir: str | Path,
-                       on_progress: Optional[Callable[[int, int], None]] = None,
-                       ctx: Optional[CommitContext] = None) -> dict:
-    """LASファイルをdst_dir直下にxyz.npy/assignment.npyとして書き出す。
+def import_las_to_npy(path: str | Path, folder: str | Path, cat: Catalog,
+                       source_id: int, rev: str,
+                       on_progress: Optional[Callable[[int, int], None]] = None) -> dict:
+    """LASファイルを`raw/Sources/<sid>/xyz.npy`と`data/Sources/<sid>/<rev>/assignment.npy`
+    として書き出す（§10.1）。
 
-    旧core.las_io.load_las（本フェーズで削除）はチャンクをPythonリストに溜めてから
-    np.vstackするため、全点分のメモリが一瞬2倍になっていた。ここではnp.lib.format.open_memmapで
-    最終形状のxyz.npyを先に確保し、チャンクをそこへ直接書き込むことでピークメモリを
-    1チャンク分まで下げる（全点をRAMに載せない）。
+    `np.lib.format.open_memmap`で最終形状のxyz.npyを直接確保し、laspyの
+    `chunk_iterator`から直接書き込むことでピークメモリを1チャンク分に抑える
+    （全点をRAMに載せない）。assignment.npyはゼロ配列（全点未分類）として同時に書く。
+    `source_id`の採番と目録の更新はこの関数の責務ではない（呼び出し側が行う）。
 
-    assignment.npyはゼロ配列（全点未分類）として同時に作成する。source_id/tree_idの
-    採番やproject.jsonの更新はこの関数の責務ではない（呼び出し側が行う）。
-
-    `ctx`（CommitContext）を渡すとインポートも一括コミット（§7.4）に組み込まれ、
-    xyz.npy/assignment.npyのどちらも即座には置換されない。project.jsonの更新と
-    同じctxでコミットすれば、中断時にjsonへ載らない孤児ディレクトリが残らない（§11.3）。
+    中断したインポートのやり直し（§10.1）:
+    インポートが中断すると`raw/Sources/<sid>/`に書きかけのファイルが残る。目録は
+    コミットされていないため`next_source_id`も変わっておらず、やり直すと同じ`sid`が
+    再発行される。既存ファイルへの書き込みは禁止（§5.3）なので、そのままでは
+    ユーザーが手で消すまでやり直しが必ず失敗する。したがって
+    **`source_id`が現在の目録`cat`に存在しない場合に限り**、残っている
+    `raw/Sources/<sid>/`を削除してから書く。目録に載っている`sid`の`raw/`を
+    削除することはいかなる場合もない（一括の掃除ではなく、これから使うIDの明示的な回収）。
 
     Parameters
     ----------
     path : インポート元のLAS/LAZファイル
-    dst_dir : 書き出し先ディレクトリ（例: Sources/0003/）。無ければ作成する
+    folder : プロジェクトフォルダ
+    cat : 現在の目録。`source_id`が既存かどうかの判定にのみ使う（§10.1）
+    source_id : このインポートに割り当てるソースID（呼び出し側が発行済み）
+    rev : このインポートが属する世代のrev ID（assignment.npyの版に使う）
     on_progress : callable(points_done, points_total), optional
-    ctx : 一括コミットに参加させる場合のCommitContext
 
     Returns
     -------
-    dict with keys:
-        "n_points" : int
-        "bbox"     : ((x_min,y_min,z_min), (x_max,y_max,z_max))
+    dict with keys: "n_points" (int), "bbox" ((x_min,y_min,z_min),(x_max,y_max,z_max))
     """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Not found: {path}")
-    dst_dir = Path(dst_dir)
 
-    xyz_path = dst_dir / "xyz.npy"
-    if ctx is not None:
-        # dst_dir自体をここで作らない: コミットされずに終わった場合、project.jsonに
-        # 載らない孤児ディレクトリが残ってしまうため（§11.3）。tmpは`.commit/`配下に
-        # 書き、最終配置先の作成は`_replace_with_retry`が置換の直前に行う
-        tmp_xyz_path = ctx.new_tmp_path()
-    else:
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        tmp_xyz_path = xyz_path.with_name(xyz_path.name + f".tmp{os.getpid()}")
+    xyz_path = raw_xyz_path(folder, source_id)
+    if source_id in cat.sources:
+        # 目録に載っているソースのraw/は、いかなる場合も触らない（§10.1）
+        if xyz_path.exists():
+            raise FileExistsError(f"既存のファイルを上書きすることはできません: {xyz_path}")
+    elif xyz_path.parent.exists():
+        # 目録に無いsid＝中断したインポートの残骸。これから使うIDとして明示的に回収する
+        shutil.rmtree(xyz_path.parent)
+    xyz_path.parent.mkdir(parents=True, exist_ok=True)
 
     with open(path, "rb") as f, laspy.LasReader(f) as reader:
         total = reader.header.point_count
         mm = np.lib.format.open_memmap(
-            str(tmp_xyz_path), mode="w+", dtype=np.float64, shape=(total, 3)
+            str(xyz_path), mode="w+", dtype=np.float64, shape=(total, 3)
         )
         try:
             mins = np.full(3, np.inf)
@@ -562,19 +568,14 @@ def import_las_to_npy(path: str | Path, dst_dir: str | Path,
                     on_progress(done, total)
             mm.flush()
         finally:
-            del mm  # ファイルハンドルを明示的に解放してからreplaceする（Windowsでの掴み残し対策）
+            del mm  # ファイルハンドルを明示的に解放してから読み直す（Windowsでの掴み残し対策）
 
-    # mm.flush()はOSのページキャッシュへ渡すだけの場合があるため、置換/コミット登録の前に
-    # 明示的にfsyncしてディスクへの到達を保証する（§7.4: tmpは置換前にfsyncする）
-    with open(tmp_xyz_path, "rb+") as f:
+    # mm.flush()はOSのページキャッシュへ渡すだけの場合があるため、明示的にfsyncして
+    # ディスクへの到達を保証する
+    with open(xyz_path, "rb+") as f:
         os.fsync(f.fileno())
 
-    if ctx is not None:
-        ctx.add_pair(tmp_xyz_path, xyz_path)
-    else:
-        os.replace(tmp_xyz_path, xyz_path)
-
-    _atomic_save_npy(dst_dir / "assignment.npy", np.zeros(total, dtype=np.int32), ctx=ctx)
+    write_source_assignment(folder, source_id, rev, np.zeros(total, dtype=np.int32))
 
     if total == 0:
         bbox: BBox = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
@@ -584,487 +585,138 @@ def import_las_to_npy(path: str | Path, dst_dir: str | Path,
 
 
 # ──────────────────────────────────────
-# 検証（§5, §7.6）
+# 検証（§6.2）
 # ──────────────────────────────────────
 
-@dataclass
-class ValidationIssue:
-    """1件の不整合。invariantはdocs/data_structure.md §5の番号（1〜11）。
-    構造的な問題（ファイル欠損等、番号を持たない）はNoneとする。
+def check_refs(folder: str | Path, cat: Catalog) -> list[str]:
+    """目録catが参照するファイルが実在するかだけを確認する（不変条件12、§6.2）。
 
-    fixable_by_summary: npy同士は自己整合しており、project.json側のキャッシュ値
-    （n_points/n_assigned/sources/bbox、§4）が古いだけの場合にTrue。この場合は
-    recompute_summaryでnpyの実データからjsonを作り直すだけで直る＝データの再構築
-    （リペア）は不要。npy自体が矛盾している場合（Falseの場合）はrecompute_summaryでは
-    直せず、repair_trees_from_assignment/repair_assignment_from_treesが必要（§7.6）。
-    """
-    invariant: Optional[int]
-    message: str
-    source_id: Optional[int] = None
-    tree_id: Optional[int] = None
-    fixable_by_summary: bool = False
-
-
-@dataclass
-class ValidationResult:
-    ok: bool
-    issues: list[ValidationIssue] = field(default_factory=list)
-
-
-def _missing_files(paths: list[Path]) -> list[Path]:
-    return [p for p in paths if not p.exists()]
-
-
-def validate_light(folder: str | Path, meta: ProjectMeta) -> ValidationResult:
-    """不変条件 1〜4, 6, 9, 10 を検査する（§5, §7.6）。
-
-    project.jsonのサマリと、npyの長さ・小さい配列（assignment/source_id/local_id）の
-    全走査のみで判定する。Sources/Trees双方のxyz.npy（大きいfloat64配列）は読まない
-    ため軽量。不変条件5, 8（全点の相互照合）はvalidate_deepで別途行う。
-
-    各Issueには`fixable_by_summary`を立てる。npy同士（xyz/assignment、あるいは
-    xyz/source_id/local_id）が互いに矛盾なく、project.json側のn_points/n_assigned/
-    sources/bboxという「キャッシュ」（§4）が古いだけの場合はTrue —
-    recompute_summaryで直せる。npy自体（同じ個体・ソース内のファイル同士）が
-    矛盾している場合はFalse — repair_*関数によるデータの再構築が要る。
+    配列の中身は読まない。存在しないパスの一覧（文字列）を返す（空なら全て実在する）。
     """
     folder = Path(folder)
-    issues: list[ValidationIssue] = []
+    missing: list[str] = []
 
-    for source_id, smeta in meta.sources.items():
-        d = source_dir(folder, source_id)
-        xyz_path, assign_path = d / "xyz.npy", d / "assignment.npy"
-        missing = _missing_files([xyz_path, assign_path])
-        if missing:
-            issues.append(ValidationIssue(
-                None, f"ファイルが見つかりません: {[str(p) for p in missing]}",
-                source_id=source_id,
-            ))
-            continue
+    for source_id in cat.sources:
+        for p in (raw_xyz_path(folder, source_id), assignment_path(folder, cat, source_id)):
+            if not p.exists():
+                missing.append(str(p))
 
-        xyz_len = np.load(xyz_path, mmap_mode="r").shape[0]
-        assignment = np.load(assign_path, mmap_mode="r")
-        assign_len = assignment.shape[0]
-        # 不変条件1: len(xyz) == len(assignment) == sources[sid].n_points
-        if xyz_len != assign_len:
-            issues.append(ValidationIssue(
-                1, f"xyz.npyとassignment.npyの点数が一致しません: xyz={xyz_len}, "
-                f"assignment={assign_len}", source_id=source_id, fixable_by_summary=False,
-            ))
-        elif xyz_len != smeta.n_points:
-            issues.append(ValidationIssue(
-                1, f"project.json.n_points({smeta.n_points})がnpyの実点数({xyz_len})と"
-                "一致しません（サマリのキャッシュが古いだけ）",
-                source_id=source_id, fixable_by_summary=True,
-            ))
-        # 不変条件9: assignment >= 0 が常に成り立つ（Remain廃止済み、負値は存在しない）
-        if assign_len and not bool((assignment >= 0).all()):
-            issues.append(ValidationIssue(
-                9, "assignment.npyに負の値が含まれています",
-                source_id=source_id, fixable_by_summary=False,
-            ))
+    for tree_id in cat.trees:
+        d = tree_dir(folder, cat, tree_id)
+        for fname in ("xyz.npy", "source_id.npy", "local_id.npy"):
+            p = d / fname
+            if not p.exists():
+                missing.append(str(p))
 
-    for tree_id, tmeta in meta.trees.items():
-        d = tree_dir(folder, tree_id)
-        xyz_path = d / "xyz.npy"
-        sid_path = d / "source_id.npy"
-        lid_path = d / "local_id.npy"
-        missing = _missing_files([xyz_path, sid_path, lid_path])
-        if missing:
-            issues.append(ValidationIssue(
-                None, f"ファイルが見つかりません: {[str(p) for p in missing]}",
-                tree_id=tree_id,
-            ))
-            continue
-
-        xyz_len = np.load(xyz_path, mmap_mode="r").shape[0]
-        source_id_arr = np.load(sid_path, mmap_mode="r")
-        local_id_arr = np.load(lid_path, mmap_mode="r")
-        sid_len, lid_len = source_id_arr.shape[0], local_id_arr.shape[0]
-        # 不変条件2: xyz/source_id/local_idが同じ長さM、かつM == trees[tid].n_points
-        if not (xyz_len == sid_len == lid_len):
-            issues.append(ValidationIssue(
-                2, f"xyz/source_id/local_idの点数が揃っていません: xyz={xyz_len}, "
-                f"source_id={sid_len}, local_id={lid_len}",
-                tree_id=tree_id, fixable_by_summary=False,
-            ))
-        elif xyz_len != tmeta.n_points:
-            issues.append(ValidationIssue(
-                2, f"project.json.n_points({tmeta.n_points})がnpyの実点数({xyz_len})と"
-                "一致しません（サマリのキャッシュが古いだけ）",
-                tree_id=tree_id, fixable_by_summary=True,
-            ))
-        # 不変条件3: sum(trees[tid].sources.values()) == trees[tid].n_points
-        if sum(tmeta.sources.values()) != tmeta.n_points:
-            issues.append(ValidationIssue(
-                3,
-                f"project.json内でsourcesの点数合計({sum(tmeta.sources.values())})と"
-                f"n_points({tmeta.n_points})が一致しません",
-                tree_id=tree_id, fixable_by_summary=True,
-            ))
-
-        if sid_len == 0:
-            continue
-
-        # 不変条件10: source_id >= 1（0は無効値センチネル）
-        if not bool((source_id_arr >= 1).all()):
-            issues.append(ValidationIssue(
-                10, "source_id.npyに0以下の値が含まれています",
-                tree_id=tree_id, fixable_by_summary=False,
-            ))
-
-        unique_sids = np.unique(np.asarray(source_id_arr)).tolist()
-        # 不変条件4: np.unique(source_id)の集合 == trees[tid].sourcesのキー集合
-        if set(unique_sids) != set(tmeta.sources.keys()):
-            issues.append(ValidationIssue(
-                4,
-                f"source_id.npyに出現するソース集合{sorted(unique_sids)}と"
-                f"project.jsonのsourcesキー集合{sorted(tmeta.sources.keys())}が一致しません"
-                "（サマリのキャッシュが古いだけ）",
-                tree_id=tree_id, fixable_by_summary=True,
-            ))
-
-        # 不変条件6: 各local_id[i] < sources[source_id[i]].n_points
-        source_id_np = np.asarray(source_id_arr)
-        local_id_np = np.asarray(local_id_arr)
-        for sid in unique_sids:
-            group_max = int(local_id_np[source_id_np == sid].max())
-            n_points = meta.sources[sid].n_points if sid in meta.sources else None
-            if n_points is None:
-                # 不変条件6はsource_id[i]がproject.json.sourcesに実在する前提の条件のため、
-                # 参照先ソース自体が存在しないのは番号を持たない構造的な不整合として扱う。
-                issues.append(ValidationIssue(
-                    None, f"source_id={sid} はproject.json.sourcesに存在しません",
-                    tree_id=tree_id, source_id=sid,
-                ))
-            elif group_max >= n_points:
-                issues.append(ValidationIssue(
-                    6,
-                    f"local_idがソース点数を超えています: max local_id={group_max} >= "
-                    f"source {sid} の n_points={n_points}",
-                    tree_id=tree_id, source_id=sid, fixable_by_summary=False,
-                ))
-
-    return ValidationResult(ok=not issues, issues=issues)
-
-
-def validate_deep(folder: str | Path, meta: ProjectMeta) -> ValidationResult:
-    """不変条件 5, 8 を検査する（全点の相互照合、重い。明示的に呼んだ時のみ実行すること）。
-
-    5: 各(source_id[i], local_id[i])についてSources/<source_id[i]>/assignment.npy[local_id[i]] == tid
-    8: Trees/<tid>/xyz.npy[i] == Sources/<source_id[i]>/xyz.npy[local_id[i]]
-
-    参照されるSourceのxyz.npy/assignment.npyはmmap_mode="r"で読み、同じsource_idが
-    複数の個体から参照される場合に備えてプロセス内でキャッシュする。
-    """
-    folder = Path(folder)
-    issues: list[ValidationIssue] = []
-    source_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-
-    def _get_source(sid: int) -> Optional[tuple[np.ndarray, np.ndarray]]:
-        if sid not in source_cache:
-            d = source_dir(folder, sid)
-            xyz_path, assign_path = d / "xyz.npy", d / "assignment.npy"
-            if not xyz_path.exists() or not assign_path.exists():
-                source_cache[sid] = None
-            else:
-                source_cache[sid] = (
-                    np.load(xyz_path, mmap_mode="r"),
-                    np.load(assign_path, mmap_mode="r"),
-                )
-        return source_cache[sid]
-
-    for tree_id in meta.trees:
-        d = tree_dir(folder, tree_id)
-        xyz_path, sid_path, lid_path = d / "xyz.npy", d / "source_id.npy", d / "local_id.npy"
-        if _missing_files([xyz_path, sid_path, lid_path]):
-            continue  # validate_lightで既に報告済み
-
-        tree_xyz = np.load(xyz_path, mmap_mode="r")
-        source_id_arr = np.asarray(np.load(sid_path, mmap_mode="r"))
-        local_id_arr = np.asarray(np.load(lid_path, mmap_mode="r"))
-
-        for sid in np.unique(source_id_arr).tolist():
-            group_mask = source_id_arr == sid
-            group_local_ids = local_id_arr[group_mask]
-
-            src = _get_source(sid)
-            if src is None:
-                issues.append(ValidationIssue(
-                    5, f"参照先ソース {sid} のnpyが見つかりません",
-                    tree_id=tree_id, source_id=sid,
-                ))
-                continue
-            src_xyz, src_assignment = src
-
-            out_of_range = group_local_ids >= len(src_assignment)
-            if out_of_range.any():
-                issues.append(ValidationIssue(
-                    5, f"local_idがソース {sid} の点数範囲外です",
-                    tree_id=tree_id, source_id=sid,
-                ))
-                in_range_mask = ~out_of_range
-                group_local_ids = group_local_ids[in_range_mask]
-                group_indices = np.flatnonzero(group_mask)[in_range_mask]
-            else:
-                group_indices = np.flatnonzero(group_mask)
-
-            if len(group_local_ids) == 0:
-                continue
-
-            # 不変条件5: assignment.npy[local_id] == tid
-            assigned = np.asarray(src_assignment[group_local_ids])
-            if not bool((assigned == tree_id).all()):
-                issues.append(ValidationIssue(
-                    5,
-                    f"ソース {sid} 側のassignmentがtree_id={tree_id}と一致しない点があります",
-                    tree_id=tree_id, source_id=sid,
-                ))
-
-            # 不変条件8: Trees側xyz == Sources側xyz（由来ソースからのコピーが真値と一致）
-            tree_side_xyz = np.asarray(tree_xyz[group_indices])
-            source_side_xyz = np.asarray(src_xyz[group_local_ids])
-            if not np.array_equal(tree_side_xyz, source_side_xyz):
-                issues.append(ValidationIssue(
-                    8,
-                    f"ソース {sid} 由来の点でTrees側xyzとSources側xyzが一致しません",
-                    tree_id=tree_id, source_id=sid,
-                ))
-
-    return ValidationResult(ok=not issues, issues=issues)
-
-
-def validate_project(folder: str | Path, meta: ProjectMeta, deep: bool = False) -> ValidationResult:
-    """validate_lightを実行する。deep=Trueの場合はvalidate_deep（重い全点照合）も合わせて実行する。"""
-    result = validate_light(folder, meta)
-    if not deep:
-        return result
-    deep_result = validate_deep(folder, meta)
-    return ValidationResult(
-        ok=result.ok and deep_result.ok,
-        issues=result.issues + deep_result.issues,
-    )
+    return missing
 
 
 # ──────────────────────────────────────
-# サマリ再計算・リペア（§4, §7.6）
+# ゴミ回収（§5.4）
 # ──────────────────────────────────────
 
-def _array_bbox(arr: np.ndarray) -> BBox:
-    """(N,3)配列のbbox。0点ならゼロ埋め（tree_store._bbox_ofと同じ規約）。"""
-    if len(arr) == 0:
-        return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    a = np.asarray(arr)
-    return (tuple(float(v) for v in a.min(axis=0)), tuple(float(v) for v in a.max(axis=0)))
+def _rmtree_ignore_errors(path: Path):
+    """ディレクトリを削除する。失敗しても例外を外に出さない（§5.4: 削除の失敗は無視する）。"""
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        pass
 
 
-class RepairConflictError(Exception):
-    """repair_assignment_from_treesで、同一(source_id, local_id)を複数の個体が
-    主張しておりどちらを真とすべきか機械的に決められない場合に送出する（§7.6）。
-
-    このリペアはTrees/*/を真とする方向なので、Trees側のデータそのものに矛盾があると
-    自動では解決できない。安全側に倒し、黙って一方を選ぶことはしない。
-    """
+def _unlink_ignore_errors(path: Path):
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
-def recompute_summary(folder: str | Path, meta: ProjectMeta) -> ProjectMeta:
-    """n_points/n_assigned/bbox（Sources）、n_points/sources/bbox（Trees）をnpyの実データ
-    から再計算する（§4: これらはすべてキャッシュであり、npyから常に安全に再生成できる）。
+def collect_garbage(folder: str | Path, cat: Catalog, prev_cat: Optional[Catalog]) -> list[int]:
+    """`cat`（現在の世代）と`prev_cat`（1つ前、無ければNone）から参照されない
+    `revs/*.json`・`data/`配下の版を削除する（§5.4）。
 
-    project.jsonへの保存は行わない（呼び出し側がsave_project_jsonする）。名前・
-    next_source_id/next_tree_id（§4: 真値）はmetaの値をそのまま引き継ぐ。
-    bboxの算出にxyz.npyの全走査を伴うため、validate_lightより重い
-    （検証で不一致を検出した後にだけ呼ぶ想定、§7.6）。
-    """
-    folder = Path(folder)
-    new_meta = ProjectMeta(
-        json_version=meta.json_version,
-        next_source_id=meta.next_source_id,
-        next_tree_id=meta.next_tree_id,
-    )
+    `raw/`の孤児（どちらの目録にも現れないsource_id）だけは自動削除しない
+    （元LASからの再インポートが必要な、唯一失うと復旧できないデータのため）。
+    削除せずに、そのsource_idの一覧を返す（報告のみ）。
 
-    for source_id, smeta in meta.sources.items():
-        d = source_dir(folder, source_id)
-        xyz = np.load(d / "xyz.npy", mmap_mode="r")
-        assignment = np.load(d / "assignment.npy", mmap_mode="r")
-        new_meta.sources[source_id] = SourceMeta(
-            name=smeta.name,
-            n_points=int(xyz.shape[0]),
-            n_assigned=int(np.count_nonzero(np.asarray(assignment) > 0)),
-            bbox=_array_bbox(xyz),
-        )
-
-    for tree_id, tmeta in meta.trees.items():
-        d = tree_dir(folder, tree_id)
-        xyz = np.load(d / "xyz.npy", mmap_mode="r")
-        source_id_arr = np.load(d / "source_id.npy", mmap_mode="r")
-        sids, counts = np.unique(np.asarray(source_id_arr), return_counts=True)
-        new_meta.trees[tree_id] = TreeMeta(
-            name=tmeta.name,
-            n_points=int(xyz.shape[0]),
-            sources={int(s): int(c) for s, c in zip(sids, counts)},
-            bbox=_array_bbox(xyz),
-        )
-
-    return new_meta
-
-
-def repair_trees_from_assignment(folder: str | Path, meta: ProjectMeta) -> ProjectMeta:
-    """assignment.npyを真として Trees/*/ を再構築する（§7.6）。
-
-    全ソースのassignment.npyを読み、tree_idごとにその点を集めてTrees/<tid>/{xyz,
-    source_id,local_id}.npyを全書き換えする。project.jsonに存在しない（assignment.npy
-    にしか現れない）tree_idは「recovered_<tid>」名で新規登録する。逆に、meta.treesに
-    あるがどのassignment.npyにも現れなくなったtree_idは0点の個体として残す
-    （空個体は自動削除しない、§13）。
-
-    書き込みは1回のコミット（§7.4）にまとめる。project.jsonの保存も呼び出し側ではなく
-    この関数が行う（Trees/*/とproject.jsonが同じコミットで揃う必要があるため）。
+    削除の失敗はすべて無視する。呼び出し側から見て、この関数は例外を送出しない。
     """
     folder = Path(folder)
 
-    # tree_id -> [(source_id, local_id配列), ...]
-    per_tree: dict[int, list[tuple[int, np.ndarray]]] = {}
-    for source_id in meta.sources:
-        assignment = np.asarray(load_source_assignment(folder, source_id))
-        for tid in np.unique(assignment).tolist():
-            if tid == 0:
+    referenced_revs = {cat.rev}
+    if prev_cat is not None:
+        referenced_revs.add(prev_cat.rev)
+
+    referenced_source_ids = set(cat.sources)
+    referenced_tree_ids = set(cat.trees)
+    source_versions: dict[int, set[str]] = {}
+    tree_versions: dict[int, set[str]] = {}
+    for sid, s in cat.sources.items():
+        source_versions.setdefault(sid, set()).add(s.ref)
+    for tid, t in cat.trees.items():
+        tree_versions.setdefault(tid, set()).add(t.ref)
+    if prev_cat is not None:
+        referenced_source_ids |= set(prev_cat.sources)
+        referenced_tree_ids |= set(prev_cat.trees)
+        for sid, s in prev_cat.sources.items():
+            source_versions.setdefault(sid, set()).add(s.ref)
+        for tid, t in prev_cat.trees.items():
+            tree_versions.setdefault(tid, set()).add(t.ref)
+
+    # revs/*.json のうち、現在とprev_revのどちらでもないものを削除
+    revs_dir = folder / REVS_DIRNAME
+    if revs_dir.is_dir():
+        for entry in revs_dir.iterdir():
+            if entry.suffix == ".json" and entry.stem not in referenced_revs:
+                _unlink_ignore_errors(entry)
+
+    # data/Sources/<sid>/ ： 対象外のsidはディレクトリごと、対象内でも未参照の版だけ削除
+    sources_data_dir = folder / DATA_DIRNAME / SOURCES_DIRNAME
+    if sources_data_dir.is_dir():
+        for sid_dir in sources_data_dir.iterdir():
+            if not sid_dir.is_dir():
                 continue
-            local_ids = np.flatnonzero(assignment == tid).astype(np.int32)
-            per_tree.setdefault(int(tid), []).append((source_id, local_ids))
-
-    new_meta = ProjectMeta(
-        json_version=meta.json_version,
-        next_source_id=meta.next_source_id,
-        next_tree_id=meta.next_tree_id,
-        sources=dict(meta.sources),
-    )
-
-    ctx = begin_commit(folder)
-    all_tree_ids = set(meta.trees) | set(per_tree)
-    for tree_id in all_tree_ids:
-        parts = per_tree.get(tree_id, [])
-        if parts:
-            xyz_parts, sid_parts, lid_parts = [], [], []
-            for source_id, local_ids in parts:
-                src_xyz = load_source_xyz(folder, source_id, mmap=True)
-                xyz_parts.append(np.asarray(src_xyz[local_ids]))
-                sid_parts.append(np.full(len(local_ids), source_id, dtype=np.uint16))
-                lid_parts.append(local_ids)
-            xyz = np.vstack(xyz_parts)
-            source_id_arr = np.concatenate(sid_parts)
-            local_id_arr = np.concatenate(lid_parts)
-        else:
-            xyz = np.empty((0, 3), dtype=np.float64)
-            source_id_arr = np.empty(0, dtype=np.uint16)
-            local_id_arr = np.empty(0, dtype=np.int32)
-
-        save_tree_arrays(folder, tree_id, xyz, source_id_arr, local_id_arr, ctx=ctx)
-
-        existing = meta.trees.get(tree_id)
-        name = existing.name if existing is not None else f"recovered_{tree_id:04d}"
-        sids, counts = np.unique(source_id_arr, return_counts=True)
-        new_meta.trees[tree_id] = TreeMeta(
-            name=name,
-            n_points=len(xyz),
-            sources={int(s): int(c) for s, c in zip(sids, counts)},
-            bbox=_array_bbox(xyz),
-        )
-        if tree_id >= new_meta.next_tree_id:
-            new_meta.next_tree_id = tree_id + 1
-
-    # Sources/*/xyz.npy・assignment.npyはこのリペアで一切変更しないため、ディスク上の
-    # 現在の内容から素直にn_points/n_assigned/bboxを数え直せる（recompute_summaryと同じ計算）
-    for source_id, smeta in meta.sources.items():
-        xyz = load_source_xyz(folder, source_id, mmap=True)
-        assignment = np.asarray(load_source_assignment(folder, source_id))
-        new_meta.sources[source_id] = SourceMeta(
-            name=smeta.name, n_points=int(xyz.shape[0]),
-            n_assigned=int(np.count_nonzero(assignment > 0)),
-            bbox=_array_bbox(xyz),
-        )
-
-    save_project_json(folder, new_meta, ctx=ctx)
-    commit(ctx)
-    return new_meta
-
-
-def repair_assignment_from_trees(folder: str | Path, meta: ProjectMeta) -> ProjectMeta:
-    """Trees/*/ を真として Sources/*/assignment.npy を再構築する（§7.6）。
-
-    全個体のsource_id.npy/local_id.npyを読み、ソースごとにゼロ配列を組み立てて
-    (local_id -> tree_id) を書き込む。同じ(source_id, local_id)を複数の個体が
-    主張している場合は機械的に解決できないためRepairConflictErrorを送出し、
-    一切書き込まない（部分的な書き込みによるさらなる不整合を避けるため）。
-
-    書き込みは1回のコミット（§7.4）にまとめる。
-    """
-    folder = Path(folder)
-
-    # source_id -> assignment配列（ゼロ初期化）
-    assignments: dict[int, np.ndarray] = {}
-    claimed_by: dict[int, np.ndarray] = {}  # source_id -> 各local_idを主張したtree_id（0=未主張）
-    for source_id, smeta in meta.sources.items():
-        assignments[source_id] = np.zeros(smeta.n_points, dtype=np.int32)
-        claimed_by[source_id] = np.zeros(smeta.n_points, dtype=np.int32)
-
-    conflicts: list[str] = []
-    for tree_id in meta.trees:
-        _, source_id_arr, local_id_arr = load_tree_arrays(folder, tree_id)
-        source_id_arr = np.asarray(source_id_arr)
-        local_id_arr = np.asarray(local_id_arr)
-        for sid in np.unique(source_id_arr).tolist():
-            if sid not in assignments:
-                conflicts.append(
-                    f"tree {tree_id} が参照するsource {sid} がproject.jsonに存在しません"
-                )
+            try:
+                sid = int(sid_dir.name)
+            except ValueError:
                 continue
-            local_ids = local_id_arr[source_id_arr == sid]
-            claims = claimed_by[sid]
-            out_of_range = local_ids >= len(claims)
-            if out_of_range.any():
-                conflicts.append(
-                    f"tree {tree_id} のsource {sid} 由来の点にlocal_idがソース点数を"
-                    "超えるものがあります"
-                )
-                local_ids = local_ids[~out_of_range]
-                if len(local_ids) == 0:
-                    continue
-            already = claims[local_ids]
-            dup_mask = already != 0
-            if dup_mask.any():
-                dup_ids = np.unique(already[dup_mask]).tolist()
-                conflicts.append(
-                    f"source {sid} の一部の点をtree {tree_id} と個体{dup_ids}が"
-                    "重複して主張しています"
-                )
+            if sid not in referenced_source_ids:
+                _rmtree_ignore_errors(sid_dir)
                 continue
-            claims[local_ids] = tree_id
-            assignments[sid][local_ids] = tree_id
+            keep = source_versions.get(sid, set())
+            for ver_dir in sid_dir.iterdir():
+                if ver_dir.is_dir() and ver_dir.name not in keep:
+                    _rmtree_ignore_errors(ver_dir)
 
-    if conflicts:
-        raise RepairConflictError(
-            "リペアできない矛盾が見つかりました（一切書き込んでいません）:\n" + "\n".join(conflicts)
-        )
+    # data/Trees/<tid>/ ： 同様
+    trees_data_dir = folder / DATA_DIRNAME / TREES_DIRNAME
+    if trees_data_dir.is_dir():
+        for tid_dir in trees_data_dir.iterdir():
+            if not tid_dir.is_dir():
+                continue
+            try:
+                tid = int(tid_dir.name)
+            except ValueError:
+                continue
+            if tid not in referenced_tree_ids:
+                _rmtree_ignore_errors(tid_dir)
+                continue
+            keep = tree_versions.get(tid, set())
+            for ver_dir in tid_dir.iterdir():
+                if ver_dir.is_dir() and ver_dir.name not in keep:
+                    _rmtree_ignore_errors(ver_dir)
 
-    ctx = begin_commit(folder)
-    for source_id, assignment in assignments.items():
-        save_source_assignment(folder, source_id, assignment, ctx=ctx)
+    # raw/Sources/<sid>/ の孤児は削除せず、報告のみ
+    orphan_raw_source_ids: list[int] = []
+    raw_sources_dir = folder / RAW_DIRNAME / SOURCES_DIRNAME
+    if raw_sources_dir.is_dir():
+        for sid_dir in raw_sources_dir.iterdir():
+            if not sid_dir.is_dir():
+                continue
+            try:
+                sid = int(sid_dir.name)
+            except ValueError:
+                continue
+            if sid not in referenced_source_ids:
+                orphan_raw_source_ids.append(sid)
 
-    new_meta = recompute_summary(
-        folder, ProjectMeta(
-            json_version=meta.json_version,
-            next_source_id=meta.next_source_id,
-            next_tree_id=meta.next_tree_id,
-            sources=dict(meta.sources),
-            trees=dict(meta.trees),
-        ),
-    )
-    # recompute_summaryはディスク上の現在のassignment.npy（=リペア前）を読んでしまうため、
-    # n_assignedだけは今まさに書こうとしている新しいassignmentから計算し直す
-    for source_id, assignment in assignments.items():
-        new_meta.sources[source_id].n_assigned = int(np.count_nonzero(assignment > 0))
-
-    save_project_json(folder, new_meta, ctx=ctx)
-    commit(ctx)
-    return new_meta
+    return sorted(orphan_raw_source_ids)

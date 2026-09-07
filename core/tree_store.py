@@ -17,7 +17,8 @@ tree_store.py
   個体プールの点は定義上すべてそのtree_idだからである。代わりに保存時の書き戻しに使う
   local_id（元ソース内での位置）を各プールが持つ（§6.1、§7.2）。
 - ロードされていないソース・個体の情報（名前・点数・未分類%・bbox）は
-  `meta`（project.jsonのキャッシュ）から答えられる。ロード状態と無関係に一覧表示できる。
+  `meta`（現在の世代の目録 `revs/<rev>.json` のキャッシュ）から答えられる。
+  ロード状態と無関係に一覧表示できる。
 
 プールキー（PoolKey）:
 ──────────────────────────────────────
@@ -58,15 +59,15 @@ view_state:
 [モジュール関数]
 layer_id               ：　PoolKeyをシーンのレイヤ名（"src:1" / "tree:12"）へ変換する
 
-[カタログ（project.json由来。ロード状態と無関係に答えられる）]
-TreeStore.open         ：　プロジェクトフォルダを開く（中断した保存/インポートの復旧
-                          → project.jsonが無ければ新規作成、の順。§7.4）
+[カタログ（目録 revs/<rev>.json 由来。ロード状態と無関係に答えられる）]
+TreeStore.open         ：　プロジェクトフォルダを開く（ポインタ → 目録 → 存在確認、v3 §6.1）
 TreeStore.source_names ：　source_id -> ファイル名（property）
 TreeStore.tree_names   ：　tree_id -> 個体名（property）
 TreeStore.unclassified_percent：　各ソースの未分類点の割合(%)。未ロードのソースでも返る
 TreeStore.project_bbox ：　全ソースbboxの合成（カメラ初期化・高さ範囲用）
 TreeStore.loaded_bbox  ：　ロード済みプールのbboxの合成
 TreeStore.add_source   ：　インポート済みソースをmetaに登録しsource_idを発行する（ロードはしない）
+TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」としてインポートする（v3 §10.1）
 
 [ロード / アンロード（§6.2）]
 TreeStore.load_source  ：　assignment==0 の点だけを未分類プールへ載せる
@@ -88,12 +89,14 @@ TreeStore.create_tree  ：　選択点を両プールから抜き取り、新し
 TreeStore.rename_tree  ：　meta上の個体名を変更する（npyには触れない、§7.5）
 TreeStore.set_source_color / set_tree_color
 
-[保存（§7.1〜7.4）]
+[保存（v3 §5）]
 TreeStore.has_unsaved_changes：　pending / dirty_trees が空でないか
-TreeStore.save         ：　dirty_treesの全書き換え → pendingのassignment書き戻し → project.json
-                          を1回のマニフェストコミット（project_store.commit）にまとめる
+TreeStore.save         ：　dirty_treesの全書き換え → pendingのassignment書き戻し → 目録 → ポインタ
+                          の順に新しい世代を1つ作る（v3 §5.2）。既存ファイルには一切触れない
 
 [内部メソッド]
+TreeStore._commit_generation：　目録を書きポインタを置換して新しい世代を確定させる（v3 §5.2手順4-5）
+TreeStore._collect_garbage：　2世代から参照されない版を削除する（v3 §5.4。失敗は無視する）
 TreeStore._sync_catalog ：　metaに載っている全ソース・個体の色と表示フラグを初期化する
 TreeStore._record_pending：　pendingに (local_id配列, 新tree_id) を1件積む
 TreeStore._shrink_source_pool / _shrink_tree_pool：　プールから行を抜き、clip_maskを縮小する
@@ -104,13 +107,45 @@ TreeStore._update_visible_indices：　プール単位でvisible_indices/selecta
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
 from core import project_store as ps
-from core.project_store import ProjectMeta, SourceMeta, TreeMeta
+from core.project_store import Catalog, SourceEntry, TreeEntry
+
+
+class ProjectPointerMissingError(Exception):
+    """project.jsonが無い（または壊れている）が、revs/に目録が残っている場合（v3 §6.3）。
+
+    ポインタは再生成できるが、**自動では書き込まず可否をユーザーに確認する**と決まって
+    いるため、TreeStore側では再生成せずこの例外で呼び出し側（GUI）へ委ねる。
+    `latest_rev`は連番が最大の目録＝現在の世代とみなすべきrev ID。
+    """
+
+    def __init__(self, latest_rev: str):
+        super().__init__(
+            f"project.json が見つかりません。目録 {latest_rev} から再生成できます。"
+        )
+        self.latest_rev = latest_rev
+
+
+class ProjectRefsMissingError(Exception):
+    """目録が参照するファイルが実在しない（不変条件12違反、v3 §6.2）。
+
+    `prev_rev`（＝目録のparent）で開き直せる可能性があるため、呼び出し側が
+    「1つ前の世代で開く / 中止」を選べるように両方を持たせる（§6.1 手順4）。
+    """
+
+    def __init__(self, rev: str, missing: list[str], prev_rev: str | None):
+        super().__init__(
+            f"世代 {rev} が参照するファイルが {len(missing)} 件見つかりません。"
+        )
+        self.rev = rev
+        self.missing = missing
+        self.prev_rev = prev_rev
 
 
 PALETTE_COLORS: list[list[float]] = [
@@ -177,9 +212,12 @@ class TreePool:
 
 class TreeStore:
 
-    def __init__(self, folder: str | Path | None = None, meta: ProjectMeta | None = None):
+    def __init__(self, folder: str | Path | None = None, meta: Catalog | None = None):
         self.folder: Path | None = Path(folder) if folder is not None else None
-        self.meta: ProjectMeta = meta if meta is not None else ProjectMeta()
+        # 現在の世代の目録。`meta.rev`が現在の世代、各エントリの`ref`がその版（v3 §4.2）
+        self.meta: Catalog = meta if meta is not None else ps.empty_catalog(ps.UNWRITTEN_REF)
+        # ゴミ回収が見つけた、どちらの目録にも載っていないraw/のsid（削除せず報告のみ、v3 §5.4）
+        self.orphan_raw_source_ids: list[int] = []
 
         self.loaded_sources: dict[int, SourcePool] = {}
         self.loaded_trees: dict[int, TreePool] = {}
@@ -210,24 +248,77 @@ class TreeStore:
     # ──────────────────────────────────────
 
     @classmethod
-    def open(cls, folder: str | Path) -> "TreeStore":
-        """プロジェクトフォルダを開く。
+    def open(cls, folder: str | Path, rev: str | None = None) -> "TreeStore":
+        """プロジェクトフォルダを開く（v3 §6.1: ポインタ → 目録 → 存在確認 → ゴミ回収）。
 
-        まず前回の保存/インポートが中断していないかを復旧する（§7.4のマニフェスト方式。
-        manifest.jsonがあればロールフォワード、無く`.commit/`だけ残っていればロールバック、
-        冪等）。その後project.jsonが無ければ空のプロジェクトとして新規作成する（新しい
-        フォルダを「Open Project」で指定した場合）。json_versionが無い/未知の場合は
-        project_store側がUnsupportedProjectVersionErrorを送出し、ここでは捕まえない（§9）。
-        プールは一切ロードしない（遅延ロード、§6）。
+        v3では保存が既存ファイルに触れずコミット点も1つしかないため、中断した保存の
+        復旧処理（v2のマニフェスト方式）は不要になった。読むのは`project.json`と
+        目録の2ファイルだけで、**点データは1バイトも読まない**（遅延ロード、§6.1手順6）。
+
+        Parameters
+        ----------
+        rev : Noneなら`project.json`が指す世代を開く。rev IDを渡すとポインタを読まずに
+            その世代を開く（§6.1手順4の「1つ前の世代で開く」と、§6.3のポインタ再生成）。
+
+        Raises
+        ------
+        ps.UnsupportedProjectVersionError : json_versionが3以外（旧形式を含む、§8）
+        ProjectPointerMissingError : project.jsonは無いが目録は残っている（§6.3）
+        ProjectRefsMissingError : 目録が参照するファイルが実在しない（§6.2）
         """
         folder = Path(folder)
-        ps.recover_commit(folder)
-        if (folder / ps.PROJECT_JSON_NAME).exists():
-            meta = ps.load_project_json(folder)
-        else:
-            meta = ProjectMeta()
-            ps.save_project_json(folder, meta)
-        return cls(folder, meta)
+
+        from_pointer = rev is None
+        if from_pointer:
+            if not (folder / ps.PROJECT_JSON_NAME).exists():
+                latest = ps.find_latest_rev(folder)
+                if latest is not None:
+                    # ポインタだけを失った状態。再生成の可否はユーザーが決める（§6.3）
+                    raise ProjectPointerMissingError(latest)
+                # 目録も無い＝新しいフォルダ。最初の世代を作って開く
+                cat = ps.empty_catalog(ps.new_rev_id(None))
+                ps.commit_catalog(folder, cat, prev_rev=None)
+                return cls(folder, cat)
+            try:
+                rev = ps.load_pointer(folder).rev
+            except ps.UnsupportedProjectVersionError:
+                raise  # 旧形式は再生成の対象ではない。必ずエラーで中止する（§8）
+            except Exception:
+                # project.jsonが壊れている。中身が読めない以上、無いのと同じ扱い（§6.1手順1）
+                rev = None
+
+        try:
+            cat = ps.load_catalog(folder, rev) if rev is not None else None
+        except OSError:
+            cat = None  # ポインタが指す目録が読めない
+        if cat is None:
+            latest = ps.find_latest_rev(folder) if from_pointer else None
+            if latest is None:
+                raise FileNotFoundError(
+                    f"目録が読めません（rev={rev}）。revs/ に目録が残っていません。"
+                )
+            raise ProjectPointerMissingError(latest)
+
+        missing = ps.check_refs(folder, cat)
+        if missing:
+            raise ProjectRefsMissingError(rev=cat.rev, missing=missing, prev_rev=cat.parent)
+
+        store = cls(folder, cat)
+        store._collect_garbage(store._load_parent_catalog())
+        return store
+
+    def _load_parent_catalog(self) -> Catalog | None:
+        """1つ前の世代の目録を読む。無い/読めない場合はNone。
+
+        ポインタの`prev_rev`ではなく目録の`parent`から辿る。両者は必ず一致し（§4.2）、
+        目録は自己記述的なのでポインタが古くても正しい親に行き着く。
+        """
+        if self.folder is None or self.meta.parent is None:
+            return None
+        try:
+            return ps.load_catalog(self.folder, self.meta.parent)
+        except Exception:
+            return None
 
     def _sync_catalog(self):
         """metaに載っている全ソース・個体について、色と表示/ロックフラグを初期化する。
@@ -283,19 +374,89 @@ class TreeStore:
                    if tid in self.meta.trees]
         return _combine_bboxes(bboxes)
 
-    def add_source(self, name: str, n_points: int, bbox: ps.BBox) -> int:
+    def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str) -> int:
         """インポート済みのソースをmetaへ登録しsource_idを発行する。
 
-        xyzは受け取らない。インポートの出口は Sources/NNNN/xyz.npy であり、
-        インポートは常にアンロード状態で完了する（§11.3）。
+        xyzは受け取らない。インポートの出口は raw/Sources/NNNN/xyz.npy であり、
+        インポートは常にアンロード状態で完了する（§11.3 / v3 §10.1）。
+        `ref`は、そのソースの`assignment.npy`を書いた世代のrev ID（v3 §4.3）。
         """
         source_id = self.meta.next_source_id
         self.meta.next_source_id += 1
-        self.meta.sources[source_id] = SourceMeta(
-            name=name, n_points=int(n_points), n_assigned=0, bbox=bbox,
+        self.meta.sources[source_id] = SourceEntry(
+            name=name, ref=ref, n_points=int(n_points), n_assigned=0, bbox=bbox,
         )
         self._init_source_state(source_id)
         return source_id
+
+    def import_las_files(
+        self,
+        paths: list[str | Path],
+        on_file: Callable[[int, Path], None] | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[int]:
+        """複数のLASを**まとめて1つの世代**としてインポートする（v3 §10.1）。
+
+        手順は §10.1 のとおり: rev IDを1つ採番 → 各LASを
+        `raw/Sources/<sid>/xyz.npy` と `data/Sources/<sid>/<rev>/assignment.npy` へ書く
+        → 目録に全ソースを足して `revs/<rev>.json` を書く → `project.json` を置換
+        （★コミット点）→ ゴミ回収。**インポートは常にアンロード状態で完了する**ので、
+        3Dビューには何も出ず、目録に行が増えるだけである。
+
+        途中で失敗した場合、`project.json` は元のままなので書きかけのファイルは
+        どちらの目録にも載らない孤児になる（`data/`側は次のゴミ回収で消え、`raw/`側は
+        報告のみ）。メモリ側も呼び出し前の状態へ巻き戻すので、ディスクと食い違わない。
+        やり直しは同じ`sid`が再発行されるが、`import_las_to_npy`が
+        「目録に無いsidの`raw/`」だけを回収するので成功する（§10.1）。
+
+        未保存の変更があるときは実行できない。目録には新しい個体の`ref`（保存されるまで
+        `UNWRITTEN_REF`）やnpyより先に進んだサマリが載っており、それをコミットすると
+        不変条件12を破るためである（設計書に規定が無いための実装上の判断）。
+
+        Parameters
+        ----------
+        on_file : callable(index, path), optional  … 各ファイルの読み込み開始時に呼ぶ
+        on_progress : callable(points_done, points_total), optional … 現在のファイルの進捗
+
+        Returns
+        -------
+        発行した source_id のリスト（入力の順）
+        """
+        folder = self._require_folder()
+        if self.has_unsaved_changes():
+            raise ValueError(
+                "未保存の変更があります。LASのインポートの前に保存してください。"
+            )
+
+        rev = ps.new_rev_id(self.meta.rev)
+        saved_sources = dict(self.meta.sources)
+        saved_next_source_id = self.meta.next_source_id
+        added: list[int] = []
+        try:
+            for i, p in enumerate(paths):
+                path = Path(p)
+                if on_file is not None:
+                    on_file(i, path)
+                # 出力先のパスにidが要るので、発行前のidを先に見る（add_sourceが同じidを
+                # 発行することを確認してから使う）。この時点でsidは目録に無いため、
+                # 中断したインポートの残骸があれば import_las_to_npy が回収する
+                source_id = self.meta.next_source_id
+                info = ps.import_las_to_npy(
+                    path, folder, self.meta, source_id, rev, on_progress=on_progress,
+                )
+                assigned = self.add_source(path.name, info["n_points"], info["bbox"], ref=rev)
+                assert assigned == source_id
+                added.append(source_id)
+
+            prev_cat = self._commit_generation(rev)
+        except Exception:
+            # ディスクは何も確定していない。メモリも呼び出し前の状態へ戻す
+            self.meta.sources = saved_sources
+            self.meta.next_source_id = saved_next_source_id
+            raise
+
+        self._collect_garbage(prev_cat)
+        return added
 
     # ──────────────────────────────────────
     # ロード / アンロード（§6.2）
@@ -340,7 +501,8 @@ class TreeStore:
             return
         folder = self._require_folder()
 
-        assignment = np.asarray(ps.load_source_assignment(folder, source_id)).copy()
+        assignment = np.asarray(
+            ps.load_source_assignment(folder, self.meta, source_id)).copy()
         for local_ids, tid in self.pending.get(source_id, []):
             assignment[local_ids] = tid
 
@@ -376,7 +538,7 @@ class TreeStore:
         if tree_id in self.loaded_trees:
             return
         folder = self._require_folder()
-        xyz, source_id_arr, local_id_arr = ps.load_tree_arrays(folder, tree_id)
+        xyz, source_id_arr, local_id_arr = ps.load_tree_arrays(folder, self.meta, tree_id)
         self.loaded_trees[tree_id] = TreePool(
             xyz=np.ascontiguousarray(xyz, dtype=np.float64),
             source_id=np.ascontiguousarray(source_id_arr, dtype=np.uint16),
@@ -634,8 +796,10 @@ class TreeStore:
             local_id_arr = np.empty(0, dtype=np.int32)
 
         self.loaded_trees[tree_id] = TreePool(xyz, source_id_arr, local_id_arr)
-        self.meta.trees[tree_id] = TreeMeta(
-            name=name, n_points=0, sources={}, bbox=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        # まだディスクに版が無いのでrefはセンチネル。保存時にその世代のrev IDへ差し替わる
+        self.meta.trees[tree_id] = TreeEntry(
+            name=name, ref=ps.UNWRITTEN_REF, n_points=0, sources={},
+            bbox=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
         )
         self._refresh_tree_meta(tree_id)
         self._init_tree_state(tree_id)
@@ -653,9 +817,27 @@ class TreeStore:
         self._update_visible_indices()
         return tree_id
 
-    def rename_tree(self, tree_id: int, new_name: str):
-        """個体名を変更する。npyには一切触れない（§7.5）。"""
+    def rename_tree(self, tree_id: int, new_name: str) -> bool:
+        """個体名を変更する。npyには一切触れない（v3 §5.6）。
+
+        目録は不変なので、リネームの反映にも新しい世代の作成が必要になる。ただし
+        書くのは目録だけで、すべてのオブジェクトの`ref`は前の世代から引き継がれるため
+        データの書き込みはゼロである。
+
+        - **未保存の変更がない** … その場で目録だけの新しい世代を作る
+        - **未保存の変更がある** … 次の保存に相乗りさせる（目録のサマリがnpyより
+          先に進むのを防ぐため）
+
+        Returns
+        -------
+        新しい世代を作ったか（Falseなら次回の保存に載る）
+        """
         self.meta.trees[tree_id].name = new_name
+        if self.folder is None or self.has_unsaved_changes():
+            return False
+        prev_cat = self._commit_generation(ps.new_rev_id(self.meta.rev))
+        self._collect_garbage(prev_cat)
+        return True
 
     def set_source_color(self, source_id: int, color: list[float]):
         self.source_colors[source_id] = list(color)
@@ -670,36 +852,120 @@ class TreeStore:
     def has_unsaved_changes(self) -> bool:
         return bool(self.pending or self.dirty_trees)
 
-    def save(self):
-        """個体 → assignment → project.json を、1回のマニフェストコミットにまとめて書き出す
-        （§7.3 の書き込み順序、§7.4 の一括コミット）。
+    def save(self) -> bool:
+        """変更されたオブジェクトだけを新しい版として書き、1つの世代を作る（v3 §5.2）。
 
-        個体はロード中にしか変更されず、ロード中は全点がメモリにあるので全書き換えでよい（§7.1）。
-        assignmentへの書き戻しはpendingをsource_idごとにまとめて適用する。対象ソースが
-        ロードされていなくても実行できる（§7.2）。dirty_treesの各個体・pendingの各ソース・
-        project.jsonはすべて同じCommitContextに積み、`ps.commit`が1回のmanifest.json置換
-        （★コミット点）を経てまとめて確定させるため、保存の途中で中断しても次回起動時の
-        `ps.recover_commit`が全部戻すか全部進めるかのどちらかにする。
+        手順:
+          1. 新しいrev ID `R` を採番する
+          2. `dirty_trees` の各個体を `data/Trees/<tid>/R/` へ書く。個体はロード中にしか
+             変更されず、ロード中は全点がメモリにあるので全書き換えでよい
+          3. `pending` の各ソースについて、現在の版の `assignment.npy` を読んで
+             scatter writeし、`data/Sources/<sid>/R/assignment.npy` へ書く。
+             **対象ソースがロードされていなくても実行できる**（個体が source_id /
+             local_id を持っているため）
+          4. 触れなかったオブジェクトの `ref` はそのまま書き写して `revs/R.json` を書く
+          5. `project.json` を差し替える ← ★ コミット点（ここ1回だけ）
+          6. `pending` / `dirty_trees` をクリアする
+          7. ゴミ回収（失敗は無視する）
+
+        **既存のファイルには一切触れない**ので、5 より前で中断してもディスクの状態は
+        まったく変わらず、書きかけのファイルはどちらの目録にも載らない孤児として残る
+        だけである（次回のゴミ回収で消える）。
+
+        Returns
+        -------
+        新しい世代を作ったか（変更が無ければ何も書かずFalse）
         """
         folder = self._require_folder()
-        ctx = ps.begin_commit(folder)
+        if not self.has_unsaved_changes():
+            return False  # 変更なし: 新しい世代を作らない（§5.2）
 
+        rev = ps.new_rev_id(self.meta.rev)
+        new_sources = dict(self.meta.sources)
+        new_trees = dict(self.meta.trees)
+
+        # 2. dirtyな個体を書く。サマリ（n_points/sources/bbox）は編集時点で
+        #    _refresh_tree_meta が更新済みなので、refだけを新しい版に差し替える
         for tree_id in sorted(self.dirty_trees):
             pool = self.loaded_trees.get(tree_id)
             if pool is None:
                 # 個体はロード中にしか編集されないため、ここに来るのは実装バグ
                 raise RuntimeError(f"個体 {tree_id} に未保存の変更があるがロードされていない")
-            ps.save_tree_arrays(folder, tree_id, pool.xyz, pool.source_id, pool.local_id, ctx=ctx)
+            ps.write_tree_arrays(folder, tree_id, rev,
+                                 pool.xyz, pool.source_id, pool.local_id)
+            new_trees[tree_id] = replace(self.meta.trees[tree_id], ref=rev)
 
+        # 3. assignmentの書き戻し。n_assignedは書いた配列から数え直す（こちらが正）
         for source_id, edits in self.pending.items():
-            assignment = np.asarray(ps.load_source_assignment(folder, source_id)).copy()
+            assignment = np.asarray(
+                ps.load_source_assignment(folder, self.meta, source_id)).copy()
             for local_ids, tree_id in edits:
                 assignment[local_ids] = tree_id
-            ps.save_source_assignment(folder, source_id, assignment, ctx=ctx)
-            self.meta.sources[source_id].n_assigned = int(np.count_nonzero(assignment > 0))
+            ps.write_source_assignment(folder, source_id, rev, assignment)
+            new_sources[source_id] = replace(
+                self.meta.sources[source_id], ref=rev,
+                n_assigned=int(np.count_nonzero(assignment > 0)),
+            )
 
-        ps.save_project_json(folder, self.meta, ctx=ctx)
-        ps.commit(ctx)
+        # 4-5. 目録 → ポインタ（★コミット点）
+        prev_cat = self._commit_generation(rev, sources=new_sources, trees=new_trees)
 
+        # 6.
         self.pending = {}
         self.dirty_trees = set()
+
+        # 7.
+        self._collect_garbage(prev_cat)
+        return True
+
+    # ──────────────────────────────────────
+    # 世代の確定とゴミ回収（v3 §5.2 手順4-5, §5.4）
+    # ──────────────────────────────────────
+
+    def _commit_generation(self, rev: str,
+                           sources: dict[int, SourceEntry] | None = None,
+                           trees: dict[int, TreeEntry] | None = None) -> Catalog | None:
+        """新しい目録を書き`project.json`を置換して世代を確定させる（§5.2 手順4-5）。
+
+        目録は差分ではなくその世代の完全な状態なので（§4.4）、変更のなかった
+        オブジェクトのエントリも前の世代からそのまま書き写す。`sources`/`trees`を
+        省略すると現在のものをそのまま引き継ぐ（＝データを書かない、リネームのみの世代）。
+
+        成功した場合だけ`self.meta`を新しい目録へ差し替え、**1つ前の目録を返す**
+        （ゴミ回収が参照集合を組み立てるのに要る）。
+        """
+        folder = self._require_folder()
+        parent = self.meta.rev if self.meta.rev != ps.UNWRITTEN_REF else None
+        new_cat = Catalog(
+            rev=rev,
+            parent=parent,
+            created_at=ps.utc_now_iso(),
+            next_source_id=self.meta.next_source_id,
+            next_tree_id=self.meta.next_tree_id,
+            sources=dict(self.meta.sources) if sources is None else sources,
+            trees=dict(self.meta.trees) if trees is None else trees,
+        )
+        ps.commit_catalog(folder, new_cat, prev_rev=parent)  # ★ コミット点
+        prev_cat = self.meta
+        self.meta = new_cat
+        return prev_cat if parent is not None else None
+
+    def _collect_garbage(self, prev_cat: Catalog | None):
+        """現在の世代と1つ前から参照されない版を削除する（§5.4）。
+
+        **失敗は無視する。** 削除できなかったものは参照されないファイルとして残るだけで
+        正しさには影響せず、次回に再試行される。`raw/`の孤児は削除せず、
+        `orphan_raw_source_ids`に記録して呼び出し側の報告に委ねる。
+
+        1つ前の目録が読めなかった場合（prev_catがNoneでmeta.parentが有る）は、
+        保持すべき版が分からないためゴミ回収そのものを見送る。誤って
+        「1つ前の世代で開く」復旧手段を消してしまわないため。
+        """
+        if self.folder is None:
+            return
+        if prev_cat is None and self.meta.parent is not None:
+            return
+        try:
+            self.orphan_raw_source_ids = ps.collect_garbage(self.folder, self.meta, prev_cat)
+        except Exception:
+            pass

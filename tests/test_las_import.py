@@ -1,4 +1,9 @@
-"""LASインポート import_las_to_npy に関するテスト（docs/data_structure.md §11.3）。"""
+"""LASインポート import_las_to_npy に関するテスト（docs/data_structure_v3.md §10.1）。
+
+インポートの出口は `raw/Sources/<sid>/xyz.npy`（不変・版を持たない）と、
+ゼロ埋めの `data/Sources/<sid>/<rev>/assignment.npy`（全点未分類）の2つ。
+目録の更新とコミットはこの関数の責務ではない（`TreeStore.import_las_files` が行う）。
+"""
 
 from __future__ import annotations
 
@@ -27,15 +32,28 @@ def las_file(tmp_path):
     return path, xyz
 
 
-def test_import_writes_xyz_and_assignment(las_file, tmp_path):
-    path, xyz = las_file
-    dst = tmp_path / "Sources" / "0001"
+@pytest.fixture
+def empty_cat():
+    """まだソースを1つも持たない目録（インポート先の初期状態）。"""
+    return ps.empty_catalog(ps.new_rev_id(None))
 
-    result = ps.import_las_to_npy(path, dst)
+
+def _import(path, folder, cat, source_id=1, rev=None, **kwargs):
+    rev = rev or ps.new_rev_id(cat.rev)
+    result = ps.import_las_to_npy(path, folder, cat, source_id, rev, **kwargs)
+    return result, rev
+
+
+def test_import_writes_raw_xyz_and_zeroed_assignment(las_file, tmp_path, empty_cat):
+    path, xyz = las_file
+    folder = tmp_path / "project"
+
+    result, rev = _import(path, folder, empty_cat)
 
     assert result["n_points"] == len(xyz)
-    loaded_xyz = np.load(dst / "xyz.npy")
-    loaded_assign = np.load(dst / "assignment.npy")
+    loaded_xyz = np.load(ps.raw_xyz_path(folder, 1))
+    loaded_assign = np.load(folder / ps.DATA_DIRNAME / ps.SOURCES_DIRNAME / "0001" / rev
+                            / "assignment.npy")
 
     assert loaded_xyz.dtype == np.float64
     assert loaded_xyz.shape == (len(xyz), 3)
@@ -47,22 +65,22 @@ def test_import_writes_xyz_and_assignment(las_file, tmp_path):
     assert np.allclose(loaded_xyz, xyz, atol=1e-3)
 
 
-def test_import_bbox_matches_data(las_file, tmp_path):
-    path, xyz = las_file
-    dst = tmp_path / "Sources" / "0001"
-    result = ps.import_las_to_npy(path, dst)
+def test_import_bbox_matches_data(las_file, tmp_path, empty_cat):
+    path, _ = las_file
+    folder = tmp_path / "project"
+    result, _ = _import(path, folder, empty_cat)
 
     lo, hi = result["bbox"]
-    loaded_xyz = np.load(dst / "xyz.npy")
+    loaded_xyz = np.load(ps.raw_xyz_path(folder, 1))
     assert np.allclose(lo, loaded_xyz.min(axis=0), atol=1e-3)
     assert np.allclose(hi, loaded_xyz.max(axis=0), atol=1e-3)
 
 
-def test_import_calls_on_progress_with_final_total(las_file, tmp_path):
+def test_import_calls_on_progress_with_final_total(las_file, tmp_path, empty_cat):
     path, xyz = las_file
-    dst = tmp_path / "Sources" / "0001"
     calls = []
-    ps.import_las_to_npy(path, dst, on_progress=lambda done, total: calls.append((done, total)))
+    _import(path, tmp_path / "project", empty_cat,
+            on_progress=lambda done, total: calls.append((done, total)))
 
     assert calls
     assert calls[-1] == (len(xyz), len(xyz))
@@ -70,46 +88,85 @@ def test_import_calls_on_progress_with_final_total(las_file, tmp_path):
     assert all(a[0] <= b[0] for a, b in zip(calls, calls[1:]))
 
 
-def test_import_does_not_leave_tmp_files(las_file, tmp_path):
+def test_import_does_not_leave_tmp_files(las_file, tmp_path, empty_cat):
     path, _ = las_file
-    dst = tmp_path / "Sources" / "0001"
-    ps.import_las_to_npy(path, dst)
-    assert list(dst.glob("*.tmp*")) == []
+    folder = tmp_path / "project"
+    _import(path, folder, empty_cat)
+    assert list(ps.raw_xyz_path(folder, 1).parent.glob("*.tmp*")) == []
 
 
-def test_import_chunked_matches_single_chunk(tmp_path, monkeypatch):
+def test_import_chunked_matches_single_chunk(tmp_path, monkeypatch, empty_cat):
     """CHUNK_SIZEより多い点数でも、複数チャンクに分けて正しく書き込まれることを確認する。"""
     monkeypatch.setattr(ps, "CHUNK_SIZE", 100)  # 小さくして複数チャンクを強制する
     rng = np.random.default_rng(3)
     xyz = rng.random((357, 3)) * 50
     path = tmp_path / "in.las"
     _write_las(path, xyz)
-    dst = tmp_path / "Sources" / "0001"
+    folder = tmp_path / "project"
 
     calls = []
-    result = ps.import_las_to_npy(path, dst, on_progress=lambda d, t: calls.append((d, t)))
+    result, _ = _import(path, folder, empty_cat,
+                        on_progress=lambda d, t: calls.append((d, t)))
 
     assert result["n_points"] == 357
     assert len(calls) == 4  # ceil(357/100)
     assert calls[-1] == (357, 357)
-    loaded_xyz = np.load(dst / "xyz.npy")
-    assert np.allclose(loaded_xyz, xyz, atol=1e-3)
+    assert np.allclose(np.load(ps.raw_xyz_path(folder, 1)), xyz, atol=1e-3)
 
 
-def test_import_missing_file_raises(tmp_path):
+def test_import_missing_file_raises(tmp_path, empty_cat):
     with pytest.raises(FileNotFoundError):
-        ps.import_las_to_npy(tmp_path / "nope.las", tmp_path / "Sources" / "0001")
+        _import(tmp_path / "nope.las", tmp_path / "project", empty_cat)
 
 
-def test_import_empty_las(tmp_path):
+def test_import_empty_las(tmp_path, empty_cat):
     xyz = np.empty((0, 3), dtype=np.float64)
     path = tmp_path / "empty.las"
     _write_las(path, xyz)
-    dst = tmp_path / "Sources" / "0001"
+    folder = tmp_path / "project"
 
-    result = ps.import_las_to_npy(path, dst)
+    result, rev = _import(path, folder, empty_cat)
     assert result["n_points"] == 0
-    loaded_xyz = np.load(dst / "xyz.npy")
-    loaded_assign = np.load(dst / "assignment.npy")
+    loaded_xyz = np.load(ps.raw_xyz_path(folder, 1))
+    loaded_assign = np.load(folder / ps.DATA_DIRNAME / ps.SOURCES_DIRNAME / "0001" / rev
+                            / "assignment.npy")
     assert loaded_xyz.shape == (0, 3)
     assert loaded_assign.shape == (0,)
+
+
+# ──────────────────────────────────────
+# 中断したインポートのやり直し（§10.1）
+# ──────────────────────────────────────
+
+def test_import_reclaims_raw_of_a_sid_absent_from_the_catalog(las_file, tmp_path, empty_cat):
+    """目録に載っていないsidの raw/ は、これから使うIDとして回収してから書き直す。
+
+    中断したインポートでは目録がコミットされておらず next_source_id も進んでいないため、
+    やり直すと同じsidが再発行される。既存ファイルへの書き込みは禁止（§5.3）なので、
+    回収しないとユーザーが手で消すまでやり直しが必ず失敗する。
+    """
+    path, xyz = las_file
+    folder = tmp_path / "project"
+
+    # 1回目（中断した想定：ファイルは書かれたが目録はコミットされていない）
+    _import(path, folder, empty_cat)
+    assert ps.raw_xyz_path(folder, 1).exists()
+
+    # 2回目。sid=1 はまだ目録に無いので、やり直せる
+    result, rev = _import(path, folder, empty_cat)
+    assert result["n_points"] == len(xyz)
+    assert np.allclose(np.load(ps.raw_xyz_path(folder, 1)), xyz, atol=1e-3)
+
+
+def test_import_never_deletes_raw_of_a_sid_in_the_catalog(las_file, tmp_path, built_project):
+    """目録に載っているsidの raw/ は、いかなる場合も削除しない（§10.1）。"""
+    path, _ = las_file
+    folder = built_project.folder
+    raw_path = ps.raw_xyz_path(folder, 1)  # 目録に載っているソース
+    before = raw_path.read_bytes()
+
+    with pytest.raises(FileExistsError):
+        ps.import_las_to_npy(path, folder, built_project.meta, 1,
+                             ps.new_rev_id(built_project.meta.rev))
+
+    assert raw_path.read_bytes() == before

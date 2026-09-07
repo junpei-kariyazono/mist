@@ -1,13 +1,12 @@
 """
-test_project_store_v3.py
-=========================
-core/project_store_v3.py（docs/data_structure_v3.md, json_version: 3）のテスト。
+test_project_store.py
+=====================
+core/project_store.py（docs/data_structure_v3.md, json_version: 3）のテスト。
 
-既存の tests/conftest.py は v2 プロジェクト用のフィクスチャなので触らない。
-v3 用の組み立てヘルパーはこのファイル内に閉じる。
-
-`_save()` は `TreeStore.save()`（フェーズ2で実装予定）が行う手順（設計書 §5.2）を
-テスト用に模したものであり、project_store_v3 の公開APIではない。
+永続層だけを対象とし、`TreeStore` には依存しない。`_save()` は
+`TreeStore.save()` が行う手順（設計書 §5.2）をテスト用に模したものであり、
+project_store の公開APIではない。`TreeStore` 側から見た保存の検証は
+tests/test_tree_store.py が行う。
 """
 
 from __future__ import annotations
@@ -20,14 +19,14 @@ import laspy
 import numpy as np
 import pytest
 
-from core import project_store_v3 as ps3
+from core import project_store as ps
 
 
 # ──────────────────────────────────────
 # テスト用の組み立てヘルパー（TreeStore.save/openの手順を模す、§5.2/§6.1）
 # ──────────────────────────────────────
 
-def _bbox(xyz: np.ndarray) -> ps3.BBox:
+def _bbox(xyz: np.ndarray) -> ps.BBox:
     if len(xyz) == 0:
         return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     a = np.asarray(xyz)
@@ -36,7 +35,7 @@ def _bbox(xyz: np.ndarray) -> ps3.BBox:
 
 def _write_raw_xyz(folder: Path, source_id: int, xyz: np.ndarray):
     """raw/Sources/<sid>/xyz.npy を直接書く（import_las_to_npyを経由しない合成データ用）。"""
-    path = ps3.raw_xyz_path(folder, source_id)
+    path = ps.raw_xyz_path(folder, source_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         np.save(f, np.ascontiguousarray(xyz, dtype=np.float64))
@@ -45,42 +44,42 @@ def _write_raw_xyz(folder: Path, source_id: int, xyz: np.ndarray):
 def _build_initial_catalog(folder: Path, source_xyz: dict[int, np.ndarray],
                             source_assign: dict[int, np.ndarray],
                             tree_arrays: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]]
-                            ) -> ps3.Catalog:
+                            ) -> ps.Catalog:
     """最初の世代（インポート直後に相当）を組み立ててコミットする。"""
-    rev = ps3.new_rev_id(None)
+    rev = ps.new_rev_id(None)
 
     sources = {}
     for sid, xyz in source_xyz.items():
         assign = source_assign[sid]
         _write_raw_xyz(folder, sid, xyz)
-        ps3.write_source_assignment(folder, sid, rev, assign)
-        sources[sid] = ps3.SourceEntry(
+        ps.write_source_assignment(folder, sid, rev, assign)
+        sources[sid] = ps.SourceEntry(
             name=f"source_{sid}.las", ref=rev, n_points=len(xyz),
             n_assigned=int(np.count_nonzero(assign > 0)), bbox=_bbox(xyz),
         )
 
     trees = {}
     for tid, (xyz, sid_arr, lid_arr) in tree_arrays.items():
-        ps3.write_tree_arrays(folder, tid, rev, xyz, sid_arr, lid_arr)
+        ps.write_tree_arrays(folder, tid, rev, xyz, sid_arr, lid_arr)
         sids, counts = np.unique(np.asarray(sid_arr), return_counts=True)
-        trees[tid] = ps3.TreeEntry(
+        trees[tid] = ps.TreeEntry(
             name=f"tree_{tid:03d}", ref=rev, n_points=len(xyz),
             sources={int(s): int(c) for s, c in zip(sids, counts)}, bbox=_bbox(xyz),
         )
 
-    cat = ps3.Catalog(
+    cat = ps.Catalog(
         rev=rev, parent=None, created_at="2026-09-07T00:00:00Z",
         next_source_id=max(source_xyz) + 1, next_tree_id=max(tree_arrays) + 1,
         sources=sources, trees=trees,
     )
-    ps3.commit_catalog(folder, cat, prev_rev=None)
+    ps.commit_catalog(folder, cat, prev_rev=None)
     return cat
 
 
-def _save(folder: Path, cat: ps3.Catalog, *,
+def _save(folder: Path, cat: ps.Catalog, *,
           dirty_trees: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None,
           pending: dict[int, list[tuple[np.ndarray, int]]] | None = None,
-          run_gc: bool = True) -> ps3.Catalog:
+          run_gc: bool = True) -> ps.Catalog:
     """§5.2の保存手順を模す。dirty_treesは{tid: (xyz,source_id,local_id)}、
     pendingは{source_id: [(local_id配列, new_tree_id), ...]}。両方空なら何もしない。
     """
@@ -89,38 +88,38 @@ def _save(folder: Path, cat: ps3.Catalog, *,
     if not dirty_trees and not pending:
         return cat
 
-    rev = ps3.new_rev_id(cat.rev)
+    rev = ps.new_rev_id(cat.rev)
     new_sources = dict(cat.sources)
     new_trees = dict(cat.trees)
 
     for tid, (xyz, sid_arr, lid_arr) in dirty_trees.items():
-        ps3.write_tree_arrays(folder, tid, rev, xyz, sid_arr, lid_arr)
+        ps.write_tree_arrays(folder, tid, rev, xyz, sid_arr, lid_arr)
         sids, counts = np.unique(np.asarray(sid_arr), return_counts=True)
         old = cat.trees[tid]
-        new_trees[tid] = ps3.TreeEntry(
+        new_trees[tid] = ps.TreeEntry(
             name=old.name, ref=rev, n_points=len(xyz),
             sources={int(s): int(c) for s, c in zip(sids, counts)}, bbox=_bbox(xyz),
         )
 
     for sid, edits in pending.items():
-        assignment = np.asarray(ps3.load_source_assignment(folder, cat, sid)).copy()
+        assignment = np.asarray(ps.load_source_assignment(folder, cat, sid)).copy()
         for local_ids, tid in edits:
             assignment[local_ids] = tid
-        ps3.write_source_assignment(folder, sid, rev, assignment)
+        ps.write_source_assignment(folder, sid, rev, assignment)
         old = cat.sources[sid]
-        new_sources[sid] = ps3.SourceEntry(
+        new_sources[sid] = ps.SourceEntry(
             name=old.name, ref=rev, n_points=old.n_points,
             n_assigned=int(np.count_nonzero(assignment > 0)), bbox=old.bbox,
         )
 
-    new_cat = ps3.Catalog(
+    new_cat = ps.Catalog(
         rev=rev, parent=cat.rev, created_at="2026-09-07T00:00:00Z",
         next_source_id=cat.next_source_id, next_tree_id=cat.next_tree_id,
         sources=new_sources, trees=new_trees,
     )
-    ps3.commit_catalog(folder, new_cat, prev_rev=cat.rev)
+    ps.commit_catalog(folder, new_cat, prev_rev=cat.rev)
     if run_gc:
-        ps3.collect_garbage(folder, new_cat, cat)
+        ps.collect_garbage(folder, new_cat, cat)
     return new_cat
 
 
@@ -166,24 +165,24 @@ def _make_synthetic_project(tmp_path: Path):
 def test_round_trip(tmp_path):
     folder, cat, raw = _make_synthetic_project(tmp_path)
 
-    ptr = ps3.load_pointer(folder)
+    ptr = ps.load_pointer(folder)
     assert ptr.json_version == 3
     assert ptr.rev == cat.rev
     assert ptr.prev_rev is None
 
-    loaded = ps3.load_catalog(folder, ptr.rev)
+    loaded = ps.load_catalog(folder, ptr.rev)
     assert set(loaded.sources) == {1, 2}
     assert set(loaded.trees) == {1, 2}
     assert loaded.next_source_id == 3
     assert loaded.next_tree_id == 3
 
     for sid, xyz in raw["source_xyz"].items():
-        np.testing.assert_array_equal(ps3.load_source_xyz(folder, sid), xyz)
+        np.testing.assert_array_equal(ps.load_source_xyz(folder, sid), xyz)
         np.testing.assert_array_equal(
-            ps3.load_source_assignment(folder, loaded, sid), raw["source_assign"][sid])
+            ps.load_source_assignment(folder, loaded, sid), raw["source_assign"][sid])
 
     for tid, (xyz, sid_arr, lid_arr) in raw["tree_arrays"].items():
-        loaded_xyz, loaded_sid, loaded_lid = ps3.load_tree_arrays(folder, loaded, tid)
+        loaded_xyz, loaded_sid, loaded_lid = ps.load_tree_arrays(folder, loaded, tid)
         # write_tree_arraysはsource_id昇順に並べ替えて書くため、集合として比較する
         order = np.argsort(np.asarray(sid_arr), kind="stable")
         np.testing.assert_array_equal(loaded_xyz, np.asarray(xyz)[order])
@@ -234,7 +233,7 @@ def test_save_with_no_dirty_objects_creates_no_new_generation(tmp_path):
     assert result is cat
     revs_after = {p.name for p in (folder / "revs").iterdir()}
     assert revs_after == revs_before
-    ptr = ps3.load_pointer(folder)
+    ptr = ps.load_pointer(folder)
     assert ptr.rev == cat.rev
 
 
@@ -246,15 +245,15 @@ def test_commit_point_atomicity(tmp_path, monkeypatch):
     folder, cat, raw = _make_synthetic_project(tmp_path)
 
     xyz1, sid1, lid1 = raw["tree_arrays"][1]
-    rev = ps3.new_rev_id(cat.rev)
-    ps3.write_tree_arrays(folder, 1, rev, xyz1[:2], sid1[:2], lid1[:2])
+    rev = ps.new_rev_id(cat.rev)
+    ps.write_tree_arrays(folder, 1, rev, xyz1[:2], sid1[:2], lid1[:2])
     new_trees = dict(cat.trees)
     old = cat.trees[1]
-    new_trees[1] = ps3.TreeEntry(
+    new_trees[1] = ps.TreeEntry(
         name=old.name, ref=rev, n_points=2,
         sources={1: 2}, bbox=_bbox(xyz1[:2]),
     )
-    new_cat = ps3.Catalog(
+    new_cat = ps.Catalog(
         rev=rev, parent=cat.rev, created_at="2026-09-07T00:00:00Z",
         next_source_id=cat.next_source_id, next_tree_id=cat.next_tree_id,
         sources=dict(cat.sources), trees=new_trees,
@@ -263,24 +262,24 @@ def test_commit_point_atomicity(tmp_path, monkeypatch):
     real_replace = os.replace
 
     def fake_replace(src, dst):
-        if Path(dst).name == ps3.PROJECT_JSON_NAME:
+        if Path(dst).name == ps.PROJECT_JSON_NAME:
             raise OSError("simulated failure right before the commit point")
         return real_replace(src, dst)
 
-    monkeypatch.setattr(ps3.os, "replace", fake_replace)
+    monkeypatch.setattr(ps.os, "replace", fake_replace)
 
     with pytest.raises(OSError):
-        ps3.commit_catalog(folder, new_cat, prev_rev=cat.rev)
+        ps.commit_catalog(folder, new_cat, prev_rev=cat.rev)
 
     monkeypatch.undo()
 
     # project.json はコミット前の世代を指したまま変わっていない
-    ptr = ps3.load_pointer(folder)
+    ptr = ps.load_pointer(folder)
     assert ptr.rev == cat.rev
     assert ptr.prev_rev is None
 
     # 現在の目録（project.jsonが指す先）の内容も変わっていない
-    current = ps3.load_catalog(folder, ptr.rev)
+    current = ps.load_catalog(folder, ptr.rev)
     assert current.trees[1].ref == cat.trees[1].ref
     assert current.trees[1].n_points == cat.trees[1].n_points
 
@@ -315,8 +314,8 @@ def test_garbage_collection_keeps_only_two_generations(tmp_path):
     assert src1_versions == {cat0.rev}
 
     # raw/ は最初から一度も書き換わっていない
-    assert ps3.raw_xyz_path(folder, 1).exists()
-    np.testing.assert_array_equal(ps3.load_source_xyz(folder, 1), raw["source_xyz"][1])
+    assert ps.raw_xyz_path(folder, 1).exists()
+    np.testing.assert_array_equal(ps.load_source_xyz(folder, 1), raw["source_xyz"][1])
 
 
 def test_garbage_collection_does_not_delete_raw_orphans(tmp_path):
@@ -326,10 +325,10 @@ def test_garbage_collection_does_not_delete_raw_orphans(tmp_path):
     orphan_xyz = np.zeros((3, 3), dtype=np.float64)
     _write_raw_xyz(folder, 99, orphan_xyz)
 
-    orphans = ps3.collect_garbage(folder, cat, None)
+    orphans = ps.collect_garbage(folder, cat, None)
 
     assert orphans == [99]
-    assert ps3.raw_xyz_path(folder, 99).exists()
+    assert ps.raw_xyz_path(folder, 99).exists()
 
 
 def test_garbage_collection_ignores_deletion_failures(tmp_path, monkeypatch):
@@ -340,10 +339,10 @@ def test_garbage_collection_ignores_deletion_failures(tmp_path, monkeypatch):
     def raising_rmtree(path, *a, **k):
         raise OSError("simulated permission error")
 
-    monkeypatch.setattr(ps3.shutil, "rmtree", raising_rmtree)
+    monkeypatch.setattr(ps.shutil, "rmtree", raising_rmtree)
 
     # 例外を外に出さないこと
-    orphans = ps3.collect_garbage(folder, cat1, cat0)
+    orphans = ps.collect_garbage(folder, cat1, cat0)
     assert orphans == []
 
 
@@ -352,13 +351,13 @@ def test_garbage_collection_ignores_deletion_failures(tmp_path, monkeypatch):
 # ──────────────────────────────────────
 
 def test_new_rev_id_is_not_reused(tmp_path):
-    r1 = ps3.new_rev_id(None)
-    r2 = ps3.new_rev_id(None)
+    r1 = ps.new_rev_id(None)
+    r2 = ps.new_rev_id(None)
     assert r1 != r2
     assert r1.startswith("000001-")
     assert r2.startswith("000001-")
 
-    r3 = ps3.new_rev_id(r1)
+    r3 = ps.new_rev_id(r1)
     assert r3.startswith("000002-")
     assert r3 != r1
 
@@ -369,30 +368,30 @@ def test_new_rev_id_is_not_reused(tmp_path):
 
 def _write_pointer_json(folder: Path, data: dict):
     folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / ps3.PROJECT_JSON_NAME, "w", encoding="utf-8") as f:
+    with open(folder / ps.PROJECT_JSON_NAME, "w", encoding="utf-8") as f:
         json.dump(data, f)
 
 
 def test_load_pointer_rejects_missing_json_version(tmp_path):
     folder = tmp_path / "project"
     _write_pointer_json(folder, {"rev": "000001-aaaa", "prev_rev": None})
-    with pytest.raises(ps3.UnsupportedProjectVersionError):
-        ps3.load_pointer(folder)
+    with pytest.raises(ps.UnsupportedProjectVersionError):
+        ps.load_pointer(folder)
 
 
 def test_load_pointer_rejects_v2(tmp_path):
     folder = tmp_path / "project"
     _write_pointer_json(folder, {"json_version": 2, "next_source_id": 1, "next_tree_id": 1,
                                   "sources": {}, "trees": {}})
-    with pytest.raises(ps3.UnsupportedProjectVersionError):
-        ps3.load_pointer(folder)
+    with pytest.raises(ps.UnsupportedProjectVersionError):
+        ps.load_pointer(folder)
 
 
 def test_load_pointer_rejects_unknown_version(tmp_path):
     folder = tmp_path / "project"
     _write_pointer_json(folder, {"json_version": 99, "rev": "000001-aaaa", "prev_rev": None})
-    with pytest.raises(ps3.UnsupportedProjectVersionError):
-        ps3.load_pointer(folder)
+    with pytest.raises(ps.UnsupportedProjectVersionError):
+        ps.load_pointer(folder)
 
 
 # ──────────────────────────────────────
@@ -401,12 +400,12 @@ def test_load_pointer_rejects_unknown_version(tmp_path):
 
 def test_check_refs_detects_missing_file(tmp_path):
     folder, cat, _ = _make_synthetic_project(tmp_path)
-    assert ps3.check_refs(folder, cat) == []
+    assert ps.check_refs(folder, cat) == []
 
-    assignment_file = ps3.assignment_path(folder, cat, 1)
+    assignment_file = ps.assignment_path(folder, cat, 1)
     assignment_file.unlink()
 
-    missing = ps3.check_refs(folder, cat)
+    missing = ps.check_refs(folder, cat)
     assert str(assignment_file) in missing
 
 
@@ -433,10 +432,10 @@ def test_import_las_to_npy_writes_raw_and_data(tmp_path):
     _write_synthetic_las(las_path, xyz)
 
     folder = tmp_path / "project"
-    rev = ps3.new_rev_id(None)
+    rev = ps.new_rev_id(None)
     progress_calls = []
-    result = ps3.import_las_to_npy(
-        las_path, folder, source_id=1, rev=rev,
+    result = ps.import_las_to_npy(
+        las_path, folder, ps.empty_catalog(rev), source_id=1, rev=rev,
         on_progress=lambda done, total: progress_calls.append((done, total)),
     )
 
@@ -446,31 +445,58 @@ def test_import_las_to_npy_writes_raw_and_data(tmp_path):
     assert progress_calls  # 進捗コールバックが呼ばれている
     assert progress_calls[-1] == (25, 25)
 
-    raw_xyz = ps3.load_source_xyz(folder, 1)
+    raw_xyz = ps.load_source_xyz(folder, 1)
     assert raw_xyz.shape == (25, 3)
     assert raw_xyz.dtype == np.float64
     # laspyのスケール量子化を通っているため、許容誤差付きで比較する
     np.testing.assert_allclose(np.sort(raw_xyz[:, 0]), np.sort(xyz[:, 0]), atol=1e-2)
 
-    assignment_path = ps3._source_data_dir(folder, 1, rev) / "assignment.npy"
+    assignment_path = ps._source_data_dir(folder, 1, rev) / "assignment.npy"
     assignment = np.load(assignment_path)
     assert assignment.shape == (25,)
     assert assignment.dtype == np.int32
     assert np.all(assignment == 0)
 
 
-def test_import_las_to_npy_refuses_to_overwrite_raw(tmp_path):
+def test_import_las_to_npy_refuses_to_overwrite_raw_of_a_catalogued_source(tmp_path):
+    """目録に載っているソースの raw/ は上書きも削除もしない（§10.1）。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
     rng = np.random.default_rng(3)
-    xyz = rng.random((5, 3)) * 10
+    las_path = tmp_path / "a.las"
+    _write_synthetic_las(las_path, rng.random((5, 3)) * 10)
+
+    before = ps.raw_xyz_path(folder, 1).read_bytes()
+    with pytest.raises(FileExistsError):
+        ps.import_las_to_npy(las_path, folder, cat, source_id=1, rev=ps.new_rev_id(cat.rev))
+    assert ps.raw_xyz_path(folder, 1).read_bytes() == before
+
+
+def test_import_las_to_npy_retries_after_an_interrupted_import(tmp_path):
+    """目録をコミットせずにインポートした直後、同じsidで再インポートできる（§10.1）。
+
+    中断したインポートでは目録が変わっていないので next_source_id も同じsidを返す。
+    そのsidは現在の目録に存在しないため、残骸を回収してから書き直す。
+    """
+    rng = np.random.default_rng(11)
+    xyz = rng.random((12, 3)) * 10
     las_path = tmp_path / "a.las"
     _write_synthetic_las(las_path, xyz)
 
     folder = tmp_path / "project"
-    rev = ps3.new_rev_id(None)
-    ps3.import_las_to_npy(las_path, folder, source_id=1, rev=rev)
+    cat = ps.empty_catalog(ps.new_rev_id(None))
 
-    with pytest.raises(FileExistsError):
-        ps3.import_las_to_npy(las_path, folder, source_id=1, rev=ps3.new_rev_id(rev))
+    # 1回目：ファイルは書かれたが、目録はコミットされていない（＝中断した想定）
+    ps.import_las_to_npy(las_path, folder, cat, source_id=1, rev=ps.new_rev_id(cat.rev))
+    assert ps.raw_xyz_path(folder, 1).exists()
+    assert 1 not in cat.sources  # 目録は変わっていない
+
+    # 2回目：同じsidでやり直せる
+    rev2 = ps.new_rev_id(cat.rev)
+    result = ps.import_las_to_npy(las_path, folder, cat, source_id=1, rev=rev2)
+    assert result["n_points"] == 12
+    np.testing.assert_allclose(
+        np.sort(ps.load_source_xyz(folder, 1)[:, 0]), np.sort(xyz[:, 0]), atol=1e-2)
+    assert np.all(np.load(ps._source_data_dir(folder, 1, rev2) / "assignment.npy") == 0)
 
 
 # ──────────────────────────────────────
@@ -488,7 +514,7 @@ def test_catalog_keys_are_strings_on_disk_and_ints_when_loaded(tmp_path):
     assert all(isinstance(k, str) for k in raw_json["sources"])
     assert all(isinstance(k, str) for k in raw_json["trees"])
 
-    loaded = ps3.load_catalog(folder, cat.rev)
+    loaded = ps.load_catalog(folder, cat.rev)
     assert all(isinstance(k, int) for k in loaded.sources)
     assert all(isinstance(k, int) for k in loaded.trees)
     assert all(isinstance(k, int) for k in loaded.trees[1].sources)
@@ -501,14 +527,14 @@ def test_catalog_keys_are_strings_on_disk_and_ints_when_loaded(tmp_path):
 def test_write_source_assignment_refuses_to_overwrite_existing_version(tmp_path):
     folder, cat, raw = _make_synthetic_project(tmp_path)
     with pytest.raises(FileExistsError):
-        ps3.write_source_assignment(folder, 1, cat.rev, raw["source_assign"][1])
+        ps.write_source_assignment(folder, 1, cat.rev, raw["source_assign"][1])
 
 
 def test_write_tree_arrays_refuses_to_overwrite_existing_version(tmp_path):
     folder, cat, raw = _make_synthetic_project(tmp_path)
     xyz, sid_arr, lid_arr = raw["tree_arrays"][1]
     with pytest.raises(FileExistsError):
-        ps3.write_tree_arrays(folder, 1, cat.rev, xyz, sid_arr, lid_arr)
+        ps.write_tree_arrays(folder, 1, cat.rev, xyz, sid_arr, lid_arr)
 
 
 def test_write_tree_arrays_rejects_mismatched_lengths(tmp_path):
@@ -517,4 +543,69 @@ def test_write_tree_arrays_rejects_mismatched_lengths(tmp_path):
     sid_arr = np.zeros(3, dtype=np.uint16)
     lid_arr = np.zeros(2, dtype=np.int32)  # 長さ不一致
     with pytest.raises(ValueError):
-        ps3.write_tree_arrays(folder, 1, ps3.new_rev_id(None), xyz, sid_arr, lid_arr)
+        ps.write_tree_arrays(folder, 1, ps.new_rev_id(None), xyz, sid_arr, lid_arr)
+
+
+# ──────────────────────────────────────
+# find_latest_rev（§6.3: project.json を失った場合の再構成）
+# ──────────────────────────────────────
+
+def test_find_latest_rev_returns_highest_sequence_number(tmp_path):
+    """連番（rev IDの`-`より前）が最大の目録を返す。ファイル名の辞書順ではない。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+
+    # 世代を2つ進める（連番は 000001 → 000002 → 000003）
+    cat2 = _save(folder, cat, pending={1: [(np.array([0], dtype=np.int32), 1)]})
+    cat3 = _save(folder, cat2, pending={1: [(np.array([1], dtype=np.int32), 1)]})
+
+    assert ps.find_latest_rev(folder) == cat3.rev
+    assert cat3.rev.split("-")[0] == "000003"
+    # その目録の parent が1つ前の世代になる（§6.3）
+    assert ps.load_catalog(folder, cat3.rev).parent == cat2.rev
+
+
+def test_find_latest_rev_ignores_unparsable_names(tmp_path):
+    """連番として解釈できない名前は現在の世代の候補にしない。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+    (folder / ps.REVS_DIRNAME / "backup.json").write_text("{}", encoding="utf-8")
+    (folder / ps.REVS_DIRNAME / "zzzzzz-0000.json").write_text("{}", encoding="utf-8")
+
+    # zzzzzz は int() できないので無視され、実在する世代が返る
+    assert ps.find_latest_rev(folder) == cat.rev
+
+
+def test_find_latest_rev_returns_none_without_revs(tmp_path):
+    assert ps.find_latest_rev(tmp_path / "empty") is None
+    (tmp_path / "novers").mkdir()
+    assert ps.find_latest_rev(tmp_path / "novers") is None
+
+
+def test_pointer_can_be_regenerated_from_the_latest_catalog(tmp_path):
+    """project.json を失っても、連番最大の目録から等価なポインタを作り直せる（§6.3）。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+    cat2 = _save(folder, cat, pending={1: [(np.array([0], dtype=np.int32), 1)]})
+    before = ps.load_pointer(folder)
+
+    (folder / ps.PROJECT_JSON_NAME).unlink()
+
+    latest = ps.find_latest_rev(folder)
+    restored_cat = ps.load_catalog(folder, latest)
+    ps.write_pointer(folder, restored_cat.rev, restored_cat.parent)
+
+    after = ps.load_pointer(folder)
+    assert (after.rev, after.prev_rev) == (before.rev, before.prev_rev)
+    assert after.rev == cat2.rev
+
+
+# ──────────────────────────────────────
+# 保存しないもの（§4.2）
+# ──────────────────────────────────────
+
+def test_colors_and_view_state_are_not_persisted(tmp_path):
+    """色と view_state（表示/非表示・ロック・クリップ）は目録にもポインタにも書かない。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+    for path in [folder / ps.PROJECT_JSON_NAME, folder / ps.REVS_DIRNAME / f"{cat.rev}.json"]:
+        dumped = path.read_text(encoding="utf-8").lower()
+        assert "color" not in dumped
+        assert "visible" not in dumped
+        assert "locked" not in dumped

@@ -8,8 +8,8 @@ LASファイルの読み込み・書き出し。
 save_las    :　xyz配列(N,3)をLASファイルとして書き出す
 
 読み込み側（インポート）は core/project_store.py の import_las_to_npy にある。
-全点をRAMに載せずに Sources/NNNN/xyz.npy へ直接書き出すため、こちらには
-戻り値でxyzを返す関数を置かない（設計書 §11.3）。
+全点をRAMに載せずに raw/Sources/NNNN/xyz.npy へ直接書き出すため、こちらには
+戻り値でxyzを返す関数を置かない（docs/data_structure_v3.md §10.1）。
 """
 
 from __future__ import annotations

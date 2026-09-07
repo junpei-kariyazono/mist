@@ -20,7 +20,6 @@ LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）の�
 [シグナル]
 sig_save_project        ：　プロジェクトを保存
 sig_export_las          ：　点群をLAS出力（ExportSelectionDialogを開く）
-sig_repair_requested    ：　検証・リペアを実行（§7.6）
 sig_identify_pick       ：　点をクリックして所属（source/tree）を表示
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
@@ -85,7 +84,6 @@ class LeftPanel(QWidget):
     sig_save_project      = pyqtSignal()            # プロジェクトを保存
     sig_import_las        = pyqtSignal()            # LASをインポート
     sig_export_las        = pyqtSignal()            # 点群をLAS出力
-    sig_repair_requested  = pyqtSignal()            # 検証・リペア（§7.6）
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
     sig_clip_undo         = pyqtSignal()
     sig_clip_reset        = pyqtSignal()
@@ -152,15 +150,6 @@ class LeftPanel(QWidget):
         btn_export.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
         btn_export.clicked.connect(self.sig_export_las.emit)
         layout.addWidget(btn_export)
-
-        btn_repair = QPushButton("Verify / Repair")
-        btn_repair.setFocusPolicy(Qt.NoFocus)
-        btn_repair.setIcon(_svg_icon("search"))
-        btn_repair.setIconSize(QSize(20, 20))
-        btn_repair.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
-        btn_repair.setToolTip("プロジェクトの整合性を検証し、必要ならリペアする（§7.6）")
-        btn_repair.clicked.connect(self.sig_repair_requested.emit)
-        layout.addWidget(btn_repair)
 
         layout.addWidget(_make_separator())
 

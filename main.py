@@ -3,7 +3,8 @@ main.py
 =======
 MIST メインウィンドウ（最小構成）。
 
-点群は遅延ロードされる（docs/data_structure.md §6）。プロジェクトを開いた直後は
+永続層は `docs/data_structure_v3.md`（json_version: 3）に従う。点群は遅延ロードされる
+（メモリモデルは docs/data_structure.md §6 のまま）。プロジェクトを開いた直後は
 **何もロードされていない**状態で、右パネルの行を右クリックしてロードすると
 未分類プール（`src:<sid>`）／個体プール（`tree:<tid>`）としてシーンに現れる。
 `self._selected` を含む選択・クリップ系のキーは `TreeStore` のプールキー
@@ -13,10 +14,10 @@ MIST メインウィンドウ（最小構成）。
 ──────────────────────────────────────
 [内部処理：UI構築・シーン更新（MistApp内部）]
 MistApp._setup_ui             ：　UI構築・シグナル接続
-MistApp._open_project         ：　プロジェクトフォルダを開く（新形式のみ。プールはロードしない）
-MistApp._verify_project_on_open：　開いた直後に軽量検証（§5不変条件1〜4,6,9,10）を自動実行し、
-                          サマリのキャッシュ不整合だけなら自動修復、npy自体の矛盾なら警告する（§7.6）
-MistApp._format_validation_issues：　ValidationIssueのリストを警告ダイアログ用テキストへ整形する
+MistApp._open_project         ：　プロジェクトフォルダを開く（json_version:3のみ。プールはロードしない）
+MistApp._open_with_prev_generation：　目録の参照先が欠けていたとき「1つ前の世代で開く / 中止」を尋ねる
+                          （data_structure_v3.md §6.1 手順4）
+MistApp._regenerate_pointer   ：　project.jsonを失ったとき、連番最大の目録からの再生成を尋ねる（v3 §6.3）
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）
 MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）
@@ -24,8 +25,7 @@ MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
-MistApp._on_save_project     ：　pending / dirty_trees をプロジェクトフォルダへ書き出す
-MistApp._on_repair_requested ：　「Verify / Repair」ボタン。深い検証→リペア方向の選択→実行（§7.6）
+MistApp._on_save_project     ：　pending / dirty_trees を新しい世代として書き出す（v3 §5.2）
 MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）
 MistApp._on_source_load_requested：　ソースのロード / アンロード
@@ -71,7 +71,10 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 
-from core.tree_store import TreeStore, POOL_SOURCE, POOL_TREE, layer_id
+from core.tree_store import (
+    TreeStore, POOL_SOURCE, POOL_TREE, layer_id,
+    ProjectPointerMissingError, ProjectRefsMissingError,
+)
 from core.las_io import save_las
 from core.format_utils import clamp_height_range
 from core import project_store as ps
@@ -188,7 +191,6 @@ class MistApp(QMainWindow):
         p.sig_save_project.connect(self._on_save_project)
         p.sig_import_las.connect(self._on_import_las)
         p.sig_export_las.connect(self._on_export_points)
-        p.sig_repair_requested.connect(self._on_repair_requested)
         p.sig_polygon_select.connect(self._on_start_polygon)
         p.sig_clip_undo.connect(self._on_clip_undo)
         p.sig_clip_reset.connect(self._on_clip_reset)
@@ -227,17 +229,28 @@ class MistApp(QMainWindow):
             Path(folder).mkdir(parents=True, exist_ok=True)
             self._open_project(Path(folder))
 
-    def _open_project(self, folder: Path):
-        """プロジェクトフォルダを開く（新形式 json_version:2 のみ、§9）。
+    def _open_project(self, folder: Path, rev: str | None = None):
+        """プロジェクトフォルダを開く（json_version:3 のみ、data_structure_v3.md §8）。
 
-        点群は遅延ロードのため、ここでは project.json しか読まない。ソース・個体は
-        すべて未ロードの状態で一覧に並び、右クリックメニューでロードすると描画される。
-        旧形式（json_versionキーを持たないプロジェクト）はエラーダイアログを出して中止する。
+        点群は遅延ロードのため、ここで読むのは`project.json`と目録の2ファイルだけである。
+        ソース・個体はすべて未ロードの状態で一覧に並び、右クリックメニューでロードすると
+        描画される。旧形式（json_versionが3以外）はエラーダイアログを出して中止する。
+
+        `TreeStore.open` が投げる2つの復旧可能なエラーは、それぞれ専用の確認ダイアログへ
+        振り分ける（どちらも**自動では書き込まない**）:
+          - 目録の参照先が欠けている → 「1つ前の世代で開く / 中止」（§6.1 手順4）
+          - project.json が無い（目録は残っている） → ポインタ再生成の可否（§6.3）
         """
         try:
-            store = TreeStore.open(folder)
+            store = TreeStore.open(folder, rev)
         except ps.UnsupportedProjectVersionError as e:
             QMessageBox.critical(self, "対応していないプロジェクト形式", str(e))
+            return
+        except ProjectPointerMissingError as e:
+            self._regenerate_pointer(folder, e.latest_rev)
+            return
+        except ProjectRefsMissingError as e:
+            self._open_with_prev_generation(folder, e)
             return
         except Exception as e:
             QMessageBox.critical(self, "エラー", str(e))
@@ -251,8 +264,6 @@ class MistApp(QMainWindow):
         self._identify_active = False
         self.right_panel.set_highlight(None, None)
 
-        verify_note = self._verify_project_on_open(folder)
-
         self._redraw()
         self._refresh_source_panel()
         self._refresh_tree_panel()
@@ -261,60 +272,95 @@ class MistApp(QMainWindow):
         self._update_window_title()
         self.panel.set_status(
             f"プロジェクトを開きました: {len(self.store.meta.sources)} ソース / "
-            f"{len(self.store.meta.trees)} 個体（未ロード）{verify_note}"
+            f"{len(self.store.meta.trees)} 個体（未ロード）{self._orphan_raw_note()}"
         )
 
-    def _verify_project_on_open(self, folder: Path) -> str:
-        """プロジェクトを開いた直後に軽量な検証（§5 不変条件1〜4,6,9,10）を自動実行する（§7.6）。
+    def _orphan_raw_note(self) -> str:
+        """ゴミ回収が見つけたraw/の孤児をステータスに一言添える（§5.4）。
 
-        検証結果がすべて「サマリのキャッシュが古いだけ」（fixable_by_summary）であれば
-        npyの実データからproject.jsonを自動で作り直し、ステータスに一言出すだけにする。
-        npy自体の矛盾（fixable_by_summary=False）が1件でもあれば、データはそのまま触らず
-        警告ダイアログを出し、「検証・リペア」ボタンからの明示操作に委ねる。
-
-        戻り値はステータスバー末尾に付け足す短い注記文字列（問題なければ空文字）。
+        `raw/`はプロジェクト内で唯一、失うと元のLASからの再インポートが必要になる
+        データなので自動削除しない。中断したインポートの残骸である可能性が高いが、
+        削除するかどうかはユーザーの判断に委ねる。
         """
-        try:
-            result = ps.validate_light(folder, self.store.meta)
-        except Exception as e:
-            QMessageBox.warning(self, "検証エラー", f"整合性検証中にエラーが発生しました: {e}")
+        orphans = self.store.orphan_raw_source_ids
+        if not orphans:
             return ""
-        if result.ok:
-            return ""
+        ids = "、".join(f"{sid:04d}" for sid in orphans)
+        return f"（raw/ に目録が参照しないソース {ids} が残っています）"
 
-        structural = [i for i in result.issues if not i.fixable_by_summary]
-        if not structural:
-            try:
-                self.store.meta = ps.recompute_summary(folder, self.store.meta)
-                ps.save_project_json(folder, self.store.meta)
-            except Exception as e:
-                QMessageBox.warning(self, "サマリの自動修復に失敗しました", str(e))
-                return "（要検証）"
-            return "（サマリの不整合を自動修復しました）"
+    def _open_with_prev_generation(self, folder: Path, err: "ProjectRefsMissingError"):
+        """目録の参照先が欠けているときの「1つ前の世代で開く / 中止」（§6.1 手順4）。
 
-        QMessageBox.warning(
-            self, "プロジェクトの不整合を検出しました",
-            self._format_validation_issues(structural) +
-            "\n\nデータの再構築が必要です。左パネルの「Verify / Repair」から"
-            "リペア方向を選んで修復してください（自動では修復しません）。"
+        `prev_rev`が`null`の場合、またはそれで開くのも失敗した場合は中止する。
+        「1つ前の世代で開く」を選んだ場合は`project.json`もその世代を指すように
+        書き換える（§7.2 の手動復旧と同じ状態にし、以後の世代の親を確定させるため）。
+        """
+        detail = "\n".join(err.missing[:10])
+        if len(err.missing) > 10:
+            detail += f"\n...ほか {len(err.missing) - 10} 件"
+
+        if err.prev_rev is None:
+            QMessageBox.critical(
+                self, "プロジェクトを開けません",
+                f"{err}\n\n{detail}\n\n1つ前の世代がないため復旧できません。"
+            )
+            return
+
+        answer = QMessageBox.question(
+            self, "プロジェクトを開けません",
+            f"{err}\n\n{detail}\n\n"
+            f"1つ前の世代（{err.prev_rev}）で開きますか？\n"
+            "開いた場合、project.json はその世代を指すように書き換えられます。",
+            QMessageBox.Open | QMessageBox.Cancel, QMessageBox.Cancel,
         )
-        return "（要リペア）"
+        if answer != QMessageBox.Open:
+            return
 
-    @staticmethod
-    def _format_validation_issues(issues: list[ps.ValidationIssue], limit: int = 15) -> str:
-        lines = []
-        for issue in issues[:limit]:
-            where = []
-            if issue.source_id is not None:
-                where.append(f"source={issue.source_id}")
-            if issue.tree_id is not None:
-                where.append(f"tree={issue.tree_id}")
-            prefix = f"[不変条件{issue.invariant}]" if issue.invariant is not None else "[構造]"
-            loc = f" ({', '.join(where)})" if where else ""
-            lines.append(f"{prefix}{loc} {issue.message}")
-        if len(issues) > limit:
-            lines.append(f"...ほか {len(issues) - limit} 件")
-        return "\n".join(lines)
+        # 開き直すより先にポインタを移す。TreeStore.openはゴミ回収で「現在とその親」以外の
+        # 世代を消すため、先に開いてしまうと壊れた世代の目録が消えたあとにポインタだけが
+        # それを指したまま残る瞬間が生まれる
+        try:
+            prev_cat = ps.load_catalog(folder, err.prev_rev)
+            still_missing = ps.check_refs(folder, prev_cat)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "プロジェクトを開けません",
+                f"1つ前の世代の目録が読めませんでした: {e}"
+            )
+            return
+        if still_missing:
+            QMessageBox.critical(
+                self, "プロジェクトを開けません",
+                "1つ前の世代でも参照先のファイルが欠けています。"
+            )
+            return
+
+        ps.write_pointer(folder, prev_cat.rev, prev_cat.parent)
+        self._open_project(folder)
+
+    def _regenerate_pointer(self, folder: Path, latest_rev: str):
+        """project.jsonを失ったときのポインタ再生成（§6.3）。
+
+        連番が最大の目録を現在の世代とみなし、その`parent`を1つ前として扱う。
+        **自動では書き込まず、再生成の可否をユーザーに確認する。**
+        """
+        answer = QMessageBox.question(
+            self, "project.json が見つかりません",
+            f"project.json がありません。目録から現在の世代を推定できます。\n\n"
+            f"現在の世代とみなす目録: {latest_rev}\n\n"
+            "project.json を再生成して開きますか？",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        try:
+            cat = ps.load_catalog(folder, latest_rev)
+            ps.write_pointer(folder, cat.rev, cat.parent)
+        except Exception as e:
+            QMessageBox.critical(self, "再生成に失敗しました", str(e))
+            return
+        self._open_project(folder)
 
     def _update_window_title(self):
         if self.project_folder is None:
@@ -331,7 +377,7 @@ class MistApp(QMainWindow):
     def _refresh_view_bounds(self, reset_camera: bool = False):
         """カメラ・XY範囲・高さスライダー範囲を bbox から更新する。
 
-        bbox は project.json のキャッシュから合成するので npy を読む必要がない（§11.4）。
+        bbox は目録のキャッシュから合成するので npy を読む必要がない（§11.4）。
         高さクリップのスライダー範囲は「ロード済みソース＋ロード済み個体」のZ範囲にする。
         呼び出しはロード/アンロード/インポート直後のみ（eyeトグルでは呼ばない）。
         """
@@ -362,6 +408,13 @@ class MistApp(QMainWindow):
             self.scene.reset_camera(np.vstack([target[0], target[1]]))
 
     def _on_import_las(self):
+        """LASファイルをインポートする（data_structure_v3.md §10.1）。
+
+        複数ファイルの一括インポートも**まとめて1つの世代**にする。世代の採番・目録の
+        組み立て・コミットは`TreeStore.import_las_files`が行い、ここは進捗表示だけを担う。
+        インポートは常にアンロード状態で完了するので、3Dビューには何も出ず、
+        プロジェクトパネルに行が増えるだけである。
+        """
         if self.project_folder is None:
             QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
             return
@@ -378,42 +431,30 @@ class MistApp(QMainWindow):
         progress.setMinimumDuration(0)
         progress.setCancelButton(None)
 
-        # 複数ファイル分のxyz.npy/assignment.npyとproject.jsonの更新を1回のマニフェスト
-        # コミット（§7.4）にまとめる。中断してもロールバックされ、project.jsonに載らない
-        # 孤児ディレクトリが残らない（§11.3）
-        ctx = ps.begin_commit(self.project_folder)
+        current_name = ""
+
+        def _on_file(index, path):
+            nonlocal current_name
+            current_name = path.name
+            progress.setValue(index)
+            QApplication.processEvents()
+
+        def _on_progress(done, total):
+            pct = int(done / total * 100) if total else 0
+            progress.setLabelText(
+                f"読み込み中: {current_name}\n{done:,} / {total:,} pts  ({pct}%)"
+            )
+            QApplication.processEvents()
+
         try:
-            for i, p in enumerate(paths):
-                path = Path(p)
-                progress.setValue(i)
-                QApplication.processEvents()
-
-                def _cb(done, total, _name=path.name):
-                    pct = int(done / total * 100) if total else 0
-                    progress.setLabelText(
-                        f"読み込み中: {_name}\n{done:,} / {total:,} pts  ({pct}%)"
-                    )
-                    QApplication.processEvents()
-
-                # 出力先ディレクトリ名にidが要るので、発行前のidを先に見る。
-                # add_source が同じidを発行することを確認してから使う
-                source_id = self.store.meta.next_source_id
-                info = ps.import_las_to_npy(
-                    path, ps.source_dir(self.project_folder, source_id), on_progress=_cb, ctx=ctx,
-                )
-                assigned = self.store.add_source(path.name, info["n_points"], info["bbox"])
-                assert assigned == source_id
+            added = self.store.import_las_files(paths, on_file=_on_file,
+                                                on_progress=_on_progress)
             progress.setValue(len(paths))
-            # インポートは常にアンロード状態で完了する（§11.3）。3Dビューには何も出ない
-            ps.save_project_json(self.project_folder, self.store.meta, ctx=ctx)
-            ps.commit(ctx)
         except Exception as e:
             progress.close()
             QMessageBox.critical(self, "エラー", str(e))
-            # ctxがコミットされていない（失敗前に登録された分もロールバックされる）ため、
-            # 成功していたファイル分だけメモリのmetaが先行してしまっている。ディスクの
-            # 状態（＝失敗前の状態）に合わせてプロジェクトを開き直し、メモリを作り直す
-            self._open_project(self.project_folder)
+            # コミット点の前で失敗しているのでディスクは元のまま。メモリも
+            # import_las_files が巻き戻すので、開き直す必要はない
             return
 
         progress.close()
@@ -422,17 +463,19 @@ class MistApp(QMainWindow):
         self._refresh_view_bounds(reset_camera=not self.store.has_loaded_pools())
         self._update_window_title()
         self.panel.set_status(
-            f"{len(paths)} ファイルをインポートしました（未ロード。右クリックでロード）"
+            f"{len(added)} ファイルをインポートしました（未ロード。右クリックでロード）"
+            + self._orphan_raw_note()
         )
 
     def _on_save_project(self):
+        """変更されたオブジェクトだけを新しい世代として書き出す（v3 §5.2）。"""
         if self.project_folder is None:
             QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
             return
 
         dlg = self._show_busy("保存中...")
         try:
-            self.store.save()
+            saved = self.store.save()
         except Exception as e:
             dlg.close()
             QMessageBox.critical(self, "エラー", str(e))
@@ -441,84 +484,21 @@ class MistApp(QMainWindow):
 
         self._refresh_source_panel()
         self._refresh_tree_panel()
+        if not saved:
+            self.panel.set_status("保存する変更はありません")
+            return
         self.panel.set_status(
-            f"プロジェクトを保存しました（{len(self.store.meta.trees)} 個体）"
+            f"プロジェクトを保存しました（世代 {self.store.meta.rev} / "
+            f"{len(self.store.meta.trees)} 個体）" + self._orphan_raw_note()
         )
-
-    def _on_repair_requested(self):
-        """「Verify / Repair」ボタン → 明示的な検証・リペア操作（§7.6）。
-
-        軽量検証だけでなく不変条件5・8（全点の相互照合）も含めた深い検証を行い、
-        不整合があれば「assignment.npyを真とする」「Trees/を真とする」のどちらでリペア
-        するかをユーザーに選ばせる（自動判定はしない）。リペアはディスクを直接書き換える
-        純粋なファイル操作なので、実行後はプロジェクトを開き直してメモリを同期する。
-        """
-        if self.project_folder is None:
-            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
-            return
-        if self.store.has_unsaved_changes():
-            QMessageBox.warning(
-                self, "未保存の変更があります",
-                "検証・リペアの前に保存するか、プロジェクトを開き直して未保存の変更を"
-                "破棄してください。"
-            )
-            return
-
-        dlg = self._show_busy("検証中...")
-        try:
-            result = ps.validate_project(self.project_folder, self.store.meta, deep=True)
-        except Exception as e:
-            dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
-            return
-        dlg.close()
-
-        if result.ok:
-            QMessageBox.information(self, "検証・リペア", "不整合は見つかりませんでした。")
-            return
-
-        choice = QMessageBox(self)
-        choice.setIcon(QMessageBox.Warning)
-        choice.setWindowTitle("プロジェクトの不整合が見つかりました")
-        choice.setText(
-            self._format_validation_issues(result.issues, limit=20) +
-            "\n\nどちらを正としてリペアしますか？この操作は元に戻せません。"
-        )
-        btn_assignment = choice.addButton("assignment.npyを正とする", QMessageBox.AcceptRole)
-        btn_trees = choice.addButton("Trees/を正とする", QMessageBox.AcceptRole)
-        choice.addButton("キャンセル", QMessageBox.RejectRole)
-        choice.exec_()
-        clicked = choice.clickedButton()
-        if clicked not in (btn_assignment, btn_trees):
-            return
-
-        dlg = self._show_busy("リペア中...")
-        try:
-            if clicked is btn_assignment:
-                ps.repair_trees_from_assignment(self.project_folder, self.store.meta)
-            else:
-                ps.repair_assignment_from_trees(self.project_folder, self.store.meta)
-        except ps.RepairConflictError as e:
-            dlg.close()
-            QMessageBox.critical(self, "リペアできませんでした", str(e))
-            return
-        except Exception as e:
-            dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
-            return
-        dlg.close()
-
-        QMessageBox.information(
-            self, "リペア完了", "リペアが完了しました。プロジェクトを開き直します。"
-        )
-        self._open_project(self.project_folder)
 
     def _on_export_points(self):
         """ロード状態と無関係に、プロジェクトフォルダのnpyから直接読んで出力する。
 
         メモリモデル（ロード済みプール）には一切触れないので、未ロードのソースを
-        開かずに個体をエクスポートできる（§1）。ディスクの内容を出すため、
-        未保存の変更がある場合は先に確認する。
+        開かずに個体をエクスポートできる（§1 / v3 §10.2）。ディスクの内容を出すため、
+        未保存の変更がある場合は先に確認する。v3で変わるのはパス解決が目録
+        （`self.store.meta`）経由になった点だけである。
         """
         if not self.store.meta.sources and not self.store.meta.trees:
             QMessageBox.warning(self, "警告", "出力可能な点群がありません")
@@ -560,9 +540,9 @@ class MistApp(QMainWindow):
                 source_out = out_folder / "sources"
                 source_out.mkdir(exist_ok=True)
                 for source_id in selected_source_ids:
-                    # Sources/<sid>/assignment.npy を読み、==0 の点だけを xyz.npy から拾う
-                    assignment = np.asarray(
-                        ps.load_source_assignment(self.project_folder, source_id))
+                    # 現在の版の assignment.npy を読み、==0 の点だけを raw の xyz.npy から拾う
+                    assignment = np.asarray(ps.load_source_assignment(
+                        self.project_folder, self.store.meta, source_id))
                     idx = np.flatnonzero(assignment == 0)
                     if len(idx) == 0:
                         continue
@@ -580,8 +560,9 @@ class MistApp(QMainWindow):
                 tree_out = out_folder / "trees"
                 tree_out.mkdir(exist_ok=True)
                 for tree_id in selected_tree_ids:
-                    # 個体は Trees/<tid>/xyz.npy をそのまま出す（ソースを開く必要がない）
-                    xyz, _, _ = ps.load_tree_arrays(self.project_folder, tree_id)
+                    # 個体は現在の版の xyz.npy をそのまま出す（ソースを開く必要がない）
+                    xyz, _, _ = ps.load_tree_arrays(
+                        self.project_folder, self.store.meta, tree_id)
                     if len(xyz) == 0:
                         continue
                     save_las(tree_out / f"{self.store.meta.trees[tree_id].name}.las",
@@ -950,15 +931,14 @@ class MistApp(QMainWindow):
         self._redraw()
 
     def _on_tree_renamed(self, tree_id: int, new_name: str):
-        """個体名を変更する（§7.5: jsonの1フィールド更新のみ、npyには触れない）。
+        """個体名を変更する（v3 §5.6: 目録の1フィールド更新のみ、npyには触れない）。
 
-        未保存の変更が無いときだけ即座にproject.jsonへ書く。未保存の変更があるときに
-        jsonだけ書くと、npyより先にn_assigned等のサマリが進んで
-        「npy -> json」の書き込み順序（§7.3）が崩れるため、次回の保存に載せる。
+        目録は不変なのでリネームの反映にも新しい世代が要るが、書くのは目録だけで
+        データの書き込みはゼロである。未保存の変更があるときは世代を作らず次回の保存に
+        相乗りさせる（目録のサマリがnpyより先に進むのを防ぐため）。この規則の実装は
+        `TreeStore.rename_tree` にある。
         """
         self.store.rename_tree(tree_id, new_name)
-        if self.project_folder is not None and not self.store.has_unsaved_changes():
-            ps.save_project_json(self.project_folder, self.store.meta)
         self._refresh_tree_panel()
 
     def _on_height_range_changed(self, z_min: float, z_max: float):
