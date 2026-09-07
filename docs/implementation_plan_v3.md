@@ -466,35 +466,90 @@ GUI が動くローカル環境で実行する。実装前に計画を出させ�
 
 # フェーズ 3: ドキュメントの更新
 
-1. **`CLAUDE.md`**
-   - 先頭の「作業中」注記を**削除する**
-   - 「Project persistence」を v3 の構造（`project.json` のポインタ、`raw/`、
-     `revs/`、`data/`、オブジェクト単位の版、2 世代保持）に書き換える
-   - 「Multi-file commit (manifest)」の節を**削除**し、
-     代わりに「Generational commit」（コミット点は `project.json` の置換 1 回、
-     既存ファイルに触れない、ゴミ回収の失敗は無害）を書く
-   - 「Validation and repair」を**削除**し、
-     「Validation」（存在確認のみ、失敗時は `prev_rev` へフォールバック）に置き換える
-   - 「Architecture」の `core/project_store.py` の説明を更新する
-   - `LeftPanel` の説明から Verify / Repair ボタンを削除する
-   - **全体を通読し、フェーズ 1〜2 の実態と食い違う記述が残っていないか確認する**
+**`CLAUDE.md` と `README.md` には「作業中」の注記が入っていない。** 両ファイルは
+v3 改修前の実態をそのまま記述しており、永続層に関する記述は**全面的に古い**。
+削るべき注記は無いので、中身を書き換えること。
 
-2. **`README.md`**
-   - 「プロジェクトフォルダ構造」を v3 に更新する
-     （`raw/` / `revs/` / `data/`、世代つきの参照、2 世代保持）
-   - 「ディレクトリ構造」の `core/project_store.py` の説明を更新する
+## 1. `CLAUDE.md`
 
-3. **`docs/data_structure.md`（v2）**
-   - 先頭の注記が、永続層の節が v3 に置き換わったことを正しく述べているか確認する
+### 書き換える節
+
+- **「Project persistence」** … v3 の構造に全面的に書き換える。
+  `project.json` は `{json_version, rev, prev_rev}` だけを持つポインタで
+  **プロジェクト内で唯一の可変ファイル**であること、`raw/`（不変）・`revs/`（目録）・
+  `data/`（オブジェクト単位の版）の 3 領域、目録経由のパス解決、2 世代保持
+- **「Multi-file commit (manifest)」** … 節ごと**削除**し、
+  「Generational commit」に置き換える。コミット点は `project.json` の置換 1 回だけ、
+  保存は既存ファイルに一切触れない、中断しても参照されない孤児が残るだけ、
+  ゴミ回収の失敗は無害
+- **「Validation and repair」** … 節ごと**削除**し、「Validation」に置き換える。
+  `check_refs` による存在確認のみ、失敗時は `prev_rev` へのフォールバックを
+  ユーザーに尋ねる、検証・リペアコマンドは実装しない（今後の課題）
+- **「Architecture」** … `core/project_store.py` と `core/tree_store.py` の説明、
+  および `tests/` のファイル一覧を実態に合わせる
+  （`test_commit.py` / `test_repair.py` / `test_validate.py` / `test_project_json.py`
+  は削除済み、`test_project_store.py` が新設されている）
+- **`LeftPanel` の説明** … 「Verify / Repair」ボタンと `sig_repair_requested` を削除する
+- **「Data model」** … `TreeStore.meta` の型が `ProjectMeta` から `Catalog` に
+  変わっている。`sources[sid]` / `trees[tid]` のエントリが `ref`（版 ID）を
+  持つようになった点を反映する
+
+### 新しく書き足すもの（フェーズ 2 で生えた公開面）
+
+grep で実際のシグネチャを確認してから書くこと。
+
+| 対象 | 要点 |
+|---|---|
+| `TreeStore.open(folder, rev=None)` | `rev` を指定すると、その世代で開く（`prev_rev` へのフォールバックに使う） |
+| `TreeStore.import_las_files(paths, on_file, on_progress)` | 複数 LAS のインポートを 1 世代にまとめる。以前 `main.py` にあったループが `TreeStore` へ移っている |
+| `TreeStore.save() -> bool` | 変更が無ければ何も書かず `False` を返す（新しい世代を作らない） |
+| `TreeStore.rename_tree() -> bool` | 未保存の変更が無ければその場で世代を作る（§5.6） |
+| `TreeStore.orphan_raw_source_ids` | ゴミ回収が見つけた `raw/` の孤児。自動削除せず報告のみ |
+| `ProjectRefsMissingError`（`core/tree_store.py`） | `check_refs` が欠損を検出したときに送出される |
+| `MistApp._open_with_prev_generation` | 「1 つ前の世代で開く / 中止」ダイアログ（§6.1 手順 4） |
+| `MistApp._regenerate_pointer` | `project.json` を失ったときの再生成を尋ねる（§6.3） |
+| `project_store.find_latest_rev` / `write_pointer` / `empty_catalog` / `utc_now_iso` | 上記を支えるヘルパー |
+| `import_las_to_npy` の孤児回収 | これから使う `sid` が現在の目録に無い場合に限り、残っている `raw/Sources/<sid>/` を削除してから書く（§10.1） |
+
+**全体を通読し、フェーズ 1〜2 の実態と食い違う記述が残っていないか確認すること。**
+
+## 2. `README.md`
+
+- 「プロジェクトフォルダ構造」を v3 に全面的に書き換える
+  （`project.json` のポインタ、`raw/` / `revs/` / `data/`、世代つきの参照、2 世代保持）
+- 「ディレクトリ構造」の `core/project_store.py` の説明を更新する
+  （マニフェスト方式の一括コミット・整合性検証・リペアは無くなった）
+
+## 3. `docs/data_structure.md`（v2）
+
+先頭に次の注記を**追加する**（現在は入っていない）。
+
+```
+> **注意**: 本書の永続層に関する節（§2〜§5、§7、§9）は
+> `docs/data_structure_v3.md`（json_version: 3）に置き換えられた。
+> 現在も有効なのはメモリモデル（§6）、UI 構成（§11）、
+> 実装の簡略化（§12）、および §8 の決定事項の根拠である。
+```
 
 ## 検証
 
-- `python -m pytest tests/ -q` がすべて通ること（変わっていないこと）
+- `python -m pytest tests/ -q` がすべて通ること（コードを変えていないので件数も変わらないこと）
 - `python main.py` が起動すること
-- CLAUDE.md に、削除済みの関数名・シグナル名・ボタン名が残っていないか grep で確認する
-  （`CommitContext` / `manifest` / `recover_commit` / `validate_light` /
-  `validate_deep` / `repair_` / `sig_repair_requested` / `RepairConflictError` /
-  `recompute_summary`）
+- **削除済みの名前が `CLAUDE.md` / `README.md` に残っていないか grep で確認する**
+
+  ```
+  CommitContext  begin_commit  recover_commit  manifest  .commit
+  validate_light  validate_deep  validate_project  ValidationIssue  ValidationResult
+  repair_trees_from_assignment  repair_assignment_from_trees  RepairConflictError
+  recompute_summary  sig_repair_requested  _on_repair_requested  _verify_project_on_open
+  _format_validation_issues  ProjectMeta  project_store_v3  save_project_json
+  load_project_meta  save_source_arrays  Sources/  Trees/  .npz
+  ```
+
+  `Sources/` と `Trees/` は v3 でも `raw/` と `data/` の下に現れるので、
+  ヒットした箇所が新しいパスを指しているかを個別に確認すること
+- **逆方向の確認**: `raw/`、`revs/`、`rev`、`prev_rev`、`Catalog`、`check_refs`、
+  `collect_garbage`、`find_latest_rev` が `CLAUDE.md` に登場することを確認する
 
 ## 完了後
 
@@ -538,8 +593,26 @@ GUI が動くローカル環境で実行する。実装前に計画を出させ�
 
 | 内容 | 拾うフェーズ | 状態 |
 |---|---|---|
-| 中断したインポートをやり直すと `FileExistsError` で失敗する。`raw/Sources/<sid>/` の書きかけが残り、目録が変わっていないので同じ `sid` が再発行されるため。設計書 §10.1 に対処を追記済み | フェーズ 2 | 未対応 |
-| 設計書 §6.3（`project.json` を失った場合の再生成）のヘルパーが未実装。`find_latest_rev` が必要 | フェーズ 2 | 未対応 |
+| 中断したインポートをやり直すと `FileExistsError` で失敗する。`raw/Sources/<sid>/` の書きかけが残り、目録が変わっていないので同じ `sid` が再発行されるため。設計書 §10.1 に対処を追記済み | フェーズ 2 | **対応済み** |
+| 設計書 §6.3（`project.json` を失った場合の再生成）のヘルパーが未実装。`find_latest_rev` が必要 | フェーズ 2 | **対応済み** |
+| `CLAUDE.md` / `README.md` に「作業中」の注記を入れないまま進めた。両ファイルは v3 改修前の実態を記述したままなので、フェーズ 3 では注記の削除ではなく中身の書き換えを行う | フェーズ 3 | 未対応 |
+| `docs/data_structure.md`（v2）の先頭注記も未追加。フェーズ 3 で追加する | フェーズ 3 | 未対応 |
+
+**フェーズ 2 のレビューで確認済み（問題なし）** — コミット `b9d8d62`
+
+- 旧永続層の名前が 1 つも残っていない（`CommitContext` / `manifest` / `recover_commit` /
+  `validate_*` / `repair_*` / `RepairConflictError` / `recompute_summary` /
+  `sig_repair_requested` / `project_store_v3` を全ファイル横断で grep して 0 件）
+- `project_store_v3.py` → `project_store.py` のリネーム、旧テスト 4 本の削除が完了
+- テスト 104 件が通る。`QT_QPA_PLATFORM=offscreen` での `MistApp` 構築 OK
+- `load_source` の pending 適用順（読む → pending 適用 → `== 0`）が維持されている
+- `collect_garbage` が `open` / `import` / `rename` / `save` の 4 箇所から
+  `prev_cat` つきで呼ばれている
+- 持ち越し 2 件とも対応済み
+- 通しの動作確認（合成 LAS 5000 点、インポート → 個体作成 → 保存 ×3）:
+  目録は 2 世代のみ、ソースの版は 2 つ、個体の版は各 1 つ、
+  再オープンで未分類 4700 / 個体 100 が一致、`check_refs` は空、
+  `prev_rev` への手動切り戻しで個体が 1 つ減ることを確認
 
 **フェーズ 1 のレビューで確認済み（問題なし）**
 
