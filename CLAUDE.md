@@ -37,30 +37,34 @@ main.py     - MistApp (QMainWindow): wires UI signals to TreeStore operations, o
 core/
   las_io.py     - save_las: writes an xyz-only (N,3) array to a LAS file. This module no
                   longer reads LAS — the import path is project_store.import_las_to_npy,
-                  which never materialises the whole cloud in RAM (docs §11.3)
-  project_store.py - the only module that reads/writes the project folder (project.json
-                  json_version:2 + Sources/NNNN/*.npy + Trees/NNNN/*.npy). Every write goes
-                  through "temp file → fsync → os.replace" (docs §7.3), optionally deferred
-                  into a CommitContext (see "Multi-file commit (manifest)") so several files
-                  land in one atomic step. Also holds import_las_to_npy, the invariant
-                  validators (validate_light/deep), summary recomputation, and the two repair
-                  directions (see "Validation and repair")
+                  which never materialises the whole cloud in RAM (v3 §10.1)
+  project_store.py - the only module that reads/writes the project folder (json_version:3,
+                  see "Project persistence"): `project.json` (the pointer), `raw/` (immutable
+                  source coordinates), `revs/<rev>.json` (per-generation catalogs), `data/`
+                  (per-object, per-generation arrays). Path resolution (`raw_xyz_path` /
+                  `assignment_path` / `tree_dir`), the rev-id allocator (`new_rev_id`) and its
+                  `utc_now_iso` timestamp helper, `empty_catalog` (the first generation of a
+                  fresh project), the generation commit (`commit_catalog` → `write_pointer`,
+                  the sole commit point), `find_latest_rev` (pointer-loss recovery, v3 §6.3),
+                  `check_refs` (existence-only validation), `collect_garbage`, and
+                  `import_las_to_npy` all live here. Holds no manifest/commit-staging code —
+                  writes never touch an existing file (v3 §5.3)
   tree_store.py - TreeStore: the in-memory model — two disjoint point pools (unclassified
                   per source / classified per individual), their visibility & clip state,
-                  and the pending edits to be written back on save
+                  and the pending edits to be written back on save (memory model unchanged
+                  by the v3 persistence rewrite, docs/data_structure.md §6)
   format_utils.py - GUI-independent display helpers used by the right panel: format_point_count
                   ("5.2M pt"-style formatting), clamp_height_range (docs §11.4), filter_names
                   (the project panel's individual search box). No Qt import, so it's covered by
                   the pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS /
-             Verify / Repair, plus a "ビュー操作" group with the "Set Center" pivot button — it
+             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
+             plus a "ビュー操作" group with the "Set Center" pivot button — it
              relabels to "Set Pivot" once reset — and an "Identify Point" button below it, see
              "所属確認 (Identify)"). "Export LAS" opens `ExportSelectionDialog` via
-             `sig_export_las` → `MistApp._on_export_points` (see "Export"). "Verify / Repair"
-             emits `sig_repair_requested` → `MistApp._on_repair_requested` (see "Validation
-             and repair").
+             `sig_export_las` → `MistApp._on_export_points` (see "Export"). There is no
+             Verify/Repair button — v3 has no repair path (see "Validation").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
              layout with QSizePolicy.Ignored for equal widths): Start / Deselect, Hide / Invert,
              Undo / Reset, Create Tree. "Hide" emits sig_hide_selected (hide the selected points)
@@ -78,8 +82,8 @@ ui/
                The Source section keeps the original Name/Prog. header-click sort; the Tree
                section has a search box (`_tree_filter`, filters via `core.format_utils.filter_names`)
                since individuals can number in the hundreds. Tree rows use `_InlineEditLabel` for
-               double-click rename (`sig_tree_renamed`) — rename only touches `project.json`
-               (§7.5) so it works whether or not the individual is loaded.
+               double-click rename (`sig_tree_renamed`) — rename only touches the catalog, never
+               the npy files (v3 §5.6), so it works whether or not the individual is loaded.
              - "ロード済み" group (`_make_loaded_group`) — the original single-list Source/Tree
                UI (`update_loaded_sources` / `update_loaded_trees`), unchanged in row content
                (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),
@@ -110,21 +114,29 @@ ui/
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
              skips re-uploading identical data.
-tests/    - pytest suite for core/ (no GUI). conftest.py builds a small synthetic project on
-            disk; test_tree_store.py covers the two-pool model, test_format_utils.py the
-            format_utils.py helpers, test_*.py the persistence layer.
+tests/    - pytest suite for core/ (no GUI). conftest.py builds a small synthetic v3 project
+            on disk; test_project_store.py covers core/project_store.py in isolation (catalog
+            round-trips, generation commit, garbage collection, check_refs) without touching
+            TreeStore; test_tree_store.py covers the two-pool model plus TreeStore's own
+            save/open/rename generational behavior; test_atomic_write.py covers the per-target
+            write discipline (§5.3: npy written straight to its final path, revs/project.json
+            replaced via tmp+fsync+os.replace); test_npy_io.py covers raw/data path resolution
+            and dtypes; test_las_import.py covers import_las_to_npy (including the raw/
+            orphan-reclaim rule, §10.1); test_format_utils.py covers the format_utils.py
+            helpers.
 ```
 
 ### Lazy loading (two pools)
 
-Point clouds are **not** all resident. Opening a project reads `project.json` only; the 3D view
-starts empty and each source/individual is loaded on demand (docs/data_structure.md §6). A point
-lives in exactly one of two pools, and the pools never intersect (invariant 11):
+Point clouds are **not** all resident. Opening a project reads only `project.json` and the current
+generation's catalog (`revs/<rev>.json`); the 3D view starts empty and each source/individual is
+loaded on demand (docs/data_structure.md §6). A point lives in exactly one of two pools, and the
+pools never intersect (invariant 11):
 
 - **unclassified pool**, per source — `TreeStore.loaded_sources[sid] = SourcePool(xyz, local_id)`,
   holding only the points whose `assignment == 0`
 - **individual pool**, per individual — `TreeStore.loaded_trees[tid] = TreePool(xyz, source_id,
-  local_id)`, i.e. `Trees/<tid>/`'s three arrays as-is
+  local_id)`, i.e. `data/Trees/<tid>/<ref>/`'s three arrays as-is
 
 There is no in-memory `assignment` array: pool membership *is* the assignment. Each pool carries
 the `local_id` (and the individual pool also the `source_id`) needed to write the assignment back
@@ -135,12 +147,14 @@ Everything that spans both pools is keyed by a **PoolKey** — `("src", source_i
 `selectable_indices`, `clip_mask` and the clip history. `tree_store.layer_id(key)` maps a
 PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming is unchanged.
 
-- **Load a source** (`TreeStore.load_source`) — reads `assignment.npy`, applies any unsaved
-  `pending` for that source (otherwise points already moved to an individual would reappear as
-  unclassified and break invariant 11), takes `== 0` as `local_id`, and gathers those rows out of
-  `xyz.npy` via `mmap_mode="r"` in 1M-row chunks, so the whole file is read from disk but only the
+- **Load a source** (`TreeStore.load_source`) — reads the current generation's `assignment.npy`
+  (via `project_store.load_source_assignment`), applies any unsaved `pending` for that source
+  (otherwise points already moved to an individual would reappear as unclassified and break
+  invariant 11), takes `== 0` as `local_id`, and gathers those rows out of `raw/Sources/<sid>/
+  xyz.npy` via `mmap_mode="r"` in 1M-row chunks, so the whole file is read from disk but only the
   unclassified points stay in RAM.
-- **Load an individual** (`load_tree`) — reads `Trees/<tid>/{xyz,source_id,local_id}.npy`.
+- **Load an individual** (`load_tree`) — reads the current generation's `data/Trees/<tid>/<ref>/
+  {xyz,source_id,local_id}.npy` (via `project_store.load_tree_arrays`).
 - **Unload** — drops the pool, its `clip_mask` entry and the clip history. Unloading a source
   with unsaved `pending` shows a "this won't lose data, continue?" confirmation (`_on_source_load_
   requested` in `main.py`, docs §11.5) — its `pending` survives and is still written on the next
@@ -157,132 +171,164 @@ otherwise empty scene.
 
 ### Project persistence
 
-A project folder has this layout (json_version: 2, docs/data_structure.md §2–§3):
+A project folder is a **generational, reference-based store** (json_version: 3,
+`docs/data_structure_v3.md` — the sole source of truth for everything under this heading;
+`docs/data_structure.md` v2 no longer describes the disk layout, see the note at its top):
 
 ```
 <project_folder>/
-├── project.json          {"json_version":2, "next_source_id", "next_tree_id",
-│                          "sources": {"1": {name, n_points, n_assigned, bbox}},
-│                          "trees":   {"1": {name, n_points, sources:{sid:count}, bbox}}}
-├── Sources/0001/xyz.npy        (N,3) float64  immutable, fixed at import
-│              /assignment.npy  (N,)  int32    0 = unclassified, n>0 = individual n
-└── Trees/0001/xyz.npy          (M,3) float64  copy of the source rows (cache)
-           /source_id.npy       (M,)  uint16   originating source (≥1)
-           /local_id.npy        (M,)  int32    row index inside that source
+├── project.json                 {json_version:3, rev, prev_rev}  ← the ONLY mutable file
+├── raw/
+│   └── Sources/0001/xyz.npy     (N,3) float64  immutable, fixed at import, never versioned
+├── revs/
+│   ├── 000012-a3f1.json         catalog for generation 000012-a3f1 — immutable once written
+│   └── 000011-7b09.json         the previous generation's catalog (kept alongside the current one)
+└── data/
+    ├── Sources/0001/000012-a3f1/assignment.npy     (N,) int32
+    └── Trees/0007/000005-2b7c/{xyz,source_id,local_id}.npy
 ```
 
-`core/project_store.py` is the only module that touches this layout. Every write is
-"temp file → fsync → `os.replace`"; nothing is overwritten in place and `mmap_mode="r+"` is never
-used for writing (docs §7.2/§7.3). `mmap_mode="r"` *is* used for reads. A write that needs to land
-together with other writes goes through a `CommitContext` instead of replacing immediately (see
-"Multi-file commit (manifest)"). **Colors and view_state (visibility/lock/clip) are still not
-persisted** — they are reassigned from `PALETTE_COLORS` and default flags on every open (docs §3.2).
+- `project.json` holds nothing but a pointer (`rev` = current generation, `prev_rev` = the one
+  before it) and is the **only file ever replaced in place**; every other path is written once
+  under a brand-new name and never touched again.
+- `raw/Sources/<sid>/xyz.npy` is the immutable source coordinates from import — it has no
+  version directory, because it never changes.
+- `revs/<rev>.json` is a **catalog**: the complete state of one generation (every source and
+  every individual, including the ones untouched that generation — not a diff). It carries
+  `next_source_id`/`next_tree_id` and, per source/individual, a `ref` field pointing at which
+  generation's version of that object's data to use.
+- `data/Sources/<sid>/<ref>/assignment.npy` and `data/Trees/<tid>/<ref>/{xyz,source_id,
+  local_id}.npy` are per-object, per-generation versions — `<ref>` is the rev id of the
+  generation that *wrote* that version, not necessarily the current one. An object that hasn't
+  changed in a while keeps pointing at an old `<ref>`; the current catalog just carries its
+  `ref` forward unchanged (v3 §4.4).
+- **Only two generations are kept on disk at a time** (the current `rev` and `prev_rev`);
+  garbage collection deletes everything else (see "Generational commit"). `raw/` is the one
+  exception — orphaned `raw/Sources/<sid>/` directories (no catalog references them) are never
+  auto-deleted, only reported, since re-creating them means re-importing the original LAS.
+- **Colors and view_state (visibility/lock/clip) are still not persisted** — they are reassigned
+  from `PALETTE_COLORS` and default flags on every open (v3 §4.2).
 
-**Old-format projects are not supported.** `load_project_json` raises
-`UnsupportedProjectVersionError` when `json_version` is missing or unknown, and
-`_open_project` shows an error dialog and aborts (docs §9). There is no migration path.
+**Old-format projects are not supported.** `project_store.load_pointer` raises
+`UnsupportedProjectVersionError` when `json_version` is missing or is `2` (or any value other
+than `3`), and `_open_project` shows an error dialog and aborts (v3 §8). There is no migration
+path from v2 or v1.
 
 - "Open Project" → `MistApp._on_open_project` picks/creates a folder and calls
-  `_open_project(folder)` → `TreeStore.open(folder)`. `TreeStore.open` first calls
-  `project_store.recover_commit(folder)` to finish or discard any interrupted save/import (see
-  "Multi-file commit (manifest)"), then reads `project.json` only (or creates an empty one for a
-  fresh folder). **No point data is read and nothing is loaded** — the lists fill from the json
-  cache and the 3D view stays empty until something is loaded. `_open_project` then runs
-  `MistApp._verify_project_on_open` (see "Validation and repair") before refreshing the panels.
-- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then opens one
-  `CommitContext` for the whole batch and for each file calls
-  `project_store.import_las_to_npy(path, Sources/NNNN/, ctx=ctx)`, which streams laspy chunks
-  straight into an `open_memmap`-allocated tmp file (peak RAM = one chunk) and stages a zeroed
-  `assignment.npy` in the same context. `TreeStore.add_source(name, n_points, bbox)` registers
-  each file in `meta`; `save_project_json(..., ctx=ctx)` and a single `commit(ctx)` land the whole
-  batch (all files' npy + `project.json`) atomically. **The import always finishes unloaded**
-  (docs §11.3) — the new rows appear in the list, nothing appears in the 3D view. If any file
-  fails, nothing in the batch is committed and `_open_project` re-opens the folder to resync memory
-  with the (unchanged) disk state.
-- "Save Project" → `MistApp._on_save_project` → `TreeStore.save()`, which opens one
-  `CommitContext` and stages every write into it, still in npy-before-json order (docs §7.3):
-  1. every `tid` in `dirty_trees` → `save_tree_arrays(..., ctx=ctx)` stages all three files wholesale
-     (an individual is only ever edited while loaded, so memory holds all of its points, docs §7.1)
-  2. every source in `pending` → read `assignment.npy`, scatter the recorded
-     `(local_id array, tree_id)` edits into it, stage it via `save_source_assignment(..., ctx=ctx)`;
-     `n_assigned` is recomputed. **This works for sources that are not loaded** (docs §7.2)
-  3. `save_project_json(..., ctx=ctx)`, then a single `commit(ctx)` lands everything atomically,
-     and `pending` / `dirty_trees` are cleared
+  `_open_project(folder)` → `TreeStore.open(folder)`, which reads `project.json` (the pointer)
+  then `revs/<rev>.json` (the catalog) — **no point data is read and nothing is loaded**, the
+  lists fill from the catalog and the 3D view stays empty until something is loaded (v3 §6.1).
+  `TreeStore.open` then runs `project_store.check_refs` (see "Validation") and, on success, a
+  garbage-collection pass before returning. A brand-new folder gets an empty first generation
+  committed on the spot. Two error cases route to their own recovery dialogs in `main.py` (see
+  "Validation").
+- "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then delegates the
+  whole batch to `TreeStore.import_las_files(paths, on_file, on_progress)` (v3 §10.1), which:
+  allocates **one** rev id for the whole batch; for each file, writes
+  `raw/Sources/<sid>/xyz.npy` via `open_memmap` streamed straight from laspy's `chunk_iterator`
+  (peak RAM = one chunk) plus a zeroed `data/Sources/<sid>/<rev>/assignment.npy`, and registers
+  it via `TreeStore.add_source`; then writes the new catalog and replaces `project.json` in one
+  commit. **The import always finishes unloaded** — the new rows appear in the list, nothing
+  appears in the 3D view. If any file fails, nothing was ever committed (writes never touch an
+  existing path, so there's nothing to roll back) and `TreeStore` restores its own in-memory
+  `meta` to the pre-import state before re-raising.
+- "Save Project" → `MistApp._on_save_project` → `TreeStore.save() -> bool` (v3 §5.2). Returns
+  `False` and writes nothing at all if there are no unsaved changes (`pending`/`dirty_trees`
+  both empty) — no new generation is created for a no-op save. Otherwise, in order:
+  1. every `tid` in `dirty_trees` → `project_store.write_tree_arrays` writes all three files
+     fresh under `data/Trees/<tid>/<new_rev>/` (an individual is only ever edited while loaded,
+     so memory holds all of its points, v2 §7.1)
+  2. every source in `pending` → read the *current* version's `assignment.npy`, scatter the
+     recorded `(local_id array, tree_id)` edits into a copy, write it fresh under
+     `data/Sources/<sid>/<new_rev>/assignment.npy` via `write_source_assignment`; `n_assigned`
+     is recomputed from the written array. **This works for sources that are not loaded**
+     (v2 §7.2) since the edits are keyed by `source_id`/`local_id`, not by pool membership
+  3. build the new catalog (untouched objects' `ref` carried forward unchanged) and commit it —
+     `commit_catalog` writes `revs/<new_rev>.json` then replaces `project.json`, the single
+     commit point — then clear `pending`/`dirty_trees` and run garbage collection
 
-  Renaming an individual writes `project.json` immediately **only when there are no unsaved
-  changes**; otherwise the new name rides along with the next save, so the json summary can never
-  get ahead of the npy files.
+  **Nothing existing is ever overwritten**, so a crash before the `project.json` replace leaves
+  the disk completely unchanged; whatever was written under the new rev id is just an
+  unreferenced orphan that the next garbage-collection pass clears.
 
-### Multi-file commit (manifest, docs §7.4)
+  Renaming an individual (`TreeStore.rename_tree`) commits a new generation on the spot **only
+  when there are no unsaved changes** (writing just the catalog — zero data written, since every
+  `ref` carries forward unchanged); otherwise the rename rides along with the next save, so the
+  catalog can never get ahead of the npy files (v3 §5.6).
 
-A single save or import touches several files at once (each dirty tree's 3 files, each pending
-source's `assignment.npy`, `project.json`), but `os.replace` is only atomic per file. Instead of
-replacing each file as it's written, `project_store.CommitContext` collects `(tmp, final)` pairs
-and `commit(ctx)` lands all of them behind **one** atomic step:
+### Generational commit (v3 §3, §5)
 
-1. every write staged into the context (`_atomic_save_npy`/`_atomic_write_bytes` called with
-   `ctx=...`) writes its tmp file under `<project_folder>/.commit/` and fsyncs it, without touching
-   its final path yet — this also means a brand-new directory (e.g. a fresh `Sources/NNNN/`) is
-   never created before the commit, so an interrupted import leaves no orphan directory (docs §11.3)
-2. `commit(ctx)` writes `.commit/manifest.json` (the pair list) to a tmp file, fsyncs it, then
-   `os.replace`s it into place — **this single replace is the commit point**
-3. every pair is then replaced in turn via `_replace_with_retry` (a short retry loop, since
-   `os.replace` can fail on Windows if another process has the file open), and `.commit/` is removed
+v2 used a manifest-staged multi-file commit to work around `os.replace` only being atomic per
+file. v3 doesn't need that anymore, because **a save or import never replaces an existing file at
+all** — everything new is written under a name nobody has ever pointed at yet, so there is nothing
+to stage or roll forward/back:
 
-`TreeStore.open` calls `project_store.recover_commit(folder)` before anything else, which is
-idempotent and handles both interrupted cases: if `.commit/` exists but `manifest.json` doesn't,
-the whole directory is discarded (**rollback** — nothing was committed); if `manifest.json` exists,
-its pairs are replayed (**roll-forward** — replacing a pair is skipped if its tmp file is already
-gone, so re-running a partially-applied manifest finishes it safely). Either way `TreeStore.save()`
-and a batched `import_las_to_npy` end up all-or-nothing across a crash.
+- Every write gets a fresh **rev id** — `<parent's 6-digit sequence + 1>-<random 4 hex digits>`
+  (`project_store.new_rev_id`). The sequence makes ordering obvious; the random suffix exists
+  specifically so that a crashed generation's leftover files (which reuse the same sequence
+  number on retry, since the pointer never advanced) can never collide with the retry's files —
+  the two are always different names.
+- Object data (`raw/`, `data/Sources/*/*/assignment.npy`, `data/Trees/*/*/*.npy`) is written
+  straight to its final path and fsynced — no temp-file dance, because the path is brand new and
+  nothing references it yet.
+- `revs/<rev>.json` and `project.json` *do* go through "temp file → fsync → `os.replace`", since
+  they're read back later (`project.json` always; `revs/<rev>.json` when reconstructing a lost
+  pointer, v3 §6.3) and must never be observed half-written.
+- **The commit point is exactly one `os.replace` — the `project.json` pointer swap**
+  (`project_store.commit_catalog` → `write_pointer`). Everything before that point is invisible
+  (nothing references it yet); everything after is the new current generation. There is no
+  intermediate state to recover from, so v3 has no rollback/roll-forward machinery at all.
+- **Garbage collection** (`project_store.collect_garbage`, called after every save/import/rename
+  and on every open) deletes whatever the current and previous catalogs' `sources[*].ref` /
+  `trees[*].ref` don't reference: stale `revs/*.json`, stale `data/Sources/*/*/` and
+  `data/Trees/*/*/` version directories, and entire `data/` object directories for
+  source/tree ids that have dropped out of both catalogs. It never touches `raw/` — an orphaned
+  `raw/Sources/<sid>/` is only ever reported (`TreeStore.orphan_raw_source_ids`, surfaced as a
+  one-line status-bar note by `_orphan_raw_note` in `main.py`), never deleted, since it's the
+  only truly unrecoverable data in the project. **Garbage-collection failures are silently
+  ignored** — anything left behind is just an unreferenced file, harmless to correctness, and
+  gets picked up on the next pass.
 
-Every `_atomic_*`/`save_*`/`import_las_to_npy` function takes an optional `ctx: CommitContext`;
-passing `None` (the default) keeps the old immediate "temp file → replace" behavior, which is what
-the standalone helpers (`repair_*`, ad-hoc scripts, tests) still use when they don't need to bundle
-several writes together.
+### Validation (v3 §6.2, §6.3)
 
-### Validation and repair (docs §5, §7.6)
+There is no repair, no invariant-cross-checking command, and no "which side is truth" question
+in v3 — since a commit can never leave a half-written file behind, the only failure mode worth
+checking for at open time is a catalog pointing at a version file that was never written (an
+implementation bug, not a torn write).
 
-`project.json`'s `n_points`/`n_assigned`/`sources` map/`bbox` are caches, always safely
-regenerable from the npy files (docs §4); `Sources/*/assignment.npy` and `Trees/*/` are each other's
-source of truth and can rebuild one another, but only one direction can be trusted at a time.
-
-- **`project_store.validate_light(folder, meta)`** checks invariants 1–4, 6, 9, 10 — json-summary
-  vs. npy-length comparisons and small-array scans only, no `xyz.npy` reads. Each `ValidationIssue`
-  carries `fixable_by_summary`: `True` when the npy files agree with each other and only the json
-  cache is stale (invariants 1–4, when the underlying arrays' lengths already match each other);
-  `False` when the npy data itself is inconsistent (invariants 6, 9, 10, or a length mismatch
-  between sibling npy files). `validate_deep` additionally checks invariants 5 and 8 (full
-  cross-reference against every `Sources/*/assignment.npy` and `xyz.npy`) — expensive, so it only
-  runs when explicitly requested.
-- `MistApp._verify_project_on_open` runs `validate_light` after every `_open_project`. If every
-  issue is `fixable_by_summary`, it silently calls `project_store.recompute_summary` and re-saves
-  `project.json` (status bar gets a one-line note); if any issue is not, it leaves the data alone
-  and shows a warning dialog pointing at "Verify / Repair" — **nothing is auto-repaired** when the
-  npy data itself is inconsistent.
-- "Verify / Repair" (`LeftPanel.sig_repair_requested` → `MistApp._on_repair_requested`) runs
-  `validate_project(..., deep=True)`, and if it finds issues, asks the user to pick a direction:
-  `repair_trees_from_assignment` (assignment.npy is truth — rebuilds every `Trees/<tid>/`, using
-  `recovered_<tid>` as the name for any tree_id that only appears in the npy) or
-  `repair_assignment_from_trees` (Trees/ is truth — rebuilds every `Sources/<sid>/assignment.npy`
-  from scratch). Both stage everything into one `CommitContext` and commit atomically.
-  `repair_assignment_from_trees` refuses to write anything and raises `RepairConflictError` if two
-  individuals claim the same `(source_id, local_id)` — that can't be resolved automatically.
-  Repair is a pure disk operation (like Export), so `_on_repair_requested` re-opens the project
-  afterward to resync memory with the repaired disk state, and it refuses to run while
-  `TreeStore.has_unsaved_changes()` is true.
+- **`project_store.check_refs(folder, cat)`** is the entire validation: for every source and
+  individual the catalog lists, confirm `raw_xyz_path`/`assignment_path`/`tree_dir`'s files
+  `exists()` — no array contents are read, so it costs a few dozen `exists()` calls regardless
+  of project size. Returns the list of missing paths (empty = fine).
+- If `check_refs` finds anything missing, `TreeStore.open` raises `ProjectRefsMissingError`
+  (carrying `rev`, `missing`, and `prev_rev`) instead of returning a store. `MistApp.
+  _open_with_prev_generation` catches it and asks the user "open the previous generation
+  instead? / cancel" — choosing to proceed re-points `project.json` at `prev_rev` (verified
+  first via a fresh `check_refs`) and reopens. There is no automatic repair of either
+  generation's data.
+- If `project.json` itself is missing (but `revs/` still has catalogs), `TreeStore.open` raises
+  `ProjectPointerMissingError(latest_rev)` (`latest_rev` from `project_store.find_latest_rev`,
+  the highest-sequence catalog present). `MistApp._regenerate_pointer` asks the user to confirm
+  before writing a fresh `project.json` pointing at that catalog (with its `parent` as
+  `prev_rev`) — never done silently.
+- Checking invariants 1–11 (array-length/content cross-checks) and any repair/regeneration
+  command are explicitly out of scope for this version (v3 §11) — if disk data is ever suspected
+  to be internally inconsistent, the only recourse today is re-pointing at `prev_rev` by hand.
 
 ### Data model
 
-`TreeStore` keeps two things: `meta` (the `project.json` catalogue, covering loaded *and* unloaded
-items) and the loaded pools. All dicts are keyed by the integer `source_id` / `tree_id` issued by
-`meta.next_source_id` / `next_tree_id` (monotonic, never reused); the string keys in
-`project.json` are just JSON serialization.
+`TreeStore` keeps two things: `meta` (the current generation's catalog, covering loaded *and*
+unloaded items) and the loaded pools. All dicts are keyed by the integer `source_id` / `tree_id`
+issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the string keys in
+`revs/<rev>.json` are just JSON serialization.
 
-- `TreeStore.meta: ProjectMeta` — `sources[sid] = SourceMeta(name, n_points, n_assigned, bbox)`
-  and `trees[tid] = TreeMeta(name, n_points, sources{sid: count}, bbox)`. `source_names` /
-  `tree_names` are read-only properties over it. The summaries are updated in memory as soon as an
-  edit happens, so the panel's unclassified-% follows along before a save.
+- `TreeStore.meta: Catalog` (`core/project_store.py`) — `sources[sid] = SourceEntry(name, ref,
+  n_points, n_assigned, bbox)` and `trees[tid] = TreeEntry(name, ref, n_points, sources{sid:
+  count}, bbox)`. `source_names` / `tree_names` are read-only properties over it. The `ref` field
+  is the rev id of the generation whose on-disk version of that object is current — most objects
+  just carry the same `ref` forward generation after generation until they're actually edited
+  (v3 §4.2/§4.4). The summaries are updated in memory as soon as an edit happens, so the panel's
+  unclassified-% follows along before a save.
 - `TreeStore.loaded_sources: dict[int, SourcePool]` — `xyz (M,3) float64` + `local_id (M,) int32`,
   only the points with `assignment == 0`.
 - `TreeStore.loaded_trees: dict[int, TreePool]` — `xyz (K,3) float64` + `source_id (K,) uint16` +
@@ -291,7 +337,8 @@ items) and the loaded pools. All dicts are keyed by the integer `source_id` / `t
   new tree_id), ...]`, the assignment write-backs owed to disk. Appended by `create_tree` for both
   kinds of source (points taken from the unclassified pool and points stolen from another
   individual produce the same record shape).
-- `TreeStore.dirty_trees: set[int]` — individuals whose `Trees/<tid>/` files must be rewritten.
+- `TreeStore.dirty_trees: set[int]` — individuals whose `data/Trees/<tid>/` files must be written
+  fresh under the next generation's rev id on save.
   A `create_tree` that steals points puts **both** the new and the robbed individual in here.
   `has_unsaved_changes()` is `bool(pending or dirty_trees)`.
 - `TreeStore.source_colors` / `tree_colors: dict[int, list[float]]` — RGB (0–1) per source/
@@ -329,6 +376,18 @@ items) and the loaded pools. All dicts are keyed by the integer `source_id` / `t
   `meta.sources[sid].n_points/n_assigned`, so it answers for **unloaded** sources too.
 - `TreeStore.project_bbox()` / `loaded_bbox()` — unions of the json-cached bboxes (no npy reads),
   used for the camera reset and the height-slider range.
+- `TreeStore.open(folder, rev=None) -> TreeStore` — `rev=None` follows `project.json` as usual;
+  passing an explicit rev id opens that generation directly without consulting the pointer, which
+  is how `MistApp._open_with_prev_generation` and `_regenerate_pointer` re-open after recovery
+  (see "Validation") without a second round-trip through the pointer file.
+- `TreeStore.save() -> bool` — `False` and no disk writes at all when there is nothing to save
+  (see "Project persistence"); `True` once a new generation has been committed.
+- `TreeStore.rename_tree(tree_id, new_name) -> bool` — `True` if it committed a new generation on
+  the spot (no unsaved changes were pending), `False` if the rename was folded into `meta` only
+  and will ride along with the next `save()`.
+- `TreeStore.orphan_raw_source_ids: list[int]` — `raw/Sources/<sid>/` directories the last garbage
+  collection found unreferenced by either kept catalog; never auto-deleted, surfaced as a status
+  note only (see "Generational commit").
 
 ### Selection flow (polygon clip)
 
@@ -412,10 +471,11 @@ touching selection logic:
 - Double-clicking a name label in **either** Tree list starts inline editing (`_InlineEditLabel`
   in `ui/widgets.py`): the label is replaced by a `QLineEdit` pre-filled with the current name.
   Enter or focus-out confirms the new name (emits `RightPanel.sig_tree_renamed(tree_id, new_name)`
-  → `MistApp._on_tree_renamed` → `TreeStore.rename_tree`, plus an immediate
-  `project_store.save_project_json` **only if there are no unsaved changes**); ESC cancels with no
-  change. Empty or whitespace-only input is ignored. Rename only touches `project.json` (§7.5), so
-  it works whether or not the individual is loaded — this is why both the プロジェクト and
+  → `MistApp._on_tree_renamed` → `TreeStore.rename_tree`, which commits a new generation on the
+  spot **only if there are no unsaved changes** — otherwise the new name just sits in `meta` and
+  rides along with the next `save()`, v3 §5.6); ESC cancels with no change. Empty or
+  whitespace-only input is ignored. Rename only touches the catalog, never the npy files, so it
+  works whether or not the individual is loaded — this is why both the プロジェクト and
   ロード済み Tree sections offer it (the design doc's §11.2 wording lists rename under both
   panels; rather than pick one, both stay wired to the same `sig_tree_renamed` → `TreeStore.
   rename_tree` path, so there is only one place the actual rename logic lives).
@@ -540,9 +600,10 @@ min <= max.
 `sig_export_las` → `MistApp._on_export_points`:
 
 Export is a **pure file operation, independent of the memory model**: it reads the project
-folder's npy files directly, so an individual can be exported while its source has never been
-loaded (docs §1). The flip side is that it exports what is *on disk* — if
-`TreeStore.has_unsaved_changes()`, it first asks for confirmation.
+folder's npy files directly (through the catalog's path resolution, v3 §10.2), so an individual
+can be exported while its source has never been loaded. The flip side is that it exports what is
+*on disk* for the current generation — if `TreeStore.has_unsaved_changes()`, it first asks for
+confirmation.
 
 - If `meta.sources` and `meta.trees` are both empty (or no project is open), warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
@@ -551,13 +612,17 @@ loaded (docs §1). The flip side is that it exports what is *on disk* — if
   cancelled.
 - If both selected-id lists are empty, warns and returns.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
-- For each selected `source_id`, reads `Sources/<sid>/assignment.npy`, takes `== 0`, gathers those
-  rows from `Sources/<sid>/xyz.npy` (mmap, 1M-row chunks) — independent of load state and of
-  `clip_mask`/`tree_visible`/`source_visible`/`height_range` — and writes them via
+- For each selected `source_id`, reads the current generation's `assignment.npy` via
+  `project_store.load_source_assignment(folder, meta, source_id)`, takes `== 0`, gathers those
+  rows from `raw/Sources/<sid>/xyz.npy` via `load_source_xyz(..., mmap=True)` (1M-row chunks) —
+  independent of load state and of `clip_mask`/`tree_visible`/`source_visible`/`height_range` —
+  and writes them via
   `core.las_io.save_las(folder / "sources" / f"{Path(meta.sources[sid].name).stem}.las", xyz)`.
   Sources with zero unclassified points are skipped.
-- For each selected `tree_id`, reads `Trees/<tid>/xyz.npy` as-is (no source file is opened) and
-  writes it via `core.las_io.save_las(folder / "trees" / f"{meta.trees[tid].name}.las", xyz)`.
+- For each selected `tree_id`, reads the current generation's `data/Trees/<tid>/<ref>/` arrays
+  via `project_store.load_tree_arrays(folder, meta, tree_id)` as-is (no source file is opened)
+  and writes them via
+  `core.las_io.save_las(folder / "trees" / f"{meta.trees[tid].name}.las", xyz)`.
   Individuals with no points are skipped.
 - Output LAS files contain only xyz (no intensity/other attributes, matching what is stored);
   tree filenames are the individual name as-is (no sanitization).
@@ -566,12 +631,13 @@ loaded (docs §1). The flip side is that it exports what is *on disk* — if
 
 Long-running operations show a modal `QProgressDialog` (no cancel button) so the UI does not look
 frozen:
-- `_on_import_las` uses a **determinate** dialog that advances per file and is further driven per
-  chunk by `project_store.import_las_to_npy`'s `on_progress` callback. `_open_project` no longer
-  needs one — it only reads `project.json`.
+- `_on_import_las` uses a **determinate** dialog that advances per file (via
+  `TreeStore.import_las_files`'s `on_file` callback) and per chunk within a file (via its
+  `on_progress` callback, forwarded from `project_store.import_las_to_npy`). `_open_project` no
+  longer needs one — it only reads `project.json` and one catalog.
 - `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
   used by polygon-selection projection, Hide clipping, Undo/Reset, Create Tree, load/unload,
-  Save, Export, and Verify/Repair.
+  Save, and Export.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
 `dlg.close()` when done.
