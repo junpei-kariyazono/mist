@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.format_utils import clamp_height_range, filter_names, format_point_count
+from core.format_utils import clamp_height_range, format_point_count
 
 
 # ──────────────────────────────────────
@@ -59,22 +59,3 @@ def test_clamp_height_range_collapses_to_none_when_disjoint():
 
 def test_clamp_height_range_collapses_to_none_when_touching():
     assert clamp_height_range((10.0, 15.0), (0.0, 10.0)) is None
-
-
-# ──────────────────────────────────────
-# filter_names
-# ──────────────────────────────────────
-
-def test_filter_names_empty_query_returns_all_in_order():
-    names = {3: "tree_003", 1: "tree_001", 2: "tree_002"}
-    assert filter_names(names, "") == [3, 1, 2]
-
-
-def test_filter_names_case_insensitive_substring():
-    names = {1: "tree_001", 2: "Noise", 3: "tree_003"}
-    assert filter_names(names, "TREE") == [1, 3]
-
-
-def test_filter_names_no_match_returns_empty():
-    names = {1: "tree_001", 2: "tree_002"}
-    assert filter_names(names, "xyz") == []

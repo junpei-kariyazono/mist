@@ -54,9 +54,8 @@ core/
                   and the pending edits to be written back on save (memory model unchanged
                   by the v3 persistence rewrite, docs/data_structure.md §6)
   format_utils.py - GUI-independent display helpers used by the right panel: format_point_count
-                  ("5.2M pt"-style formatting), clamp_height_range (docs §11.4), filter_names
-                  (the project panel's individual search box). No Qt import, so it's covered by
-                  the pytest suite alongside the rest of core/.
+                  ("5.2M pt"-style formatting) and clamp_height_range (docs §11.4). No Qt import,
+                  so it's covered by the pytest suite alongside the rest of core/.
   adjacency.py    - bbox_gap_xy / AdjacentItem / find_adjacent: GUI-independent adjacency search
                   for "load adjacent sources/individuals" (docs/adjacent_load_plan.md). Reads only
                   the catalog's cached bbox per object, never raw point data, so results never
@@ -87,10 +86,10 @@ ui/
                eye/lock/color here (docs §11.2). Row right-click is the ロード/アンロード menu
                (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
                The Source section keeps the original Name/Prog. header-click sort; the Tree
-               section has a search box (`_tree_filter`, filters via `core.format_utils.filter_names`)
-               since individuals can number in the hundreds. Tree rows use `_InlineEditLabel` for
-               double-click rename (`sig_tree_renamed`) — rename only touches the catalog, never
-               the npy files (v3 §5.6), so it works whether or not the individual is loaded.
+               section is sorted by name with no filter/search box. Tree rows use
+               `_InlineEditLabel` for double-click rename (`sig_tree_renamed`) — rename only
+               touches the catalog, never the npy files (v3 §5.6), so it works whether or not
+               the individual is loaded.
              - "ロード済み" group (`_make_loaded_group`) — the original single-list Source/Tree
                UI (`update_loaded_sources` / `update_loaded_trees`), unchanged in row content
                (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),

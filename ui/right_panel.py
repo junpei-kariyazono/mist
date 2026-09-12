@@ -62,13 +62,13 @@ from pathlib import Path
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QScrollArea, QLineEdit,
+    QScrollArea,
     QSplitter, QFrame, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 
-from core.format_utils import filter_names, format_point_count
+from core.format_utils import format_point_count
 from ui.widgets import (
     _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout,
     _EyeToggle, _LockToggle, _ClickableLabel, _InlineEditLabel, _ClickableRow,
@@ -269,18 +269,6 @@ class RightPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
         v.addWidget(_section_label("Tree", "ti-tree.svg"))
-
-        filter_row = QWidget()
-        fh = QHBoxLayout(filter_row)
-        fh.setContentsMargins(2, 2, 2, 2)
-        self._tree_filter = QLineEdit()
-        self._tree_filter.setPlaceholderText("個体を検索...")
-        self._tree_filter.addAction(
-            _load_svg_icon("ti-search.svg", QColor("#888"), size=14), QLineEdit.LeadingPosition
-        )
-        self._tree_filter.textChanged.connect(self._on_tree_filter_changed)
-        fh.addWidget(self._tree_filter)
-        v.addWidget(filter_row)
         v.addWidget(_make_separator())
 
         scroll = QScrollArea()
@@ -293,9 +281,6 @@ class RightPanel(QWidget):
         scroll.setWidget(self._project_tree_container)
         v.addWidget(scroll)
         return container
-
-    def _on_tree_filter_changed(self, _text: str):
-        self._render_project_trees()
 
     def update_project_sources(self, source_names: dict[int, str], unclassified_pct: dict[int, float],
                                 n_points: dict[int, int], source_loaded: dict[int, bool]):
@@ -334,7 +319,7 @@ class RightPanel(QWidget):
 
     def update_project_trees(self, tree_names: dict[int, str], n_points: dict[int, int],
                               tree_loaded: dict[int, bool]):
-        """プロジェクトパネルのTree一覧を再構築する。検索欄の内容で絞り込む（§11.2）。"""
+        """プロジェクトパネルのTree一覧を再構築する。"""
         self._last_project_tree_args = (tree_names, n_points, tree_loaded)
         self._render_project_trees()
 
@@ -342,8 +327,7 @@ class RightPanel(QWidget):
         if self._last_project_tree_args is None:
             return
         tree_names, n_points, tree_loaded = self._last_project_tree_args
-        query = self._tree_filter.text().strip()
-        ids = sorted(filter_names(tree_names, query), key=lambda tid: tree_names[tid])
+        ids = sorted(tree_names.keys(), key=lambda tid: tree_names[tid])
 
         _clear_layout(self._project_tree_layout)
         self._project_tree_rows = {}

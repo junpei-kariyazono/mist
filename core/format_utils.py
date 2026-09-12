@@ -11,7 +11,6 @@ core/ 配下に置くことで `tests/` の既存の方針（core/ のみをユ�
 ──────────────────────────────────────
 format_point_count  ：　点数を "5.2M pt" 等の短い表記に整形する（プロジェクトパネルの点数表示用）
 clamp_height_range  ：　既存のheight_rangeを新しいZ範囲へクランプする（§11.4）
-filter_names        ：　名前にqueryを含むidだけを返す（プロジェクトパネルの個体検索/フィルタ用）
 """
 
 from __future__ import annotations
@@ -45,14 +44,3 @@ def clamp_height_range(
     if z_min >= z_max:
         return None
     return (z_min, z_max)
-
-
-def filter_names(names: dict[int, str], query: str) -> list[int]:
-    """名前に query（大文字小文字を区別しない部分一致）を含むidだけを返す。
-
-    query が空文字なら全件を返す。names の挿入順を維持する。
-    """
-    if not query:
-        return list(names.keys())
-    q = query.lower()
-    return [ident for ident, name in names.items() if q in name.lower()]
