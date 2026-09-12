@@ -2,7 +2,7 @@
 left_panel.py
 =============
 左サイドパネル（最小構成）。
-- Open Project / Save Project / Import LAS
+- Open Project / Import LAS
 - Camera: Set Pivot
 - Selection & Clip: polygon selection, clip in/out, create tree, clear selection, undo, reset
 - Height Clip: Z min/max sliders with Apply/Reset
@@ -18,7 +18,6 @@ LeftPanel._make_view_group  ：　ビュー操作（回転中心設定・所属�
 LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
 
 [シグナル]
-sig_save_project        ：　プロジェクトを保存
 sig_export_las          ：　点群をLAS出力（ExportSelectionDialogを開く）
 sig_identify_pick       ：　点をクリックして所属（source/tree）を表示
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
@@ -81,7 +80,6 @@ class LeftPanel(QWidget):
 
     # シグナル
     sig_open_project      = pyqtSignal()            # プロジェクトを開く
-    sig_save_project      = pyqtSignal()            # プロジェクトを保存
     sig_import_las        = pyqtSignal()            # LASをインポート
     sig_export_las        = pyqtSignal()            # 点群をLAS出力
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
@@ -126,14 +124,6 @@ class LeftPanel(QWidget):
         btn_open.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
         btn_open.clicked.connect(self.sig_open_project.emit)
         layout.addWidget(btn_open)
-
-        btn_save = QPushButton("Save Project")
-        btn_save.setFocusPolicy(Qt.NoFocus)
-        btn_save.setIcon(_svg_icon("device-floppy"))
-        btn_save.setIconSize(QSize(20, 20))
-        btn_save.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
-        btn_save.clicked.connect(self.sig_save_project.emit)
-        layout.addWidget(btn_save)
 
         btn_import = QPushButton("Import LAS")
         btn_import.setFocusPolicy(Qt.NoFocus)

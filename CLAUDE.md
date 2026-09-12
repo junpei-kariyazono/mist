@@ -59,10 +59,11 @@ core/
                   the pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Save Project / Import LAS / Export LAS,
-             plus a "ビュー操作" group with the "Set Center" pivot button — it
+             QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
+             "ビュー操作" group with the "Set Center" pivot button — it
              relabels to "Set Pivot" once reset — and an "Identify Point" button below it, see
-             "所属確認 (Identify)"). "Export LAS" opens `ExportSelectionDialog` via
+             "所属確認 (Identify)"). There is no Save Project button — saving is automatic
+             (see "Project persistence"). "Export LAS" opens `ExportSelectionDialog` via
              `sig_export_las` → `MistApp._on_export_points` (see "Export"). There is no
              Verify/Repair button — v3 has no repair path (see "Validation").
              "Selection & Clip" group uses QToolButton (icon-above, label-below, 54 px tall, 2-column
@@ -155,12 +156,13 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   unclassified points stay in RAM.
 - **Load an individual** (`load_tree`) — reads the current generation's `data/Trees/<tid>/<ref>/
   {xyz,source_id,local_id}.npy` (via `project_store.load_tree_arrays`).
-- **Unload** — drops the pool, its `clip_mask` entry and the clip history. Unloading a source
-  with unsaved `pending` shows a "this won't lose data, continue?" confirmation (`_on_source_load_
-  requested` in `main.py`, docs §11.5) — its `pending` survives and is still written on the next
-  save. Unloading a **dirty** individual raises `ValueError` and is refused by
-  `_on_tree_load_requested` with a "save first" dialog — the individual pool is the only copy of
-  that change (docs §11.5).
+- **Unload** — drops the pool, its `clip_mask` entry and the clip history. Under auto-save a
+  source is never unloaded with unsaved `pending` (the only operation that creates `pending`,
+  `create_tree`, saves immediately), so `_on_source_load_requested` no longer shows a confirmation
+  before unloading a source. `TreeStore.unload_tree` still raises `ValueError` on a **dirty**
+  individual (the individual pool is the only copy of that change, docs §11.5) and
+  `_on_tree_load_requested` still catches it and shows a "save first" dialog — kept as a defensive
+  guard even though auto-save means it shouldn't be reachable in normal use.
 - Load/unload requests come from the right panel's **プロジェクト** group row context menu
   (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`) — see
   "right_panel.py" above. The **ロード済み** group never offers load/unload, only display control.
@@ -232,9 +234,14 @@ path from v2 or v1.
   appears in the 3D view. If any file fails, nothing was ever committed (writes never touch an
   existing path, so there's nothing to roll back) and `TreeStore` restores its own in-memory
   `meta` to the pre-import state before re-raising.
-- "Save Project" → `MistApp._on_save_project` → `TreeStore.save() -> bool` (v3 §5.2). Returns
-  `False` and writes nothing at all if there are no unsaved changes (`pending`/`dirty_trees`
-  both empty) — no new generation is created for a no-op save. Otherwise, in order:
+- Saving is automatic, not a button — `MistApp._on_create_tree` calls `TreeStore.save() ->
+  bool` (v3 §5.2) right after `TreeStore.create_tree`, reusing the same busy dialog (relabeled
+  to "保存中...") rather than opening a second modal. A save failure shows `QMessageBox.critical`
+  and returns; `pending`/`dirty_trees` stay in memory and are retried on the next edit that
+  triggers a save — there is no separate retry mechanism. `save()` returns `False` and writes
+  nothing at all if there are no unsaved changes (`pending`/`dirty_trees` both empty) — no new
+  generation is created for a no-op save, though in practice `_on_create_tree` always has
+  something to save. Otherwise, in order:
   1. every `tid` in `dirty_trees` → `project_store.write_tree_arrays` writes all three files
      fresh under `data/Trees/<tid>/<new_rev>/` (an individual is only ever edited while loaded,
      so memory holds all of its points, v2 §7.1)
@@ -254,7 +261,8 @@ path from v2 or v1.
   Renaming an individual (`TreeStore.rename_tree`) commits a new generation on the spot **only
   when there are no unsaved changes** (writing just the catalog — zero data written, since every
   `ref` carries forward unchanged); otherwise the rename rides along with the next save, so the
-  catalog can never get ahead of the npy files (v3 §5.6).
+  catalog can never get ahead of the npy files (v3 §5.6). Under auto-save,
+  `has_unsaved_changes()` is always false between edits, so a rename always commits immediately.
 
 ### Generational commit (v3 §3, §5)
 
@@ -459,7 +467,9 @@ touching selection logic:
   individual-creation point — kept simple deliberately).
 - The new individual is registered in `meta.trees` (name, n_points, per-source counts, bbox), gets
   a `PALETTE_COLORS` color and `tree_visible`/`tree_locked` defaults, and is **loaded** — it
-  appears immediately as the `tree:<tid>` layer. Nothing is written to disk until Save.
+  appears immediately as the `tree:<tid>` layer. `_on_create_tree` then calls `TreeStore.save()`
+  itself (see "Project persistence") — nothing is written to disk until that call, but that
+  happens automatically right after `create_tree`, not on a separate user action.
 - Creating an individual from an empty selection is allowed and leaves a 0-point entry; empty
   individuals are never auto-deleted (docs §13).
 - `MistApp._refresh_tree_panel` is the single caller that rebuilds both Tree sections:
@@ -601,9 +611,9 @@ min <= max.
 
 Export is a **pure file operation, independent of the memory model**: it reads the project
 folder's npy files directly (through the catalog's path resolution, v3 §10.2), so an individual
-can be exported while its source has never been loaded. The flip side is that it exports what is
-*on disk* for the current generation — if `TreeStore.has_unsaved_changes()`, it first asks for
-confirmation.
+can be exported while its source has never been loaded. It exports what is *on disk* for the
+current generation, which under auto-save is always the latest edit — there is no unsaved-changes
+confirmation before exporting.
 
 - If `meta.sources` and `meta.trees` are both empty (or no project is open), warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
@@ -636,8 +646,10 @@ frozen:
   `on_progress` callback, forwarded from `project_store.import_las_to_npy`). `_open_project` no
   longer needs one — it only reads `project.json` and one catalog.
 - `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
-  used by polygon-selection projection, Hide clipping, Undo/Reset, Create Tree, load/unload,
-  Save, and Export.
+  used by polygon-selection projection, Hide clipping, Undo/Reset, Create Tree, load/unload, and
+  Export. `_on_create_tree` reuses its own busy dialog for the auto-save that follows
+  `create_tree` (via `dlg.setLabelText("保存中...")`) rather than closing it and opening a second
+  one — closing and reopening would flash visibly on every individual creation.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
 `dlg.close()` when done.

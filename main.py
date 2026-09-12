@@ -25,7 +25,6 @@ MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
-MistApp._on_save_project     ：　pending / dirty_trees を新しい世代として書き出す（v3 §5.2）
 MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）
 MistApp._on_source_load_requested：　ソースのロード / アンロード
@@ -188,7 +187,6 @@ class MistApp(QMainWindow):
         # パネルの各ボタンに関数を設定する
         p = self.panel
         p.sig_open_project.connect(self._on_open_project)
-        p.sig_save_project.connect(self._on_save_project)
         p.sig_import_las.connect(self._on_import_las)
         p.sig_export_las.connect(self._on_export_points)
         p.sig_polygon_select.connect(self._on_start_polygon)
@@ -467,38 +465,13 @@ class MistApp(QMainWindow):
             + self._orphan_raw_note()
         )
 
-    def _on_save_project(self):
-        """変更されたオブジェクトだけを新しい世代として書き出す（v3 §5.2）。"""
-        if self.project_folder is None:
-            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
-            return
-
-        dlg = self._show_busy("保存中...")
-        try:
-            saved = self.store.save()
-        except Exception as e:
-            dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
-            return
-        dlg.close()
-
-        self._refresh_source_panel()
-        self._refresh_tree_panel()
-        if not saved:
-            self.panel.set_status("保存する変更はありません")
-            return
-        self.panel.set_status(
-            f"プロジェクトを保存しました（世代 {self.store.meta.rev} / "
-            f"{len(self.store.meta.trees)} 個体）" + self._orphan_raw_note()
-        )
-
     def _on_export_points(self):
         """ロード状態と無関係に、プロジェクトフォルダのnpyから直接読んで出力する。
 
         メモリモデル（ロード済みプール）には一切触れないので、未ロードのソースを
-        開かずに個体をエクスポートできる（§1 / v3 §10.2）。ディスクの内容を出すため、
-        未保存の変更がある場合は先に確認する。v3で変わるのはパス解決が目録
-        （`self.store.meta`）経由になった点だけである。
+        開かずに個体をエクスポートできる（§1 / v3 §10.2）。自動保存下ではディスクが
+        常に最新の状態なので、未保存の変更を気にする必要はない。v3で変わるのは
+        パス解決が目録（`self.store.meta`）経由になった点だけである。
         """
         if not self.store.meta.sources and not self.store.meta.trees:
             QMessageBox.warning(self, "警告", "出力可能な点群がありません")
@@ -506,16 +479,6 @@ class MistApp(QMainWindow):
         if self.project_folder is None:
             QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
             return
-
-        if self.store.has_unsaved_changes():
-            answer = QMessageBox.question(
-                self, "未保存の変更があります",
-                "未保存の変更があります。エクスポートはディスク上の内容を出力するため、"
-                "未保存の変更は反映されません。\n続行しますか？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                return
 
         selection = ExportSelectionDialog.get_selected_ids(
             self, self.store.source_names, self.store.source_colors,
@@ -630,20 +593,11 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _on_source_load_requested(self, source_id: int, load: bool):
-        """右パネル（プロジェクトパネル）のソース行の右クリックメニューから呼ばれる（§6.2, §11.5）。
+        """右パネル（プロジェクトパネル）のソース行の右クリックメニューから呼ばれる（§6.2）。
 
-        アンロードしてもそのソースのpendingは失われない（次回の保存で書き戻される）ため
-        データ消失は起きないが、未保存の変更が残っていることには気づけるよう確認する（§11.5）。
+        自動保存下ではソースにpendingが残ったままアンロードされることはない
+        （個体作成の直後に必ず保存されるため）。
         """
-        if not load and source_id in self.store.pending:
-            answer = QMessageBox.question(
-                self, "未保存の変更があります",
-                "このソースには未保存の変更（分類のやり直し）があります。"
-                "アンロードしても変更は失われず次回の保存時に書き戻されますが、続行しますか？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                return
         was_empty = not self.store.has_loaded_pools()
         dlg = self._show_busy("ロード中..." if load else "アンロード中...")
         try:
@@ -884,8 +838,19 @@ class MistApp(QMainWindow):
         self._refresh_tree_panel()
         self._refresh_source_panel()
         self._update_window_title()
+
+        dlg.setLabelText("保存中...")
+        QApplication.processEvents()
+        try:
+            self.store.save()
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", f"自動保存に失敗しました:\n{e}")
+            return
         dlg.close()
-        self.panel.set_status(f"{name} を作成しました（計{len(self.store.meta.trees)}個体）")
+        self.panel.set_status(
+            f"{name} を作成しました（計{len(self.store.meta.trees)}個体 / 世代 {self.store.meta.rev}）"
+        )
 
     def _on_clear_selection(self):
         if not self._selected:
