@@ -261,7 +261,14 @@ path from v2 or v1.
   commit. **The import always finishes unloaded** — the new rows appear in the list, nothing
   appears in the 3D view. If any file fails, nothing was ever committed (writes never touch an
   existing path, so there's nothing to roll back) and `TreeStore` restores its own in-memory
-  `meta` to the pre-import state before re-raising.
+  `meta` to the pre-import state before re-raising. Before any of that, `import_las_files`
+  rejects the whole batch if any input would collide on name with an existing source or with
+  another file in the same batch — the comparison key drops the extension and ignores case
+  (`core.tree_store.source_name_key`; `a.las`/`a.laz`/`A.LAS` all collide), raising
+  `DuplicateSourceNameError` before the rev is even allocated
+  (docs/duplicate_source_plan.md). `MistApp._on_import_las` runs the same check
+  (`find_duplicate_sources`) before showing the progress dialog, so a rejected import never
+  flashes one.
 - Saving is automatic, not a button — `MistApp._on_create_tree` calls `TreeStore.save() ->
   bool` (v3 §5.2) right after `TreeStore.create_tree`, reusing the same busy dialog (relabeled
   to "保存中...") rather than opening a second modal. A save failure shows `QMessageBox.critical`

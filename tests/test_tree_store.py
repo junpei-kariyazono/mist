@@ -19,6 +19,8 @@ GUIには一切依存しない。tests/conftest.py の `built_project` フィク
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -28,6 +30,8 @@ from core import project_store as ps
 from core.tree_store import (
     POOL_SOURCE, POOL_TREE, TreeStore, layer_id,
     ProjectPointerMissingError, ProjectRefsMissingError,
+    DuplicateSource, DuplicateSourceNameError,
+    source_name_key, find_duplicate_sources,
 )
 
 
@@ -612,6 +616,150 @@ def test_import_las_files_rolls_back_memory_on_failure(built_project, tmp_path):
     # やり直せる（1本目のsidは同じ3が再発行され、残骸は回収される）
     added = store.import_las_files([good])
     assert added == [3]
+
+
+# ──────────────────────────────────────
+# 同名インポート拒否（docs/duplicate_source_plan.md §5）
+# ──────────────────────────────────────
+
+def test_source_name_key_ignores_extension_and_case():
+    """a.las / A.LAZ / a はすべて同じキーになる（§2.2, §3.1）。"""
+    assert source_name_key("a.las") == source_name_key("A.LAZ") == source_name_key("a")
+
+
+def test_find_duplicate_sources_returns_empty_for_all_new_names():
+    dups = find_duplicate_sources(["c.las", "d.las"], {1: "a.las", 2: "b.las"})
+    assert dups == []
+
+
+def test_find_duplicate_sources_detects_a_name_in_the_catalog():
+    dups = find_duplicate_sources(["a.las"], {1: "a.las", 2: "b.las"})
+    assert len(dups) == 1
+    assert dups[0] == DuplicateSource(path=Path("a.las"), conflict="a.las", in_catalog=True)
+
+
+def test_find_duplicate_sources_detects_duplicates_within_the_batch():
+    """別フォルダの同名2件 → 2件目だけが報告され、in_catalogは偽（§3.2）。"""
+    p1 = Path("dir1/p.las")
+    p2 = Path("dir2/p.las")
+    dups = find_duplicate_sources([p1, p2], {1: "a.las", 2: "b.las"})
+    assert len(dups) == 1
+    assert dups[0] == DuplicateSource(path=p2, conflict="p.las", in_catalog=False)
+
+
+def test_find_duplicate_sources_reports_every_occurrence_after_the_first():
+    """同名3件 → 2件報告され、どちらも1件目を指す（§3.2）。"""
+    p1, p2, p3 = Path("p.las"), Path("dir2/p.las"), Path("dir3/P.LAS")
+    dups = find_duplicate_sources([p1, p2, p3], {})
+    assert len(dups) == 2
+    assert dups[0] == DuplicateSource(path=p2, conflict="p.las", in_catalog=False)
+    assert dups[1] == DuplicateSource(path=p3, conflict="p.las", in_catalog=False)
+
+
+def test_find_duplicate_sources_keeps_input_order():
+    paths = [Path("z.las"), Path("a.las"), Path("dir2/z.las")]
+    dups = find_duplicate_sources(paths, {})
+    assert [d.path for d in dups] == [Path("dir2/z.las")]
+
+
+def test_find_duplicate_sources_tolerates_a_catalog_that_already_has_duplicates():
+    """目録側に同名2行があっても例外にならず、新しい名前はちゃんと通る（§3.2）。"""
+    catalog = {1: "a.las", 2: "a.LAS", 3: "b.las"}
+    dups = find_duplicate_sources(["c.las"], catalog)
+    assert dups == []
+    dups = find_duplicate_sources(["A.las"], catalog)
+    assert len(dups) == 1
+    assert dups[0].in_catalog is True
+    assert dups[0].conflict == "a.las"  # 最初に見つかった名前
+
+
+def test_import_rejects_a_name_already_in_the_catalog(built_project, tmp_path):
+    store = TreeStore.open(built_project.folder)
+    dup = _write_las_file(tmp_path / "a.las", np.full((4, 3), 1.0))
+
+    with pytest.raises(DuplicateSourceNameError) as e:
+        store.import_las_files([dup])
+    assert len(e.value.duplicates) == 1
+    assert e.value.duplicates[0].in_catalog is True
+    assert e.value.duplicates[0].conflict == "a.las"
+
+
+def test_import_rejects_a_different_extension_or_case(built_project, tmp_path):
+    """拡張子・大小が違っても弾かれる（§2.2）。判定は名前だけで完結し、ファイルの
+    中身（LAZ圧縮など）には一切触れないため、実在しないパスでも検査できる。"""
+    store = TreeStore.open(built_project.folder)
+    dup = tmp_path / "A.laz"
+
+    with pytest.raises(DuplicateSourceNameError) as e:
+        store.import_las_files([dup])
+    assert e.value.duplicates[0].in_catalog is True
+
+
+def test_import_rejects_duplicates_within_one_batch(built_project, tmp_path):
+    """フォルダ違いの p.las 2本 → 拒否（§5.2）。"""
+    store = TreeStore.open(built_project.folder)
+    dir1, dir2 = tmp_path / "dir1", tmp_path / "dir2"
+    dir1.mkdir()
+    dir2.mkdir()
+    p1 = _write_las_file(dir1 / "p.las", np.full((4, 3), 1.0))
+    p2 = _write_las_file(dir2 / "p.las", np.full((4, 3), 2.0))
+
+    with pytest.raises(DuplicateSourceNameError) as e:
+        store.import_las_files([p1, p2])
+    assert len(e.value.duplicates) == 1
+    assert e.value.duplicates[0].in_catalog is False
+
+
+def test_import_writes_nothing_when_rejected(built_project, tmp_path):
+    """1ファイルも書かず世代も作らないことを確認する（重要、§5.2）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+    old_sources = dict(store.meta.sources)
+    old_next_source_id = store.meta.next_source_id
+    revs_before = set((folder / ps.REVS_DIRNAME).glob("*.json"))
+
+    dup = _write_las_file(tmp_path / "a.las", np.full((4, 3), 1.0))
+    with pytest.raises(DuplicateSourceNameError):
+        store.import_las_files([dup])
+
+    assert store.meta.sources == old_sources
+    assert store.meta.next_source_id == old_next_source_id
+    assert store.meta.rev == old_rev
+    assert ps.load_pointer(folder).rev == old_rev
+    assert set((folder / ps.REVS_DIRNAME).glob("*.json")) == revs_before
+    assert not ps.raw_xyz_path(folder, old_next_source_id).parent.exists()
+
+
+def test_import_rejects_the_whole_batch(built_project, tmp_path):
+    """新しい名前1本＋重複1本 → 新しい方も入らない（全件中止、§5.2）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_next_source_id = store.meta.next_source_id
+
+    new_one = _write_las_file(tmp_path / "plot_c.las", np.full((4, 3), 1.0))
+    dup = _write_las_file(tmp_path / "a.las", np.full((4, 3), 2.0))
+
+    with pytest.raises(DuplicateSourceNameError):
+        store.import_las_files([new_one, dup])
+
+    assert store.meta.next_source_id == old_next_source_id
+    assert "plot_c" not in {Path(s.name).stem for s in store.meta.sources.values()}
+
+
+def test_import_after_a_rolled_back_import_still_works(built_project, tmp_path):
+    """失敗したインポートの直後に同じファイルを入れ直せる（§2.6）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+
+    dup = _write_las_file(tmp_path / "a.las", np.full((4, 3), 1.0))
+    with pytest.raises(DuplicateSourceNameError):
+        store.import_las_files([dup])
+
+    new_one = _write_las_file(tmp_path / "plot_c.las", np.full((4, 3), 1.0))
+    added = store.import_las_files([new_one])
+    assert added == [3]
+    assert store.meta.sources[3].name == "plot_c.las"
 
 
 def test_load_source_applies_pending(built_project):

@@ -58,6 +58,8 @@ view_state:
 ──────────────────────────────────────
 [モジュール関数]
 layer_id               ：　PoolKeyをシーンのレイヤ名（"src:1" / "tree:12"）へ変換する
+source_name_key        ：　ソース名の同一性キー（拡張子を落とし大文字小文字を無視、§3.1）
+find_duplicate_sources ：　目録・入力どうしで同名になるファイルを検出する（§3.2）
 
 [カタログ（目録 revs/<rev>.json 由来。ロード状態と無関係に答えられる）]
 TreeStore.open         ：　プロジェクトフォルダを開く（ポインタ → 目録 → 存在確認、v3 §6.1）
@@ -68,7 +70,8 @@ TreeStore.project_bbox ：　全ソースbboxの合成（カメラ初期化・�
 TreeStore.loaded_bbox  ：　ロード済みプールのbboxの合成
 TreeStore.visible_bbox ：　ロード済みかつeye ONのプールのbboxの合成（Zoom to Fit用、§5.3）
 TreeStore.add_source   ：　インポート済みソースをmetaに登録しsource_idを発行する（ロードはしない）
-TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」としてインポートする（v3 §10.1）
+TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」としてインポートする（v3 §10.1）。
+                          同名は弾く（`find_duplicate_sources`、docs/duplicate_source_plan.md）
 
 [ロード / アンロード（§6.2）]
 TreeStore.load_source  ：　assignment==0 の点だけを未分類プールへ載せる
@@ -149,6 +152,22 @@ class ProjectRefsMissingError(Exception):
         self.prev_rev = prev_rev
 
 
+class DuplicateSourceNameError(ValueError):
+    """同名のソースが生じるため、1ファイルも書かずにインポートを中止した
+    （docs/duplicate_source_plan.md §3.3）。
+
+    `ValueError`を継承するのは、`import_las_files`の未保存ガードが既に`ValueError`を
+    投げており、呼び出し側の`except`の粒度を変えないため。メッセージの本文（1件ずつの
+    列挙）はGUIの関心事なのでここでは組み立てず、`duplicates`を持たせるだけにする。
+    """
+
+    def __init__(self, duplicates: list["DuplicateSource"]):
+        super().__init__(
+            f"同名のソースがあるためインポートを中止しました（{len(duplicates)} 件）。"
+        )
+        self.duplicates = duplicates
+
+
 PALETTE_COLORS: list[list[float]] = [
     [0.79, 0.72, 0.69],  # 1  #CAB8B1
     [0.55, 0.82, 0.79],  # 2  #8BD0C9
@@ -179,6 +198,58 @@ def layer_id(key: PoolKey) -> str:
     """PoolKeyをシーンのレイヤ名へ変換する（("src",1) -> "src:1"）。"""
     kind, ident = key
     return f"{kind}:{ident}"
+
+
+def source_name_key(name: str | Path) -> str:
+    """ソース名の同一性キー。拡張子を落とし、大文字小文字を無視する
+    （docs/duplicate_source_plan.md §2.2, §3.1）。`a.las` / `a.laz` / `A.LAS` / `a`
+    はすべて `"a"` に写る。
+    """
+    return Path(name).stem.casefold()
+
+
+@dataclass(frozen=True)
+class DuplicateSource:
+    """インポートを弾かれた入力ファイル1件と、その衝突相手（docs/duplicate_source_plan.md §3.2）。"""
+    path: Path        # 弾かれた入力ファイル
+    conflict: str     # 衝突相手の名前（目録のname、または選択内で先に現れたファイル名）
+    in_catalog: bool  # True: 目録との衝突 / False: 今回選択したファイル同士の衝突
+
+
+def find_duplicate_sources(
+    paths: list[str | Path], source_names: dict[int, str],
+) -> list["DuplicateSource"]:
+    """同名になる入力ファイルを入力順に返す。空リストなら重複は無い
+    （docs/duplicate_source_plan.md §3.2）。`TreeStore`に依存しない純関数。
+
+    - 目録との衝突を先に見る。目録にも選択内にも相手がいる場合は目録側を理由とする
+    - 選択内では最初に現れたものを正とし、2つ目以降を重複として報告する
+    - 目録側が既に同名を2行持っていても落ちない（`setdefault`で最初の名前を相手にする）
+    - 入力順を保つ
+
+    Parameters
+    ----------
+    source_names : 現在の目録の {source_id: name}（`TreeStore.source_names`）
+    """
+    catalog_by_key: dict[str, str] = {}
+    for name in source_names.values():
+        catalog_by_key.setdefault(source_name_key(name), name)
+
+    duplicates: list[DuplicateSource] = []
+    batch_by_key: dict[str, Path] = {}
+    for p in paths:
+        path = Path(p)
+        key = source_name_key(path.name)
+        catalog_conflict = catalog_by_key.get(key)
+        if catalog_conflict is not None:
+            duplicates.append(DuplicateSource(path=path, conflict=catalog_conflict, in_catalog=True))
+            continue
+        batch_conflict = batch_by_key.get(key)
+        if batch_conflict is not None:
+            duplicates.append(DuplicateSource(path=path, conflict=batch_conflict.name, in_catalog=False))
+            continue
+        batch_by_key[key] = path
+    return duplicates
 
 
 def _bbox_of(xyz: np.ndarray) -> ps.BBox:
@@ -427,6 +498,11 @@ class TreeStore:
         `UNWRITTEN_REF`）やnpyより先に進んだサマリが載っており、それをコミットすると
         不変条件12を破るためである（設計書に規定が無いための実装上の判断）。
 
+        同名（拡張子を落とし大文字小文字を無視したキー、`source_name_key`）になる
+        ファイルは1件でもあれば全件中止する（`DuplicateSourceNameError`）。目録との
+        衝突・今回選択したファイル同士の衝突のどちらも対象。rev IDの採番より前に
+        検査するので、1ファイルも書かず世代も作らない（docs/duplicate_source_plan.md §3, §4.1）。
+
         Parameters
         ----------
         on_file : callable(index, path), optional  … 各ファイルの読み込み開始時に呼ぶ
@@ -441,6 +517,10 @@ class TreeStore:
             raise ValueError(
                 "未保存の変更があります。LASのインポートの前に保存してください。"
             )
+
+        duplicates = find_duplicate_sources(paths, self.source_names)
+        if duplicates:
+            raise DuplicateSourceNameError(duplicates)
 
         rev = ps.new_rev_id(self.meta.rev)
         saved_sources = dict(self.meta.sources)

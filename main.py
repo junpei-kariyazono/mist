@@ -27,7 +27,10 @@ MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loa
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
 MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
-MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）
+MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）。
+                          同名は進捗ダイアログの前に弾く（`_warn_duplicate_sources`）
+MistApp._warn_duplicate_sources：　同名のためインポートを中止したことを警告ダイアログで伝える
+                          （docs/duplicate_source_plan.md §4.2）
 MistApp._on_source_load_requested：　ソースのロード / アンロード
 MistApp._on_tree_load_requested  ：　個体のロード / アンロード
 MistApp._on_adjacent_load_requested：　隣接ソース・個体をまとめてロード（docs/adjacent_load_plan.md）
@@ -77,6 +80,7 @@ from PyQt5.QtCore import Qt
 from core.tree_store import (
     TreeStore, POOL_SOURCE, POOL_TREE, layer_id,
     ProjectPointerMissingError, ProjectRefsMissingError,
+    find_duplicate_sources,
 )
 from core.las_io import save_las
 from core.format_utils import clamp_height_range
@@ -92,6 +96,7 @@ CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 0.5
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 _EXPORT_CHUNK = 1_000_000  # エクスポート時にxyz.npyから拾うチャンクの点数
+_DUP_PREVIEW = 10  # 同名インポート警告ダイアログの本文に並べる最大件数
 
 
 class MistApp(QMainWindow):
@@ -441,6 +446,14 @@ class MistApp(QMainWindow):
         if not paths:
             return
 
+        # 進捗ダイアログを出す前に検査する（一瞬出てすぐ消えるのを避けるため）。
+        # TreeStore.import_las_files側のガードは他の呼び出し元・テストのための最後の砦
+        # （docs/duplicate_source_plan.md §4.2）
+        duplicates = find_duplicate_sources(paths, self.store.source_names)
+        if duplicates:
+            self._warn_duplicate_sources(duplicates)
+            return
+
         progress = QProgressDialog("LASファイルを読み込み中...", None, 0, len(paths), self)
         progress.setWindowTitle("読み込み中")
         progress.setWindowModality(Qt.WindowModal)
@@ -482,6 +495,25 @@ class MistApp(QMainWindow):
             f"{len(added)} ファイルをインポートしました（未ロード。右クリックでロード）"
             + self._orphan_raw_note()
         )
+
+    def _warn_duplicate_sources(self, duplicates):
+        """同名のためインポートを中止したことを伝える（docs/duplicate_source_plan.md §4.2）。"""
+        lines = [
+            f"・{d.path.name} … 既にプロジェクトにあります（{d.conflict}）"
+            if d.in_catalog else
+            f"・{d.path.name} … 今回選択した {d.conflict} と同名です"
+            for d in duplicates
+        ]
+        body = "\n".join(lines[:_DUP_PREVIEW])
+        if len(lines) > _DUP_PREVIEW:
+            body += f"\n… ほか {len(lines) - _DUP_PREVIEW} 件"
+        box = QMessageBox(QMessageBox.Warning, "インポートを中止しました",
+                          "同名のソースがあるため、1 ファイルもインポートしていません。\n"
+                          "ファイル名を変えてから選び直してください。\n\n" + body,
+                          QMessageBox.Ok, self)
+        if len(lines) > _DUP_PREVIEW:
+            box.setDetailedText("\n".join(lines))
+        box.exec_()
 
     def _on_export_points(self):
         """ロード状態と無関係に、プロジェクトフォルダのnpyから直接読んで出力する。
