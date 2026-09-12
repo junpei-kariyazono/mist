@@ -42,6 +42,10 @@ sig_tree_all_visible    ：　（ロード済み）ヘッダのeyeで全個体�
 sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)。プロジェクト行の右クリックから
 sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)。プロジェクト行の右クリックから
 
+プロジェクトパネルの行は右クリックした時点でその行を選択状態にする（ファイル管理ソフト同様の見た目のみの
+ハイライトで、ロード済みパネルの左クリックハイライトや3Dビューには連動しない）。別の行を右クリックする
+まで維持され、メニューをキャンセルしても消えない。
+
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_project_sources：　プロジェクトパネルのSource一覧を再構築（全ソース、未ロードも含む）
 RightPanel.update_project_trees  ：　プロジェクトパネルのTree一覧を再構築（全個体、検索欄でフィルタ）
@@ -149,6 +153,8 @@ class RightPanel(QWidget):
         # プロジェクトパネル
         self._project_source_rows: dict[int, QWidget] = {}
         self._project_tree_rows: dict[int, QWidget] = {}
+        self._highlighted_project_source_id: int | None = None
+        self._highlighted_project_tree_id: int | None = None
         self._last_project_tree_args: tuple | None = None
         self._source_sort_field: str = "name"  # "name" / "metric"
         self._source_sort_ascending: bool = True
@@ -313,14 +319,15 @@ class RightPanel(QWidget):
             row = _make_project_row(loaded, label, display_name, [count_text, pct_text])
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(
-                lambda pos, sid=source_id, r=row: self._show_load_menu(
-                    r, pos, source_loaded.get(sid, False),
+                lambda pos, sid=source_id, r=row: self._on_project_row_context_menu(
+                    r, pos, True, sid, source_loaded.get(sid, False),
                     lambda load: self.sig_source_load_requested.emit(sid, load),
                 )
             )
             self._project_source_rows[source_id] = row
             self._project_source_layout.addWidget(row)
         self._project_source_layout.addStretch()
+        self._refresh_project_row_styles()
 
     def update_project_trees(self, tree_names: dict[int, str], n_points: dict[int, int],
                               tree_loaded: dict[int, bool]):
@@ -346,14 +353,29 @@ class RightPanel(QWidget):
             row = _make_project_row(loaded, label, name, [count_text])
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(
-                lambda pos, tid=tree_id, r=row: self._show_load_menu(
-                    r, pos, tree_loaded.get(tid, False),
+                lambda pos, tid=tree_id, r=row: self._on_project_row_context_menu(
+                    r, pos, False, tid, tree_loaded.get(tid, False),
                     lambda load: self.sig_tree_load_requested.emit(tid, load),
                 )
             )
             self._project_tree_rows[tree_id] = row
             self._project_tree_layout.addWidget(row)
         self._project_tree_layout.addStretch()
+        self._refresh_project_row_styles()
+
+    def _on_project_row_context_menu(self, row: QWidget, pos, is_source: bool, obj_id: int,
+                                      loaded: bool, on_chosen):
+        """プロジェクトパネルの行を右クリックした際、ファイル管理ソフト同様にその行を選択状態
+        (ハイライト)にしてからロード/アンロードメニューを出す。ハイライトは別の行を右クリック
+        するまで維持される（メニューをキャンセルしても消えない）。"""
+        if is_source:
+            self._highlighted_project_source_id = obj_id
+            self._highlighted_project_tree_id = None
+        else:
+            self._highlighted_project_tree_id = obj_id
+            self._highlighted_project_source_id = None
+        self._refresh_project_row_styles()
+        self._show_load_menu(row, pos, loaded, on_chosen)
 
     def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen):
         """行の右クリックメニュー（ロード / アンロード、§11.2）。"""
@@ -361,6 +383,10 @@ class RightPanel(QWidget):
         action = menu.addAction("アンロード" if loaded else "ロード")
         if menu.exec_(row.mapToGlobal(pos)) is action:
             on_chosen(not loaded)
+
+    def _refresh_project_row_styles(self):
+        self._apply_row_highlight(self._project_source_rows, self._highlighted_project_source_id)
+        self._apply_row_highlight(self._project_tree_rows, self._highlighted_project_tree_id)
 
     # ──────────────────────────────────────
     # ロード済みパネル（§11.2: eye/lock/色/リネーム/ハイライト）
