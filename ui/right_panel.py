@@ -9,6 +9,7 @@ right_panel.py
 ├─ ロード済み ──────────────┤   いまメモリにあるプールだけを表示する。
 │  Source                   │   eye/lock/色/リネーム/ハイライトはここに集約する。
 │  Tree                     │   Sourceが未分類プール、Treeが個体プールに対応する。
+│  [すべてアンロード]        │   行の右クリックでもアンロードできる（隣接ロードも同じメニューから）。
 └───────────────────────────┘
 
 2グループはQSplitter(縦)で、各グループ内のSource/Treeも従来どおりQSplitter(縦)で
@@ -23,9 +24,11 @@ RightPanel._setup_ui               ：　パネル全体のレイアウト構築
 RightPanel._make_project_group     ：　「プロジェクト」グループ（Source/Tree）の作成
 RightPanel._make_project_source_section：　プロジェクトパネルのSourceセクション作成
 RightPanel._make_project_tree_section  ：　プロジェクトパネルのTreeセクション作成（検索欄つき）
-RightPanel._make_loaded_group      ：　「ロード済み」グループ（Source/Tree）の作成
+RightPanel._make_loaded_group      ：　「ロード済み」グループ（Source/Tree、下部の全アンロードボタン含む）の作成
 RightPanel._make_loaded_source_section ：　ロード済みパネルのSourceセクション作成
 RightPanel._make_loaded_tree_section   ：　ロード済みパネルのTreeセクション作成
+RightPanel._on_loaded_row_context_menu ：　ロード済みパネルの行の右クリックメニュー（アンロード/隣接ロード）
+RightPanel._update_unload_all_enabled  ：　ロード済みが0件なら「すべてアンロード」ボタンを無効化
 
 [シグナル]
 sig_source_visibility   ：　（ロード済み）ソースの表示/非表示切り替え (source_id, visible)
@@ -39,14 +42,16 @@ sig_tree_renamed        ：　個体のリネーム確定 (tree_id, new_name)。
 sig_tree_highlighted    ：　（ロード済み）個体のハイライト対象 (tree_id | None)
 sig_source_all_visible  ：　（ロード済み）ヘッダのeyeで全ソースを表示/非表示
 sig_tree_all_visible    ：　（ロード済み）ヘッダのeyeで全個体を表示/非表示
-sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)。プロジェクト行の右クリックから
-sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)。プロジェクト行の右クリックから
+sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)。プロジェクト行／ロード済み行の右クリックから
+sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)。プロジェクト行／ロード済み行の右クリックから
 sig_adjacent_load_requested：　隣接ソース・個体もロード要求 (kind, ident)。kindは"source"/"tree"。
-                          プロジェクト行の右クリックから（ロード済みの行でも出す、docs/adjacent_load_plan.md §3.3）
+                          プロジェクト行／ロード済み行の右クリックから（docs/adjacent_load_plan.md §3.3）
+sig_unload_all_requested：　「ロード済み」下部の「すべてアンロード」ボタン押下（docs/unload_plan.md）
 
 プロジェクトパネルの行は右クリックした時点でその行を選択状態にする（ファイル管理ソフト同様の見た目のみの
 ハイライトで、ロード済みパネルの左クリックハイライトや3Dビューには連動しない）。別の行を右クリックする
-まで維持され、メニューをキャンセルしても消えない。
+まで維持され、メニューをキャンセルしても消えない。ロード済みパネルの行の右クリックではハイライトを
+変えない（ロード済みパネルのハイライトは3Dビューの強調とIdentifyに連動しているため、docs/unload_plan.md §3.2）。
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_project_sources：　プロジェクトパネルのSource一覧を再構築（全ソース、未ロードも含む）
@@ -63,7 +68,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea,
-    QSplitter, QFrame, QMenu,
+    QSplitter, QFrame, QMenu, QPushButton,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
@@ -145,6 +150,7 @@ class RightPanel(QWidget):
     sig_source_load_requested = pyqtSignal(int, bool)  # (source_id, True=ロード/False=アンロード)
     sig_tree_load_requested   = pyqtSignal(int, bool)  # (tree_id,   True=ロード/False=アンロード)
     sig_adjacent_load_requested = pyqtSignal(str, int)  # (kind, ident)  kind="source"/"tree"
+    sig_unload_all_requested = pyqtSignal()   # 「ロード済み」を全てアンロードする要求
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -369,7 +375,8 @@ class RightPanel(QWidget):
     def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen, on_adjacent):
         """行の右クリックメニュー（ロード / アンロード、§11.2 ＋ 隣接一括ロード、
         docs/adjacent_load_plan.md §3.3）。「隣接ソース・個体もロード...」は追加ロードなので
-        ロード済みの行でも意味があり、常に出す。"""
+        ロード済みの行でも意味があり、常に出す。プロジェクトパネルとロード済みパネルの
+        両方から呼ばれる（docs/unload_plan.md §4.3）。"""
         menu = QMenu(self)
         act_load = menu.addAction("アンロード" if loaded else "ロード")
         act_adjacent = menu.addAction("隣接ソース・個体もロード...")
@@ -399,7 +406,21 @@ class RightPanel(QWidget):
         inner.addWidget(self._make_loaded_tree_section())
         inner.setSizes([200, 200])
         v.addWidget(inner, stretch=1)
+
+        btn_row = QWidget()
+        btn_layout = QHBoxLayout(btn_row)
+        btn_layout.setContentsMargins(4, 4, 4, 4)
+        self._btn_unload_all = QPushButton("すべてアンロード")
+        self._btn_unload_all.setFocusPolicy(Qt.NoFocus)
+        self._btn_unload_all.setEnabled(False)
+        self._btn_unload_all.clicked.connect(self.sig_unload_all_requested.emit)
+        btn_layout.addWidget(self._btn_unload_all)
+        v.addWidget(btn_row)
         return container
+
+    def _update_unload_all_enabled(self):
+        self._btn_unload_all.setEnabled(
+            bool(self._loaded_source_rows) or bool(self._loaded_tree_rows))
 
     def _make_loaded_source_section(self) -> QWidget:
         container = QWidget()
@@ -508,10 +529,15 @@ class RightPanel(QWidget):
             display_name = Path(name).stem
             row = _make_list_row(lock, toggle, display_name, swatch, extra_text=metric_text,
                                   on_name_click=lambda sid=source_id: self._on_source_name_clicked(sid))
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, sid=source_id, r=row: self._on_loaded_row_context_menu(r, pos, True, sid)
+            )
             self._loaded_source_rows[source_id] = row
             self._loaded_source_layout.addWidget(row)
         self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
         self._loaded_source_layout.addStretch()
+        self._update_unload_all_enabled()
 
     def update_loaded_trees(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
                              tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None):
@@ -540,10 +566,15 @@ class RightPanel(QWidget):
             row = _make_list_row(lock, toggle, name, swatch,
                                   on_name_click=lambda tid=tree_id: self._on_tree_name_clicked(tid),
                                   on_name_change=lambda new, tid=tree_id: self.sig_tree_renamed.emit(tid, new))
+            row.setContextMenuPolicy(Qt.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, tid=tree_id, r=row: self._on_loaded_row_context_menu(r, pos, False, tid)
+            )
             self._loaded_tree_rows[tree_id] = row
             self._loaded_tree_layout.addWidget(row)
         self._apply_row_highlight(self._loaded_tree_rows, self._highlighted_tree_id)
         self._loaded_tree_layout.addStretch()
+        self._update_unload_all_enabled()
 
     def _on_source_name_clicked(self, sid: int):
         if self._highlighted_source_id == sid:
@@ -578,6 +609,20 @@ class RightPanel(QWidget):
     def _refresh_row_styles(self):
         self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._loaded_tree_rows, self._highlighted_tree_id)
+
+    def _on_loaded_row_context_menu(self, row: QWidget, pos, is_source: bool, obj_id: int):
+        """ロード済みパネルの行を右クリックしたときのメニュー。
+
+        プロジェクトパネルと同じメニューを出すが、ハイライトは変更しない
+        （ロード済みパネルのハイライトは3Dビューと連動するため、docs/unload_plan.md §3.2）。
+        """
+        kind = "source" if is_source else "tree"
+        sig = self.sig_source_load_requested if is_source else self.sig_tree_load_requested
+        self._show_load_menu(
+            row, pos, True,
+            lambda load, s=sig, i=obj_id: s.emit(i, load),
+            lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
+        )
 
     def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
         """行のハイライト背景を1箇所で組み立てる（ロード済みパネルのみ。全て読み込み済みのため

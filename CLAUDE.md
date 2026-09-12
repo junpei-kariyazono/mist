@@ -95,11 +95,19 @@ ui/
                (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),
                but now only ever receives rows for pools that are actually loaded (the caller in
                `main.py` filters by `is_source_loaded`/`is_tree_loaded`/`loaded_sources`/
-               `loaded_trees` before calling) — no more dimmed/unloaded rows or load-menu here.
+               `loaded_trees` before calling) — no more dimmed/unloaded rows here, but each row does
+               carry a right-click **unload** / "隣接ソース・個体もロード..." menu (the same
+               `_show_load_menu` the プロジェクト panel uses, via `_on_loaded_row_context_menu`,
+               docs/unload_plan.md §4.3) — right-clicking a loaded row never changes its highlight,
+               since that highlight drives the 3D-view recolor and Identify (§3.2 of that doc).
                eye/lock/color/rename/highlight all live here; Tree rows also support the same
                double-click rename as the project panel. Each section's header keeps its own
                _EyeToggle to show/hide everything in that section at once (see "Color
-               customization"). The LAS export button lives in `LeftPanel`, not here (see "Export").
+               customization"). Below the Source/Tree splitter sits a **"すべてアンロード"** button
+               (`sig_unload_all_requested`, disabled when nothing is loaded — `RightPanel` judges
+               this from its own row-dict sizes, no new count-passing API from `main.py`) — see
+               "Lazy loading" below for what pressing it does. The LAS export button lives in
+               `LeftPanel`, not here (see "Export").
              Highlight signals (`sig_source_highlighted` / `sig_tree_highlighted`) carry
              `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
              sentinel, so `MistApp` no longer needs its own `sid >= 1` decode (docs
@@ -182,7 +190,13 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   guard even though auto-save means it shouldn't be reachable in normal use.
 - Load/unload requests come from the right panel's **プロジェクト** group row context menu
   (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`) — see
-  "right_panel.py" above. The **ロード済み** group never offers load/unload, only display control.
+  "right_panel.py" above. The **ロード済み** group's rows now offer the same menu too (right-click
+  → "アンロード" / "隣接ソース・個体もロード..."), reusing `_show_load_menu` with `loaded=True` via
+  `_on_loaded_row_context_menu` — it emits the identical `sig_source_load_requested(id, False)` /
+  `sig_tree_load_requested(id, False)`, so `main.py` needs no separate slot for it
+  (docs/unload_plan.md §4.1/§4.3). Right-clicking a ロード済み row never changes its highlight
+  (that highlight is tied to the 3D-view recolor and Identify, unlike the プロジェクト panel's
+  purely-cosmetic right-click highlight).
 - The same row context menu also offers **"隣接ソース・個体もロード..."** (shown even on an
   already-loaded row, since it's additive) — `sig_adjacent_load_requested(kind, ident)` →
   `MistApp._on_adjacent_load_requested` → `AdjacentLoadDialog.get_selection` (see
@@ -193,10 +207,19 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   Loading is additive (nothing already loaded is ever unloaded); one failure doesn't stop the
   rest — failures are collected and shown in a single `QMessageBox.warning` at the end, then the
   usual `_after_load_change` runs once for the whole batch.
+- The ロード済み group's **"すべてアンロード"** button (`sig_unload_all_requested`, disabled when
+  nothing is loaded) → `MistApp._on_unload_all_requested`: confirms once with a count-bearing
+  `QMessageBox.question` (default Cancel), then unloads every loaded source, then every loaded
+  individual (`unload_source` never fails; a dirty individual's `unload_tree` `ValueError` is
+  collected by name and the rest keep going), then calls `_after_load_change` exactly once and
+  shows one status message (naming how many were skipped as unsaved, if any). Both loaded-id
+  lists are copied with `list(...)` before iterating, since `unload_*` mutates
+  `loaded_sources`/`loaded_trees` in place (docs/unload_plan.md §4.4).
 
 Loading or unloading changes pool row numbers, so `MistApp._after_load_change` clears the
 selection, refreshes both lists, and resets the camera only when the first pool is loaded into an
-otherwise empty scene.
+otherwise empty scene — including after "すべてアンロード", which never resets the camera since it
+never goes from empty to non-empty.
 
 ### Project persistence
 

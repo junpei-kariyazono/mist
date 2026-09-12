@@ -34,6 +34,7 @@ MistApp._warn_duplicate_sources：　同名のためインポートを中止し�
 MistApp._on_source_load_requested：　ソースのロード / アンロード
 MistApp._on_tree_load_requested  ：　個体のロード / アンロード
 MistApp._on_adjacent_load_requested：　隣接ソース・個体をまとめてロード（docs/adjacent_load_plan.md）
+MistApp._on_unload_all_requested：　ロード済みを全てアンロード（docs/unload_plan.md）
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
@@ -230,6 +231,7 @@ class MistApp(QMainWindow):
         rp.sig_source_load_requested.connect(self._on_source_load_requested)
         rp.sig_tree_load_requested.connect(self._on_tree_load_requested)
         rp.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
+        rp.sig_unload_all_requested.connect(self._on_unload_all_requested)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -735,6 +737,53 @@ class MistApp(QMainWindow):
         if failed:
             QMessageBox.warning(self, "一部をロードできませんでした", "\n".join(failed))
         self.panel.set_status(f"{total - len(failed)} 件をロードしました")
+
+    def _on_unload_all_requested(self):
+        """ロード済みパネル下部の「すべてアンロード」から呼ばれる。
+
+        ソース→個体の順に降ろす。未保存の個体は TreeStore 側で拒否されるので、
+        その個体だけロード済みのまま残し、最後にまとめて警告する（docs/unload_plan.md §11.5）。
+        """
+        source_ids = list(self.store.loaded_sources)
+        tree_ids = list(self.store.loaded_trees)
+        total = len(source_ids) + len(tree_ids)
+        if total == 0:
+            return
+
+        parts = []
+        if source_ids:
+            parts.append(f"ソース {len(source_ids)} 件")
+        if tree_ids:
+            parts.append(f"個体 {len(tree_ids)} 件")
+        answer = QMessageBox.question(
+            self, "すべてアンロード",
+            f"{'・'.join(parts)}をアンロードします。よろしいですか？\n"
+            "ロードし直すには再度ロードが必要です。",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        was_empty = not self.store.has_loaded_pools()      # 常に False だが規約どおり渡す
+        dlg = self._show_busy("アンロード中...")
+        failed: list[str] = []
+        for source_id in source_ids:
+            self.store.unload_source(source_id)
+        for tree_id in tree_ids:
+            try:
+                self.store.unload_tree(tree_id)
+            except ValueError as e:
+                failed.append(str(e))
+        dlg.close()
+
+        self._after_load_change(was_empty)
+        if failed:
+            QMessageBox.warning(self, "一部をアンロードできませんでした", "\n".join(failed))
+        done = total - len(failed)
+        self.panel.set_status(
+            f"{done} 件をアンロードしました"
+            + (f"（{len(failed)} 件は未保存のため残しました）" if failed else "")
+        )
 
     def _after_load_change(self, was_empty: bool):
         """ロード/アンロード後の共通処理。
