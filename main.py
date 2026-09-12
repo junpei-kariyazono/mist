@@ -29,6 +29,7 @@ MistApp._on_export_points    ：　選択したソース(未分類点)・個体�
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）
 MistApp._on_source_load_requested：　ソースのロード / アンロード
 MistApp._on_tree_load_requested  ：　個体のロード / アンロード
+MistApp._on_adjacent_load_requested：　隣接ソース・個体をまとめてロード（docs/adjacent_load_plan.md）
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
@@ -80,6 +81,7 @@ from core import project_store as ps
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.export_dialog import ExportSelectionDialog
+from ui.adjacent_load_dialog import AdjacentLoadDialog
 from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
 
@@ -106,6 +108,7 @@ class MistApp(QMainWindow):
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
+        self._adjacent_distance = 5.0  # 隣接検索の検知距離(m)。セッション中は覚える（プロジェクトには保存しない）
 
         self._setup_ui()
 
@@ -216,6 +219,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
         rp.sig_source_load_requested.connect(self._on_source_load_requested)
         rp.sig_tree_load_requested.connect(self._on_tree_load_requested)
+        rp.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -643,6 +647,48 @@ class MistApp(QMainWindow):
         self.panel.set_status(
             f"個体を{'ロード' if load else 'アンロード'}しました: {name}"
         )
+
+    def _on_adjacent_load_requested(self, kind: str, ident: int):
+        """プロジェクトパネルの行の右クリック「隣接ソース・個体もロード...」から呼ばれる。
+
+        隣接の検出は目録のbboxのみで行う（docs/adjacent_load_plan.md §2.1）。
+        ロードは加算なので、途中で失敗しても既にロードできたものはそのまま残す。
+        """
+        result = AdjacentLoadDialog.get_selection(
+            self, self.store, kind, ident, self._adjacent_distance)
+        if result is None:
+            return
+        source_ids, tree_ids, self._adjacent_distance = result
+        if not source_ids and not tree_ids:
+            return
+
+        was_empty = not self.store.has_loaded_pools()
+        total = len(source_ids) + len(tree_ids)
+        dlg = self._show_busy(f"ロード中... (0/{total})")
+        failed: list[str] = []
+        done = 0
+        for source_id in source_ids:
+            done += 1
+            dlg.setLabelText(f"ロード中... ({done}/{total}) {self.store.meta.sources[source_id].name}")
+            QApplication.processEvents()
+            try:
+                self.store.load_source(source_id)
+            except Exception as e:
+                failed.append(f"{self.store.meta.sources[source_id].name}: {e}")
+        for tree_id in tree_ids:
+            done += 1
+            dlg.setLabelText(f"ロード中... ({done}/{total}) {self.store.meta.trees[tree_id].name}")
+            QApplication.processEvents()
+            try:
+                self.store.load_tree(tree_id)
+            except Exception as e:
+                failed.append(f"{self.store.meta.trees[tree_id].name}: {e}")
+        dlg.close()
+
+        self._after_load_change(was_empty)
+        if failed:
+            QMessageBox.warning(self, "一部をロードできませんでした", "\n".join(failed))
+        self.panel.set_status(f"{total - len(failed)} 件をロードしました")
 
     def _after_load_change(self, was_empty: bool):
         """ロード/アンロード後の共通処理。

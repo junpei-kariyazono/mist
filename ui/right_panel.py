@@ -41,6 +41,8 @@ sig_source_all_visible  ：　（ロード済み）ヘッダのeyeで全ソー�
 sig_tree_all_visible    ：　（ロード済み）ヘッダのeyeで全個体を表示/非表示
 sig_source_load_requested：　ソースのロード/アンロード要求 (source_id, load)。プロジェクト行の右クリックから
 sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)。プロジェクト行の右クリックから
+sig_adjacent_load_requested：　隣接ソース・個体もロード要求 (kind, ident)。kindは"source"/"tree"。
+                          プロジェクト行の右クリックから（ロード済みの行でも出す、docs/adjacent_load_plan.md §3.3）
 
 プロジェクトパネルの行は右クリックした時点でその行を選択状態にする（ファイル管理ソフト同様の見た目のみの
 ハイライトで、ロード済みパネルの左クリックハイライトや3Dビューには連動しない）。別の行を右クリックする
@@ -142,6 +144,7 @@ class RightPanel(QWidget):
     # シグナル（プロジェクトパネル: ロード/アンロード）
     sig_source_load_requested = pyqtSignal(int, bool)  # (source_id, True=ロード/False=アンロード)
     sig_tree_load_requested   = pyqtSignal(int, bool)  # (tree_id,   True=ロード/False=アンロード)
+    sig_adjacent_load_requested = pyqtSignal(str, int)  # (kind, ident)  kind="source"/"tree"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -375,14 +378,22 @@ class RightPanel(QWidget):
             self._highlighted_project_tree_id = obj_id
             self._highlighted_project_source_id = None
         self._refresh_project_row_styles()
-        self._show_load_menu(row, pos, loaded, on_chosen)
+        kind = "source" if is_source else "tree"
+        self._show_load_menu(row, pos, loaded, on_chosen,
+                              lambda: self.sig_adjacent_load_requested.emit(kind, obj_id))
 
-    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen):
-        """行の右クリックメニュー（ロード / アンロード、§11.2）。"""
+    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen, on_adjacent):
+        """行の右クリックメニュー（ロード / アンロード、§11.2 ＋ 隣接一括ロード、
+        docs/adjacent_load_plan.md §3.3）。「隣接ソース・個体もロード...」は追加ロードなので
+        ロード済みの行でも意味があり、常に出す。"""
         menu = QMenu(self)
-        action = menu.addAction("アンロード" if loaded else "ロード")
-        if menu.exec_(row.mapToGlobal(pos)) is action:
+        act_load = menu.addAction("アンロード" if loaded else "ロード")
+        act_adjacent = menu.addAction("隣接ソース・個体もロード...")
+        chosen = menu.exec_(row.mapToGlobal(pos))
+        if chosen is act_load:
             on_chosen(not loaded)
+        elif chosen is act_adjacent:
+            on_adjacent()
 
     def _refresh_project_row_styles(self):
         self._apply_row_highlight(self._project_source_rows, self._highlighted_project_source_id)

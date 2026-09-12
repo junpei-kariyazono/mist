@@ -57,6 +57,12 @@ core/
                   ("5.2M pt"-style formatting), clamp_height_range (docs §11.4), filter_names
                   (the project panel's individual search box). No Qt import, so it's covered by
                   the pytest suite alongside the rest of core/.
+  adjacency.py    - bbox_gap_xy / AdjacentItem / find_adjacent: GUI-independent adjacency search
+                  for "load adjacent sources/individuals" (docs/adjacent_load_plan.md). Reads only
+                  the catalog's cached bbox per object, never raw point data, so results never
+                  depend on load state (docs §8.5 addendum). Distance is XY-horizontal only (Z is
+                  never in the formula) — the Euclidean gap between two bboxes, not per-axis. No
+                  Qt import, covered by the pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
@@ -111,6 +117,18 @@ ui/
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
+  adjacent_load_dialog.py - AdjacentLoadDialog: modal dialog (shown from the project panel's
+             row context menu, "隣接ソース・個体もロード...") built the same way as
+             export_dialog.py (QDialog + QScrollArea + QCheckBox rows, a static get_selection).
+             A QDoubleSpinBox sets the detection distance (session-only default 5.0m, never
+             persisted); nothing is searched and Apply stays disabled until "サーチ" is pressed,
+             and changing the distance discards the current list and disables Apply again (so a
+             stale list can never be Applied against a new distance). Search calls
+             core.adjacency.find_adjacent synchronously (bbox-only, so no _show_busy). Already-
+             loaded rows show disabled/unchecked with "ロード済み" instead of a distance. The
+             bottom row shows a live memory estimate (28 B/pt unclassified, 30 B/pt individual,
+             matching TreeStore's pool dtypes) that turns red above 2 GB without blocking.
+             Returns (source_ids, tree_ids, distance) or None if cancelled.
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
@@ -166,6 +184,16 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
 - Load/unload requests come from the right panel's **プロジェクト** group row context menu
   (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`) — see
   "right_panel.py" above. The **ロード済み** group never offers load/unload, only display control.
+- The same row context menu also offers **"隣接ソース・個体もロード..."** (shown even on an
+  already-loaded row, since it's additive) — `sig_adjacent_load_requested(kind, ident)` →
+  `MistApp._on_adjacent_load_requested` → `AdjacentLoadDialog.get_selection` (see
+  "adjacent_load_dialog.py" above), which lets the user pick from `core.adjacency.find_adjacent`'s
+  bbox-only candidates and returns the chosen source/tree ids. The handler then calls
+  `TreeStore.load_source`/`load_tree` once per id — **plain repeats of the existing single-object
+  load path**, nothing new on the `TreeStore`/`project_store` side (docs/adjacent_load_plan.md).
+  Loading is additive (nothing already loaded is ever unloaded); one failure doesn't stop the
+  rest — failures are collected and shown in a single `QMessageBox.warning` at the end, then the
+  usual `_after_load_change` runs once for the whole batch.
 
 Loading or unloading changes pool row numbers, so `MistApp._after_load_change` clears the
 selection, refreshes both lists, and resets the camera only when the first pool is loaded into an
