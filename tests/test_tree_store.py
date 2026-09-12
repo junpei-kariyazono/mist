@@ -803,6 +803,38 @@ def test_loaded_bbox_combines_only_loaded_pools(built_project):
     assert store.loaded_bbox() is None  # 全てアンロードすればNoneに戻る
 
 
+def test_visible_bbox_shrinks_when_eye_off(built_project):
+    """visible_bbox()はロード済み＋eye ONのプールだけを合成する（Zoom to Fit用、§5.3）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(2)  # tree2はsource1・source2の両方に由来する点を持つ
+
+    combined = store.visible_bbox()
+    assert combined is not None
+    assert np.array_equal(combined[0], store.loaded_bbox()[0])
+    assert np.array_equal(combined[1], store.loaded_bbox()[1])
+
+    store.set_source_visible(1, False)
+    only_tree2 = store.visible_bbox()
+    assert np.array_equal(only_tree2[0], built_project.meta.trees[2].bbox[0])
+    assert np.array_equal(only_tree2[1], built_project.meta.trees[2].bbox[1])
+
+    store.set_tree_visible(2, False)
+    assert store.visible_bbox() is None  # 全部eye OFFならNone
+
+
+def test_visible_bbox_excludes_unloaded_sources(built_project):
+    """ロードしていないソース・個体はvisible_bbox()に含まれない（npyは読まないので、
+    未ロードでもeyeフラグ自体はTrueになっている可能性がある）。"""
+    store = TreeStore.open(built_project.folder)
+    assert store.visible_bbox() is None  # 何もロードしていなければNone
+
+    store.load_source(1)
+    combined = store.visible_bbox()
+    assert np.array_equal(combined[0], store.meta.sources[1].bbox[0])
+    assert np.array_equal(combined[1], store.meta.sources[1].bbox[1])
+
+
 def test_add_source_registers_without_loading(built_project):
     """インポートは常にアンロード状態で完了する（§11.3）。"""
     store = TreeStore.open(built_project.folder)

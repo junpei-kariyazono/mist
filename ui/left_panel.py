@@ -14,12 +14,16 @@ left_panel.py
 [内部処理：UI構築（LeftPanel内部）]
 LeftPanel._setup_ui         ：　パネル全体のレイアウト構築
 LeftPanel._make_clip_group  ：　ポリゴン選択・クリップ操作のグループ作成
-LeftPanel._make_view_group  ：　ビュー操作（回転中心設定・所属表示）のグループ作成
+LeftPanel._make_view_group  ：　ビュー操作（プリセット・Fit・回転中心設定・所属表示）のグループ作成
+LeftPanel._make_view_preset_grid：　ビュープリセット7個+Fitボタンを2行×4列で並べる（§5.4）
+_view_icon（モジュール関数）：　assets/view-<name>.svg をUI色で塗ったQIconを返す（ビュープリセット用の自作アイコン）
 LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
 
 [シグナル]
 sig_export_las          ：　点群をLAS出力（ExportSelectionDialogを開く）
 sig_identify_pick       ：　点をクリックして所属（source/tree）を表示
+sig_view_preset         ：　ビュープリセット切替 ("top"/"bottom"/"front"/"back"/"left"/"right"/"iso")
+sig_zoom_fit            ：　Zoom to Fit（表示中の点群に合わせてカメラを調整）
 sig_height_range_changed：　高さクリップを適用 (z_min, z_max)
 sig_height_range_reset  ：　高さクリップを解除
 sig_height_range_preview：　高さクリップスライダー操作中のプレビュー (z_min, z_max)
@@ -44,7 +48,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QPushButton, QToolButton, QSlider, QSizePolicy,
 )
 from PyQt5.QtCore import Qt, QSize, pyqtSignal
@@ -76,6 +80,16 @@ def _png_icon(name: str) -> QIcon:
     return QIcon(str(_ASSETS_DIR / f"{name}.png"))
 
 
+def _view_icon(name: str) -> QIcon:
+    """assets/view-<name>.svg を _ICON_COLOR で塗ったQIconを返す。
+
+    ビュープリセット用の自作アイコン（Tablerではない）。等角の立方体の
+    「その向きから見える面」を塗ったもので、手前の面は不透明、奥の面は
+    半透明にしてある（docs/view_preset_plan.md §3 の面と対応する）。
+    """
+    return _load_svg_icon(f"view-{name}.svg", _ICON_COLOR, size=20)
+
+
 class LeftPanel(QWidget):
 
     # シグナル
@@ -91,6 +105,8 @@ class LeftPanel(QWidget):
     sig_clear_selection   = pyqtSignal()            # 選択を解除
     sig_center_pick       = pyqtSignal()            # 回転中心をクリックで設定
     sig_identify_pick     = pyqtSignal()            # 点をクリックして所属(source/tree)を表示
+    sig_view_preset       = pyqtSignal(str)         # ビュープリセット切替
+    sig_zoom_fit          = pyqtSignal()            # Zoom to Fit
     sig_height_range_changed = pyqtSignal(float, float)  # 高さクリップを適用 (z_min, z_max)
     sig_height_range_reset   = pyqtSignal()              # 高さクリップを解除
     sig_height_range_preview = pyqtSignal(float, float)  # スライダー操作中のプレビュー (z_min, z_max)
@@ -268,6 +284,48 @@ class LeftPanel(QWidget):
 
         return group
 
+    # 表示名 / ツールチップ(軸併記) / グリッド上の位置(row, col)。LiDAR座標系に絶対的な
+    # 「正面」は無いため、ツールチップに視線の軸を併記する（docs/view_preset_plan.md §3）。
+    _VIEW_PRESET_BUTTONS = [
+        ("top",    "Top",    "Top (−Z → 中心)",    0, 0),
+        ("bottom", "Bottom", "Bottom (+Z → 中心)", 0, 1),
+        ("front",  "Front",  "Front (−Y → +Y)",    0, 2),
+        ("back",   "Back",   "Back (+Y → −Y)",     0, 3),
+        ("left",   "Left",   "Left (+X → −X)",      1, 0),
+        ("right",  "Right",  "Right (−X → +X)",     1, 1),
+        ("iso",    "Iso",    "Iso（等角）",          1, 2),
+    ]
+
+    def _make_view_preset_grid(self) -> QGridLayout:
+        """ビュープリセット7個 + Fitを2行×4列で並べる（§5.4）。"""
+        grid = QGridLayout()
+        grid.setSpacing(4)
+
+        def _preset_btn(icon_name: str, text: str, tooltip: str) -> QPushButton:
+            # ラベルはツールチップに逃がし、ボタンはアイコンのみにする（220pxの
+            # パネル幅に4列を収めるため）。名前も視線の軸もツールチップで読める。
+            btn = QPushButton()
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setIcon(_view_icon(icon_name))
+            btn.setIconSize(QSize(20, 20))
+            btn.setToolTip(f"{text} — {tooltip}")
+            btn.setStyleSheet("QPushButton { padding: 3px; }")
+            return btn
+
+        for name, text, tooltip, row, col in self._VIEW_PRESET_BUTTONS:
+            btn = _preset_btn(name, text, tooltip)
+            btn.clicked.connect(lambda _checked=False, n=name: self.sig_view_preset.emit(n))
+            grid.addWidget(btn, row, col)
+
+        btn_fit = _preset_btn("fit", "Fit", "Zoom to Fit（表示中の点群に合わせる）")
+        btn_fit.clicked.connect(self.sig_zoom_fit.emit)
+        grid.addWidget(btn_fit, 1, 3)
+
+        for col in range(4):
+            grid.setColumnStretch(col, 1)
+
+        return grid
+
     def _make_view_group(self) -> QWidget:
         group = QWidget()
         layout = QVBoxLayout(group)
@@ -276,6 +334,8 @@ class LeftPanel(QWidget):
         lbl = QLabel("View")
         lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 8pt;")
         layout.addWidget(lbl)
+
+        layout.addLayout(self._make_view_preset_grid())
 
         self._btn_center_pick = QPushButton("Set Center")
         self._btn_center_pick.setFocusPolicy(Qt.NoFocus)

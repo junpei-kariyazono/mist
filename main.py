@@ -22,6 +22,7 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）
 MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）
 MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー範囲をbboxから更新
+MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loaded→projectの順にフォールバック）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
@@ -45,6 +46,8 @@ MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
+MistApp._on_view_preset      ：　ビュープリセット切替（向きのみ。距離は変えない）
+MistApp._on_zoom_fit         ：　Zoom to Fit（_fit_bboxに合わせてカメラ調整）
 
 [PointCloudSceneからのコールバック（scene生成時にon_*として渡す）]
 MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更新
@@ -201,6 +204,8 @@ class MistApp(QMainWindow):
         p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_identify_pick.connect(self._on_start_identify)
+        p.sig_view_preset.connect(self._on_view_preset)
+        p.sig_zoom_fit.connect(self._on_zoom_fit)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
         p.sig_height_range_preview.connect(self._on_height_range_preview)
@@ -406,8 +411,17 @@ class MistApp(QMainWindow):
         lo, hi = bounds
         self._xy_bounds = (float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1]))
         if reset_camera:
-            target = loaded_bounds or bounds
-            self.scene.reset_camera(np.vstack([target[0], target[1]]))
+            self.scene.zoom_to_fit(loaded_bounds or bounds)
+
+    def _fit_bbox(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """ビュープリセット/Zoom to Fitの対象bbox。
+
+        表示中（ロード済み＋eye ON）→ ロード済み全体 → プロジェクト全体の順にフォールバックする。
+        全部eye OFFのときにFitを押しても何も起きないと壊れて見えるための判断（§5.5）。
+        """
+        return (self.store.visible_bbox()
+                or self.store.loaded_bbox()
+                or self.store.project_bbox())
 
     def _on_import_las(self):
         """LASファイルをインポートする（data_structure_v3.md §10.1）。
@@ -1088,6 +1102,22 @@ class MistApp(QMainWindow):
         self.scene.show_pick_label(text)
         self.panel.set_status(text)
         self._redraw()
+
+    def _on_view_preset(self, name: str):
+        """ビュープリセット切替。向きだけを変える（距離は変えない、§3）。
+
+        ポリゴン選択中にカメラが動くと頂点の画面座標と点群の対応が崩れるため、
+        いずれかのモード中（ポリゴン選択/中心ピック/所属ピック）は無視する（Escで抜けてから）。
+        """
+        if self.scene.is_pick_mode_active:
+            return
+        self.scene.set_view_preset(name)
+
+    def _on_zoom_fit(self):
+        """Zoom to Fit。_fit_bboxに合わせてカメラのcenter/distanceを調整する（§4）。"""
+        if self.scene.is_pick_mode_active:
+            return
+        self.scene.zoom_to_fit(self._fit_bbox())
 
     # ──────────────────────────────────────
     # キーボード

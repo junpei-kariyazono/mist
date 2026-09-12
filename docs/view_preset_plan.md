@@ -203,8 +203,17 @@ def visible_bbox(self) -> tuple[np.ndarray, np.ndarray] | None:
   - `sig_zoom_fit = pyqtSignal()`
 - `_make_view_group` の先頭（Set Center の上）に
   - `QGridLayout` で 2 行 × 4 列のボタン。Top / Bottom / Front / Back / Left / Right / Iso / Fit
-  - 文字ラベルのみ（アイコンは追加しない。`assets/` に該当の Tabler SVG が無く、
-    今回のために増やす必要は無い）。ツールチップに軸を書く
+  - **アイコンのみ**（ラベルはツールチップに逃がす）。`assets/view-*.svg` を追加し、
+    `_view_icon(name)`（`_load_svg_icon` のラッパ）で 20px の QIcon にする。
+    ツールチップは `"Top — Top (−Z → 中心)"` のように名前＋軸を併記する
+  - アイコンは等角の立方体（Tabler と同じ 24px・stroke 2・round）で、その向きから
+    見える面を塗ったもの。**手前の面（Top / Front / Right）は不透明、奥の面
+    （Bottom / Back / Left）は `fill-opacity="0.38"`** で塗り分ける。
+    6 面はそれぞれ等角投影で別の平行四辺形に写るので、同じ立方体のまま
+    6 方向を区別できる（§3 の表の面と 1 対 1 で対応）。
+    Iso は 3 面を濃淡で塗った立方体、Fit は四隅のブラケット＋小さな立方体
+  - `grid.setColumnStretch(col, 1)` で 4 列を等幅にする（パネル幅 220px、
+    左右マージン 8px なので 1 列あたり約 48px）
   - 既存のボタンと同じく `setFocusPolicy(Qt.NoFocus)`（Space が奪われないように）
   - 幅を詰めるため `setMinimumWidth` は付けず、グリッドに任せる
 - **有効・無効の管理はしない**（常時有効）。何も表示されていないときは

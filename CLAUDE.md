@@ -730,6 +730,49 @@ to panning (computed manually from azimuth/elevation) while left-drag remains th
 turntable rotation. Left-click/right-click are also overloaded for polygon-selection vertex
 add/confirm when in polygon mode — `view.camera.interactive` is toggled to avoid conflicts.
 
+**View presets & Zoom to Fit** (`docs/view_preset_plan.md`) — the left panel's View group has 7
+preset buttons (Top/Bottom/Front/Back/Left/Right/Iso) plus Fit, above "Set Center". The pure math
+(no vispy/PyQt import, so it's covered by the pytest suite) lives in `ui/camera_fit.py`:
+`VIEW_PRESETS` (name → `(azimuth, elevation)`), `camera_basis` (screen-space right/up/forward for a
+given azimuth/elevation), and `fit_camera` (bbox + orientation + fov + aspect → `(center,
+distance)`). The key fact this all rests on: for `Base3DRotationCamera`, the vertical field of view
+is **always fixed at `fov`** (45°) — `camera.distance` is the *only* thing that decides how much of
+the scene is visible, since near/far/the projection are derived from it. So "fit" is purely a
+distance calculation, not a projection change — orthographic-on-Top is deliberately out of scope
+(§6, dividing by `tan(fov/2)` when `fov=0` would blow up, and it would also break `world_to_screen`'s
+`W > 0` back-face test).
+- `PointCloudScene.set_view_preset(name, bbox=None)` sets `azimuth`/`elevation` to the preset (roll
+  stays 0). With no `bbox` it **only reorients** — `camera.distance` is untouched, so clicking
+  Top/Front/etc. never changes zoom level. Passing a `bbox` additionally fits (not used by the
+  preset buttons today, since the manual-test spec requires distance to stay put on a bare preset
+  click, but the parameter exists for a future "preset + fit" affordance).
+- `PointCloudScene.zoom_to_fit(bbox)` keeps the current orientation and calls the shared internal
+  `_apply_camera(center, distance)`, which sets `camera.center`/`camera.distance` and — this is easy
+  to forget — `camera.scale_factor = 2 * distance * tan(fov/2)`, matching vispy's own relationship
+  between the two; `_PanRightCamera._update_pan`'s Shift-drag translate speed reads `scale_factor`,
+  so skipping this sync leaves pan speed stale after a fit. `_apply_camera` also calls
+  `hide_pick_label()` (canvas-fixed, so it drifts once the camera moves) and refreshes the rotation
+  gizmo if it's visible (its radius is `camera.distance`-relative).
+- `fit_camera`'s degenerate cases: `bbox=None` → `None` (no-op, nothing loaded); a single point
+  (all-zero extent) → returns the center but `distance=None`, and the caller (`_fit` in
+  `ui/scene.py`) keeps `camera.distance` as-is rather than inventing one; `aspect <= 0` (asked before
+  the viewbox has ever been laid out) is treated as `1.0`.
+- `MistApp._fit_bbox()` is what both the preset buttons and Fit actually get their bbox from when a
+  `bbox` is wanted — `TreeStore.visible_bbox()` (loaded **and** eye-on pools only) falling back to
+  `loaded_bbox()` then `project_bbox()`, so Fit still does something sane if every pool's eye is
+  toggled off. `visible_bbox()` (`core/tree_store.py`, next to `loaded_bbox()`) unions the catalog's
+  cached per-object bboxes for `source_visible`/`tree_visible` pools — like `loaded_bbox()`, it never
+  reads a single `.npy`, which means it's the *pool's* full extent, not what `clip_mask`/
+  `height_range` currently leave visible; the frame can be a little larger than the actual drawn
+  points, an accepted tradeoff for staying O(loaded objects) instead of O(points).
+- `MistApp._on_view_preset`/`_on_zoom_fit` both bail out when `PointCloudScene.is_pick_mode_active`
+  (a read-only property over the private `_polygon_mode`/`_center_pick_mode`/`_identify_mode` flags,
+  so `main.py` never pokes scene internals directly) — moving the camera mid-polygon-selection would
+  desync the drawn vertices' screen coordinates from the point cloud; Esc out of the pick mode first.
+- `PointCloudScene.reset_camera` no longer exists — `_refresh_view_bounds` calls
+  `scene.zoom_to_fit(loaded_bounds or bounds)` instead, which is a strict upgrade over the old
+  mean-position/longest-edge heuristic (that ignored aspect ratio and orientation entirely).
+
 "Set Center"/"Set Pivot" button → `start_center_pick_mode()`: the next left-click finds the
 nearest visible point (`TreeStore.view_state["visible_indices"]`, keyed by PoolKey, within
 `CENTER_PICK_RADIUS_PX`)

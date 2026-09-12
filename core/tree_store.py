@@ -66,6 +66,7 @@ TreeStore.tree_names   ：　tree_id -> 個体名（property）
 TreeStore.unclassified_percent：　各ソースの未分類点の割合(%)。未ロードのソースでも返る
 TreeStore.project_bbox ：　全ソースbboxの合成（カメラ初期化・高さ範囲用）
 TreeStore.loaded_bbox  ：　ロード済みプールのbboxの合成
+TreeStore.visible_bbox ：　ロード済みかつeye ONのプールのbboxの合成（Zoom to Fit用、§5.3）
 TreeStore.add_source   ：　インポート済みソースをmetaに登録しsource_idを発行する（ロードはしない）
 TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」としてインポートする（v3 §10.1）
 
@@ -372,6 +373,19 @@ class TreeStore:
                   if sid in self.meta.sources]
         bboxes += [self.meta.trees[tid].bbox for tid in self.loaded_trees
                    if tid in self.meta.trees]
+        return _combine_bboxes(bboxes)
+
+    def visible_bbox(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """ロード済みかつeye ONのプールのbboxの合成（min, max）。npyは読まない（§11.4と同じ原則）。
+
+        目録のbboxはプール全体の範囲なので、Height Clipやポリゴンクリップ（clip_mask）は
+        反映されない。実際に描かれている点より枠がやや大きく出ることがあるが、
+        npyを読まないための意図的な妥協である（v3 §5.3）。
+        """
+        bboxes = [self.meta.sources[sid].bbox for sid in self.loaded_sources
+                  if sid in self.meta.sources and self.view_state["source_visible"].get(sid, True)]
+        bboxes += [self.meta.trees[tid].bbox for tid in self.loaded_trees
+                   if tid in self.meta.trees and self.view_state["tree_visible"].get(tid, True)]
         return _combine_bboxes(bboxes)
 
     def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str) -> int:
