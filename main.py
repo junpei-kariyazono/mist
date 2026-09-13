@@ -45,6 +45,7 @@ MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
 MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
 MistApp._on_tree_color_changed  ：　個体の色見本クリックによる色変更
 MistApp._on_tree_renamed        ：　個体名の変更（同名は拒否）
+MistApp._on_tree_unassign_requested：　個体を未分類に戻す（docs/unassign_tree_plan.md）
 MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
@@ -228,6 +229,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_lock_changed.connect(self._on_tree_lock_changed)
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
+        rp.sig_tree_unassign_requested.connect(self._on_tree_unassign_requested)
         rp.sig_source_all_visible.connect(self._on_source_all_visible)
         rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
         rp.sig_source_load_requested.connect(self._on_source_load_requested)
@@ -1067,6 +1069,56 @@ class MistApp(QMainWindow):
             return
         self.store.rename_tree(tree_id, new_name)
         self._refresh_tree_panel()
+
+    def _on_tree_unassign_requested(self, tree_id: int):
+        """個体行の右クリック「未分類に戻す」から呼ばれる（docs/unassign_tree_plan.md）。
+
+        点数と由来ソースは目録から出るので、**ロードしていない個体でも確認ダイアログを
+        出せる**。実行には local_id が要るため、TreeStore 側が必要に応じてロードする。
+        """
+        entry = self.store.meta.trees.get(tree_id)
+        if entry is None:
+            return
+        name = entry.name
+        n_points = entry.n_points
+        hidden = sum(n for sid, n in entry.sources.items()
+                     if not self.store.is_source_loaded(sid))
+
+        answer = QMessageBox.question(
+            self, "未分類に戻す",
+            f"{name}（{n_points:,} pts）を未分類に戻します。個体は削除されます。\n"
+            "元に戻せるのは次の保存までです。よろしいですか？",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        dlg = self._show_busy("未分類に戻しています...")
+        try:
+            self.store.unassign_tree(tree_id)
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", str(e))
+            return
+
+        if self._highlighted_tree_id == tree_id:
+            self._highlighted_tree_id = None  # 消えた個体をハイライト対象にしたままにしない
+        self._after_load_change(was_empty=False)
+
+        dlg.setLabelText("保存中...")
+        QApplication.processEvents()
+        try:
+            self.store.save()
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", f"自動保存に失敗しました:\n{e}")
+            return
+        dlg.close()
+        self.panel.set_status(
+            f"{name} を未分類に戻しました（{n_points:,} pts / 世代 {self.store.meta.rev}）"
+            + (f"（うち {hidden:,} pts は未ロードのソース由来のため表示されません）"
+               if hidden else "")
+        )
 
     def _on_height_range_changed(self, z_min: float, z_max: float):
         self.store.set_height_range((z_min, z_max))

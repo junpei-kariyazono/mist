@@ -1033,3 +1033,167 @@ def test_rename_tree_rides_along_with_the_next_save_when_dirty(built_project):
 
     store.save()
     assert TreeStore.open(folder).tree_names[1] == "renamed"
+
+
+# ──────────────────────────────────────
+# 未分類に戻す（unassign, docs/unassign_tree_plan.md）
+# ──────────────────────────────────────
+
+def test_unassign_tree_returns_points_to_a_loaded_source(built_project):
+    """由来ソースがロード済みなら、戻した点は即座に未分類プールへ現れる（§3.2 手順2）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_source(2)
+    n1_before = len(store.loaded_sources[1].xyz)
+    n2_before = len(store.loaded_sources[2].xyz)
+
+    assert store.unassign_tree(1) is False  # pendingが残るので次のsaveに乗る
+
+    assert len(store.loaded_sources[1].xyz) == n1_before + 2
+    assert len(store.loaded_sources[2].xyz) == n2_before + 2
+    assert {2, 3} <= set(store.loaded_sources[1].local_id.tolist())
+    assert {1, 4} <= set(store.loaded_sources[2].local_id.tolist())
+    assert 1 not in store.meta.trees
+    assert store.meta.sources[1].n_assigned == built_project.meta.sources[1].n_assigned - 2
+    assert store.meta.sources[2].n_assigned == built_project.meta.sources[2].n_assigned - 2
+
+    lids1, tid1 = store.pending[1][-1]
+    assert tid1 == 0 and set(lids1.tolist()) == {2, 3}
+    lids2, tid2 = store.pending[2][-1]
+    assert tid2 == 0 and set(lids2.tolist()) == {1, 4}
+
+    # clip_maskは追加後のプール長と一致していないと_update_visible_indicesで落ちる
+    assert len(store.view_state["clip_mask"][(POOL_SOURCE, 1)]) == len(store.loaded_sources[1].xyz)
+    assert_pools_disjoint(store)
+
+
+def test_unassign_tree_works_with_no_source_loaded(built_project):
+    """由来ソースを1つもロードしなくても戻せる（pendingだけで足りる、§3.2）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    assert store.loaded_sources == {}
+
+    assert store.unassign_tree(1) is False
+    assert store.loaded_sources == {}  # ソースは一切ロードしない
+    assert set(store.pending) == {1, 2}
+
+    store.save()
+    assert ps.load_source_assignment(folder, store.meta, 1)[[2, 3]].tolist() == [0, 0]
+    assert ps.load_source_assignment(folder, store.meta, 2)[[1, 4]].tolist() == [0, 0]
+
+    reopened = TreeStore.open(folder)
+    assert 1 not in reopened.meta.trees
+    assert reopened.unclassified_percent()[1] == pytest.approx(90.0)   # 10点中1点だけ分類済み
+    assert reopened.unclassified_percent()[2] == pytest.approx(87.5)   # 8点中1点だけ分類済み
+    assert ps.check_refs(folder, reopened.meta) == []
+
+
+def test_unassign_tree_loads_the_tree_if_needed(built_project):
+    """load_treeを呼んでいなくても、unassign_treeが自分でロードして完了する（冪等）。"""
+    store = TreeStore.open(built_project.folder)
+    assert store.loaded_trees == {}
+
+    store.unassign_tree(2)
+
+    assert 2 not in store.loaded_trees
+    assert 2 not in store.meta.trees
+
+
+def test_unassign_a_freshly_created_tree_lets_save_succeed(built_project):
+    """作成直後（自動保存前）に戻しても dirty_trees から外れているため save() は落ちない。
+    打ち消し合う2件のpending（tid, 0）は適用順に効くので最終値は0になる（§3.3）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    local_id = int(store.loaded_sources[1].local_id[0])
+    tree_id = store.create_tree("fresh", {(POOL_SOURCE, 1): np.array([0])})
+    assert tree_id in store.dirty_trees
+
+    files_before = _data_file_set(folder)
+    assert store.unassign_tree(tree_id) is False
+    assert tree_id not in store.dirty_trees
+    assert tree_id not in store.meta.trees
+
+    store.save()  # dirty_treesに残っていればRuntimeErrorになる箇所
+
+    new_tree_files = {p for p in _data_file_set(folder) - files_before
+                       if p[0] == ps.TREES_DIRNAME and p[1] == f"{tree_id:04d}"}
+    assert new_tree_files == set()
+    assert ps.load_source_assignment(folder, store.meta, 1)[local_id] == 0
+
+
+def test_unassign_an_empty_tree_commits_a_catalog_only_generation(built_project):
+    """全点を奪われて0点になった個体を戻すと、pendingが空のままその場で
+    目録だけの世代を作る（rename_treeと同じ経路、§3.2 手順5）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_tree(2)
+    store.create_tree("stole_all", {(POOL_TREE, 2): np.array([0, 1])})
+    assert store.meta.trees[2].n_points == 0
+    store.save()
+    old_rev = store.meta.rev
+    files_before = _data_file_set(folder)
+
+    assert store.unassign_tree(2) is True  # pendingが空 → その場で世代を作る
+    assert store.meta.rev != old_rev
+    assert 2 not in store.meta.trees
+    # 目録だけの世代なので新しく書かれるファイルは無い（2世代までの保持が1つ進むことで
+    # 最も古い版が外れて減ることはあるが、それは既存のGC規則どおりで増加ではない）
+    assert _data_file_set(folder) - files_before == set()
+
+    assert 2 not in TreeStore.open(folder).meta.trees
+
+
+def test_unassign_tree_keeps_next_tree_id(built_project):
+    """削除したtree_idを再利用しない（v3 §5.7）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    next_before = store.meta.next_tree_id
+
+    store.unassign_tree(1)
+    assert store.meta.next_tree_id == next_before
+
+    store.save()
+    assert store.meta.next_tree_id == next_before
+    assert TreeStore.open(folder).meta.next_tree_id == next_before
+
+
+def test_unassign_tree_does_not_return_points_to_the_previous_tree(built_project):
+    """個体Bが個体Aから奪った点を含む場合、Bを戻すとその点は未分類になりAには戻らない
+    （'un-assign'は undo ではない、§6 却下案）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_tree(1)
+    rows = np.array([0, 1])  # tree1のsource1由来の2点(local_id 2,3)
+    pool = store.loaded_trees[1]
+    moved_sid = int(pool.source_id[rows[0]])
+    moved_lid = pool.local_id[rows].copy()
+    n_tree1_before = store.meta.trees[1].n_points
+
+    tree_id = store.create_tree("stolen", {(POOL_TREE, 1): rows})
+    store.save()
+    assert store.meta.trees[1].n_points == n_tree1_before - 2
+
+    store.unassign_tree(tree_id)
+    store.save()
+
+    assert ps.load_source_assignment(folder, store.meta, moved_sid)[moved_lid].tolist() == [0, 0]
+    assert store.meta.trees[1].n_points == n_tree1_before - 2  # tree1には戻らない
+
+
+def test_unassign_tree_keeps_data_for_one_generation_then_collects_it(built_project):
+    """戻した直後の1世代だけはdata/Trees/<tid>/が残り、手動の切り戻しが効く。
+    次の保存で参照されなくなり回収される（v3 §5.7のゴミ回収境界）。"""
+    folder = built_project.folder
+    original_ref = built_project.meta.trees[1].ref
+    tree_data_dir = folder / ps.DATA_DIRNAME / ps.TREES_DIRNAME / "0001" / original_ref
+
+    store = TreeStore.open(folder)
+    assert store.unassign_tree(1) is False  # pendingが残るので次のsaveに乗る
+    store.save()
+    assert 1 not in store.meta.trees
+    assert tree_data_dir.exists()  # 1つ前の世代がまだ参照しているので残る
+
+    store.create_tree("after", {})
+    store.save()
+    assert not tree_data_dir.exists()  # 参照されなくなり回収された

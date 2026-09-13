@@ -91,6 +91,7 @@ TreeStore.undo_clip / reset_clip
 [編集（§6.4）]
 TreeStore.create_tree  ：　選択点を両プールから抜き取り、新しい個体プールへ移す
 TreeStore.rename_tree  ：　meta上の個体名を変更する（npyには触れない、§7.5）
+TreeStore.unassign_tree：　個体を削除し全点を由来ソースの未分類点へ戻す（docs/unassign_tree_plan.md, v3 §5.7）
 TreeStore.set_source_color / set_tree_color
 
 [保存（v3 §5）]
@@ -99,7 +100,9 @@ TreeStore.save         ：　dirty_treesの全書き換え → pendingのassignm
                           の順に新しい世代を1つ作る（v3 §5.2）。既存ファイルには一切触れない
 
 [内部メソッド]
-TreeStore._commit_generation：　目録を書きポインタを置換して新しい世代を確定させる（v3 §5.2手順4-5）
+TreeStore._commit_generation：　目録を書きポインタを置換して新しい世代を確定させる（v3 §5.2手順4-5）。
+                          _unassigned_tree_snapshotがあればprev_cat側にだけ一時的に戻す
+                          （unassign_treeが削除した個体をGCから1世代だけ保護するため）
 TreeStore._collect_garbage：　2世代から参照されない版を削除する（v3 §5.4。失敗は無視する）
 TreeStore._sync_catalog ：　metaに載っている全ソース・個体の色と表示フラグを初期化する
 TreeStore._record_pending：　pendingに (local_id配列, 新tree_id) を1件積む
@@ -290,6 +293,15 @@ class TreeStore:
         self.meta: Catalog = meta if meta is not None else ps.empty_catalog(ps.UNWRITTEN_REF)
         # ゴミ回収が見つけた、どちらの目録にも載っていないraw/のsid（削除せず報告のみ、v3 §5.4）
         self.orphan_raw_source_ids: list[int] = []
+        # unassign_treeがmeta.treesから即座に取り除いた個体のエントリ（tree_id -> 削除前のTreeEntry）。
+        # self.meta.treesの削除はここでしか起きない。削除を直接self.meta.treesへ反映すると、
+        # 次に_commit_generationが呼ばれたとき（このメソッド自身の即時コミット経路でも、
+        # 後続のsave()経由でも）prev_cat（=self.meta）も同じオブジェクトなので既に削除済みに
+        # なってしまい、ゴミ回収が「1つ前の世代もこの個体を参照していた」ことを見失って
+        # 実体をその場で消してしまう（docs/unassign_tree_plan.md §2の「戻せるのは1世代だけ」が
+        # 壊れる）。ここに退避しておき、_commit_generationがprev_cat側にだけ一時的に
+        # 戻してからGCへ渡す（new_cat側には反映しないので削除自体は正しく効く）
+        self._unassigned_tree_snapshot: dict[int, TreeEntry] = {}
 
         self.loaded_sources: dict[int, SourcePool] = {}
         self.loaded_trees: dict[int, TreePool] = {}
@@ -911,6 +923,82 @@ class TreeStore:
         self._update_visible_indices()
         return tree_id
 
+    def unassign_tree(self, tree_id: int) -> bool:
+        """個体を削除し、その全点を由来ソースの未分類点へ戻す（§6.4の3行目）。
+
+        点が「未分類になる」の実体は assignment が 0 に戻ることであり、未分類プールは
+        その射影に過ぎない。したがって由来ソースがロード済みならプールへ追加し、
+        未ロードなら pending に積むだけでよい（次の load_source が pending を適用して
+        から ==0 を取るため、自然に未分類点として現れる）。
+
+        個体プールが source_id / local_id を自分で持っているため、**由来ソースを1つも
+        ロードしていなくても実行できる**（§7.2 と同じ性質）。個体そのものは local_id が
+        要るので、未ロードならここでロードする（load_treeは冪等）。
+
+        奪われた点は元の持ち主へは戻らない。個体Bが個体Aから奪った点を含む場合、
+        Bを戻すとその点は未分類（0）になり、Aには帰らない。「un-assign」の意味どおり。
+
+        目録から個体の行が消えるため、反映には新しい世代が必要になる。規則は
+        `rename_tree` と同じ（v3 §5.6 / §5.7）:
+          - 未保存の変更が残らない場合（0点の個体）… その場で目録だけの世代を作る
+          - 未保存の変更がある場合 … 次の save() に相乗りさせる
+
+        tree_id は欠番のまま残す（next_tree_id を戻さない）。1つ前の世代の目録が
+        同じIDで別のデータを指しているため、再利用すると切り戻しが壊れる。
+
+        `meta.trees`からの削除は`self.meta`を直接書き換えるため、そのままでは
+        `_commit_generation`が返す`prev_cat`（=次のコミット時点の`self.meta`）まで
+        削除済みになり、ゴミ回収が「1つ前の世代もこの個体を参照していた」ことを
+        見失って実データを1世代早く消してしまう。削除した`TreeEntry`は
+        `_unassigned_tree_snapshot`に退避し、`_commit_generation`側で`prev_cat`にだけ
+        一時的に戻す（v3 §5.7、docs/unassign_tree_plan.md §2）。
+
+        Returns
+        -------
+        その場で新しい世代を作ったか（Falseなら次回の保存に載る）
+        """
+        self.load_tree(tree_id)  # local_id が要る。ロード済みなら何もしない
+        pool = self.loaded_trees[tree_id]
+
+        for sid in np.unique(pool.source_id):
+            sid = int(sid)
+            rows = pool.source_id == sid
+            local_ids = pool.local_id[rows]
+            self._record_pending(sid, local_ids, 0)
+            if sid in self.meta.sources:
+                # 保存時に書いた配列から数え直されるが、保存までの右パネル表示のために合わせる
+                self.meta.sources[sid].n_assigned -= int(len(local_ids))
+            src = self.loaded_sources.get(sid)
+            if src is None:
+                continue  # 未ロード。pendingだけで足りる
+            key = (POOL_SOURCE, sid)
+            mask = self.view_state["clip_mask"].get(key)
+            if mask is None:
+                mask = np.ones(len(src.xyz), dtype=bool)
+            # clip_mask は追加前の長さで作ってから連結する（順序を逆にすると長さがずれる）
+            self.view_state["clip_mask"][key] = np.concatenate(
+                [mask, np.ones(len(local_ids), dtype=bool)])
+            src.xyz = np.vstack([src.xyz, pool.xyz[rows]])
+            src.local_id = np.concatenate([src.local_id, local_ids]).astype(np.int32)
+
+        del self.loaded_trees[tree_id]
+        self._unassigned_tree_snapshot[tree_id] = self.meta.trees[tree_id]
+        del self.meta.trees[tree_id]
+        self.dirty_trees.discard(tree_id)  # 外さないと save() が「ロードされていない」で落ちる
+        self.view_state["clip_mask"].pop((POOL_TREE, tree_id), None)
+        self.view_state["tree_visible"].pop(tree_id, None)
+        self.view_state["tree_locked"].pop(tree_id, None)
+        self.tree_colors.pop(tree_id, None)
+        # プール構成が変わりUndoの差分が意味を失うため履歴を捨てる（create_treeと同じ扱い）
+        self.view_state["clip_history"].clear()
+        self._update_visible_indices()
+
+        if self.folder is None or self.has_unsaved_changes():
+            return False
+        prev_cat = self._commit_generation(ps.new_rev_id(self.meta.rev))
+        self._collect_garbage(prev_cat)
+        return True
+
     def rename_tree(self, tree_id: int, new_name: str) -> bool:
         """個体名を変更する。npyには一切触れない（v3 §5.6）。
 
@@ -1041,6 +1129,13 @@ class TreeStore:
         )
         ps.commit_catalog(folder, new_cat, prev_rev=parent)  # ★ コミット点
         prev_cat = self.meta
+        if self._unassigned_tree_snapshot:
+            # unassign_treeがmeta.treesから直接取り除いた個体を、GCの参照集合計算のためだけ
+            # prev_cat側に一時的に戻す（new_catには含めないので削除自体はそのまま効く）。
+            # 復元しないと、その個体の実データが1世代早く回収されてしまう
+            # （docs/unassign_tree_plan.md §2）
+            prev_cat = replace(prev_cat, trees={**prev_cat.trees, **self._unassigned_tree_snapshot})
+            self._unassigned_tree_snapshot = {}
         self.meta = new_cat
         return prev_cat if parent is not None else None
 

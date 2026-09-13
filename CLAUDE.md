@@ -218,6 +218,10 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   shows one status message (naming how many were skipped as unsaved, if any). Both loaded-id
   lists are copied with `list(...)` before iterating, since `unload_*` mutates
   `loaded_sources`/`loaded_trees` in place (docs/unload_plan.md §4.4).
+- An individual row's context menu (in both the プロジェクト and ロード済み groups) additionally
+  carries **"未分類に戻す"** after a separator at the end — see "Individual (tree) creation flow"
+  below for the full un-assign flow (docs/unassign_tree_plan.md). It is never shown on a source
+  row.
 
 Loading or unloading changes pool row numbers, so `MistApp._after_load_change` clears the
 selection, refreshes both lists, and resets the camera only when the first pool is loaded into an
@@ -556,6 +560,29 @@ touching selection logic:
   before calling `TreeStore.rename_tree`; on a collision `_on_tree_renamed` shows a
   `QMessageBox.warning` and calls `_refresh_tree_panel()` to restore the original name in place of
   the rename, with `core/` left untouched (docs/rename_tree_plan.md §3.2).
+- An individual row's context menu also offers **"未分類に戻す"** (un-assign, individual rows
+  only, appended after a separator at the end of the menu) → `RightPanel.sig_tree_unassign_requested
+  (tree_id)` → `MistApp._on_tree_unassign_requested` → `TreeStore.unassign_tree` (v3 §5.7,
+  docs/unassign_tree_plan.md). This deletes the individual and returns all of its points to their
+  originating sources' unclassified points (not to whichever individual they may have been stolen
+  from — un-assign means unclassified, not undo). The confirmation dialog can be shown for an
+  **unloaded** individual too, since name/point-count come from `meta` before the call;
+  `unassign_tree` loads the individual itself if needed (`load_tree` is idempotent). A source that
+  is loaded gets the returned points appended to its unclassified pool immediately (required to
+  keep invariant 11 — the two pools must stay disjoint); an unloaded source gets nothing done in
+  memory, just a `pending` record, and the points reappear naturally next time that source is
+  loaded. `unassign_tree` must remove the individual from `dirty_trees` — otherwise the next
+  `save()` raises `RuntimeError` (§5.2 step 2 expects every dirty tree to still be loaded).
+  `next_tree_id` is never rolled back, so the deleted id is never reused. Deleting the catalog
+  entry needs a new generation exactly like a rename (§5.6): a 0-point individual (no `pending`
+  recorded) commits one on the spot, otherwise the deletion rides along with the next `save()`.
+  Because the deletion mutates `TreeStore.meta.trees` directly (so the removal is visible
+  immediately, before any save), `TreeStore._commit_generation`'s `prev_cat` return value would
+  otherwise also already be missing the entry — corrupting `_collect_garbage`'s reference set and
+  deleting the individual's on-disk data a generation too early. `TreeStore` stashes the removed
+  `TreeEntry` in `_unassigned_tree_snapshot` and `_commit_generation` restores it into `prev_cat`
+  only (never into the new catalog) right before returning, so the data survives for exactly one
+  more generation as documented (v3 §5.7) before the next save's garbage collection reclaims it.
 
 ### 所属確認 (Identify)
 
