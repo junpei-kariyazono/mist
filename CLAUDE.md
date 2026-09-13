@@ -87,18 +87,21 @@ ui/
                (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
                The Source section keeps the original Name/Prog. header-click sort; the Tree
                section is sorted by name with no filter/search box. Tree rows use
-               `_InlineEditLabel` for double-click rename (`sig_tree_renamed`) — rename only
-               touches the catalog, never the npy files (v3 §5.6), so it works whether or not
-               the individual is loaded.
+               `_InlineEditLabel` for double-click rename (`sig_tree_renamed`), and the row's
+               context menu also offers **"名前を変更"** (individual rows only, appended after a
+               separator via `_show_load_menu`'s `on_rename`, docs/rename_tree_plan.md §3.1) which
+               starts the same inline edit — rename only touches the catalog, never the npy files
+               (v3 §5.6), so it works whether or not the individual is loaded.
              - "ロード済み" group (`_make_loaded_group`) — the original single-list Source/Tree
                UI (`update_loaded_sources` / `update_loaded_trees`), unchanged in row content
                (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),
                but now only ever receives rows for pools that are actually loaded (the caller in
                `main.py` filters by `is_source_loaded`/`is_tree_loaded`/`loaded_sources`/
                `loaded_trees` before calling) — no more dimmed/unloaded rows here, but each row does
-               carry a right-click **unload** / "隣接ソース・個体もロード..." menu (the same
-               `_show_load_menu` the プロジェクト panel uses, via `_on_loaded_row_context_menu`,
-               docs/unload_plan.md §4.3) — right-clicking a loaded row never changes its highlight,
+               carry a right-click **unload** / "隣接ソース・個体もロード..." / (individual rows
+               only) "名前を変更" menu (the same `_show_load_menu` the プロジェクト panel uses,
+               via `_on_loaded_row_context_menu`, docs/unload_plan.md §4.3,
+               docs/rename_tree_plan.md §3.1) — right-clicking a loaded row never changes its highlight,
                since that highlight drives the 3D-view recolor and Identify (§3.2 of that doc).
                eye/lock/color/rename/highlight all live here; Tree rows also support the same
                double-click rename as the project panel. Each section's header keeps its own
@@ -545,7 +548,14 @@ touching selection logic:
   works whether or not the individual is loaded — this is why both the プロジェクト and
   ロード済み Tree sections offer it (the design doc's §11.2 wording lists rename under both
   panels; rather than pick one, both stay wired to the same `sig_tree_renamed` → `TreeStore.
-  rename_tree` path, so there is only one place the actual rename logic lives).
+  rename_tree` path, so there is only one place the actual rename logic lives). The same row's
+  right-click context menu offers **"名前を変更"** (individual rows only), which starts the
+  identical `_InlineEditLabel` edit via `start_edit()` — a second entry point onto the same one
+  rename path, no new signal (docs/rename_tree_plan.md §3.1). A duplicate name is rejected:
+  `MistApp._tree_name_taken` (case-sensitive, excluding the individual being renamed) checks
+  before calling `TreeStore.rename_tree`; on a collision `_on_tree_renamed` shows a
+  `QMessageBox.warning` and calls `_refresh_tree_panel()` to restore the original name in place of
+  the rename, with `core/` left untouched (docs/rename_tree_plan.md §3.2).
 
 ### 所属確認 (Identify)
 

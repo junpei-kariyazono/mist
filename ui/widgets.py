@@ -229,7 +229,9 @@ class _ClickableLabel(QLabel):
 
 class _InlineEditLabel(QWidget):
     """シングルクリックで `clicked`、ダブルクリックでインライン編集を開始するラベル。
-    Enter またはフォーカス外れで確定（`name_changed` を発火）、ESC でキャンセル。"""
+    Enter またはフォーカス外れで確定（`name_changed` を発火）、ESC でキャンセル。
+    行の右クリックメニューの「名前を変更」からも `start_edit()` で編集を開始できる
+    （docs/rename_tree_plan.md §4.1a）。"""
 
     clicked = pyqtSignal()
     name_changed = pyqtSignal(str)
@@ -250,7 +252,7 @@ class _InlineEditLabel(QWidget):
         layout.addWidget(self._edit, 1)
 
         self._label.clicked.connect(self.clicked.emit)
-        self._label.double_clicked.connect(self._start_edit)
+        self._label.double_clicked.connect(self.start_edit)
         self._edit.returnPressed.connect(self._confirm_edit)
         self._edit.installEventFilter(self)
 
@@ -263,7 +265,9 @@ class _InlineEditLabel(QWidget):
                 self._confirm_edit()
         return super().eventFilter(obj, event)
 
-    def _start_edit(self):
+    def start_edit(self):
+        """インライン編集を開始する。ダブルクリックと、行の右クリックメニューの
+        「名前を変更」（docs/rename_tree_plan.md §4.3）から呼ばれる。"""
         self._cancelled = False
         self._edit.setText(self._text)
         self._edit.selectAll()
@@ -356,6 +360,7 @@ def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatc
         layout.addWidget(extra_label)
     if on_name_click is not None:
         row.clicked.connect(on_name_click)
+    row.name_label = name_label   # 右クリックメニューからの改名で使う（§4.3）
     return row
 
 

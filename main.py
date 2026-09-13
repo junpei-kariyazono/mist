@@ -23,6 +23,7 @@ MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築�
 MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）
 MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー範囲をbboxから更新
 MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loaded→projectの順にフォールバック）
+MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定（docs/rename_tree_plan.md §3.2）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
@@ -43,6 +44,7 @@ MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
 MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
 MistApp._on_tree_color_changed  ：　個体の色見本クリックによる色変更
+MistApp._on_tree_renamed        ：　個体名の変更（同名は拒否）
 MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
@@ -1036,6 +1038,14 @@ class MistApp(QMainWindow):
         self._highlighted_source_id = None
         self._redraw()
 
+    def _tree_name_taken(self, name: str, exclude_id: int | None = None) -> bool:
+        """同名の個体が既にあるか（docs/rename_tree_plan.md §3.2）。
+
+        大文字小文字は区別する。ソース名を大小無視で弾いているのはLASのファイル名衝突を
+        避けるためで（docs/duplicate_source_plan.md §2.2）、個体名はファイルにならない。
+        """
+        return any(n == name for tid, n in self.store.tree_names.items() if tid != exclude_id)
+
     def _on_tree_renamed(self, tree_id: int, new_name: str):
         """個体名を変更する（v3 §5.6: 目録の1フィールド更新のみ、npyには触れない）。
 
@@ -1043,7 +1053,18 @@ class MistApp(QMainWindow):
         データの書き込みはゼロである。未保存の変更があるときは世代を作らず次回の保存に
         相乗りさせる（目録のサマリがnpyより先に進むのを防ぐため）。この規則の実装は
         `TreeStore.rename_tree` にある。
+
+        同名は受け付けない。`rename_tree` の戻り値は「その場で世代を作ったか」であって
+        成否ではないため、検査は呼ぶ前にここで行う（docs/rename_tree_plan.md §3.2）。
+        拒否したときのラベルの復元は末尾の `_refresh_tree_panel()` に任せる。
         """
+        if self._tree_name_taken(new_name, exclude_id=tree_id):
+            QMessageBox.warning(
+                self, "名前を変更できません",
+                f"「{new_name}」という個体が既にあります。\n別の名前を付けてください。",
+            )
+            self._refresh_tree_panel()
+            return
         self.store.rename_tree(tree_id, new_name)
         self._refresh_tree_panel()
 

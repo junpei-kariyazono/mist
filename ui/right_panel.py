@@ -5,7 +5,8 @@ right_panel.py
 
 ┌─ プロジェクト ────────────┐   project.json のキャッシュだけで描画する（§11.2）。
 │  Source  (上段)           │   未ロードでも点数・未分類%・個体の点数が出る。
-│  Tree    (下段)           │   操作はロード/アンロード・リネーム（個体行のみ）。
+│  Tree    (下段)           │   操作はロード/アンロード・リネーム（個体行のみ、右クリックの
+│                            │   「名前を変更」からも可）。
 ├─ ロード済み ──────────────┤   いまメモリにあるプールだけを表示する。
 │  Source                   │   eye/lock/色/リネーム/ハイライトはここに集約する。
 │  Tree                     │   Sourceが未分類プール、Treeが個体プールに対応する。
@@ -39,6 +40,7 @@ sig_tree_visibility     ：　（ロード済み）個体の表示/非表示切�
 sig_tree_color_changed  ：　（ロード済み）個体の色見本クリックで色を変更 (tree_id, color)
 sig_tree_lock_changed   ：　（ロード済み）個体のロック状態切り替え (tree_id, locked)
 sig_tree_renamed        ：　個体のリネーム確定 (tree_id, new_name)。プロジェクト/ロード済み両方の行から発火しうる
+                          （ダブルクリックまたは右クリックメニューの「名前を変更」から、docs/rename_tree_plan.md §3.1）
 sig_tree_highlighted    ：　（ロード済み）個体のハイライト対象 (tree_id | None)
 sig_source_all_visible  ：　（ロード済み）ヘッダのeyeで全ソースを表示/非表示
 sig_tree_all_visible    ：　（ロード済み）ヘッダのeyeで全個体を表示/非表示
@@ -129,6 +131,7 @@ def _make_project_row(loaded: bool, label: QWidget, name: str, extra_texts: list
         lbl = QLabel(text)
         lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
         layout.addWidget(lbl)
+    row.name_label = label   # 右クリックメニューからの改名で使う（§4.3）
     return row
 
 
@@ -369,22 +372,33 @@ class RightPanel(QWidget):
             self._highlighted_project_source_id = None
         self._refresh_project_row_styles()
         kind = "source" if is_source else "tree"
+        on_rename = None if is_source else (lambda r=row: r.name_label.start_edit())
         self._show_load_menu(row, pos, loaded, on_chosen,
-                              lambda: self.sig_adjacent_load_requested.emit(kind, obj_id))
+                              lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
+                              on_rename)
 
-    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen, on_adjacent):
+    def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen, on_adjacent,
+                         on_rename=None):
         """行の右クリックメニュー（ロード / アンロード、§11.2 ＋ 隣接一括ロード、
-        docs/adjacent_load_plan.md §3.3）。「隣接ソース・個体もロード...」は追加ロードなので
-        ロード済みの行でも意味があり、常に出す。プロジェクトパネルとロード済みパネルの
-        両方から呼ばれる（docs/unload_plan.md §4.3）。"""
+        docs/adjacent_load_plan.md §3.3 ＋ 個体の改名、docs/rename_tree_plan.md §3.1）。
+        「隣接ソース・個体もロード...」は追加ロードなのでロード済みの行でも意味があり、
+        常に出す。「名前を変更」は on_rename が渡されたときだけ（＝個体行だけ）出す。
+        プロジェクトパネルとロード済みパネルの両方から呼ばれる（docs/unload_plan.md §4.3）。
+        """
         menu = QMenu(self)
         act_load = menu.addAction("アンロード" if loaded else "ロード")
         act_adjacent = menu.addAction("隣接ソース・個体もロード...")
+        act_rename = None
+        if on_rename is not None:
+            menu.addSeparator()
+            act_rename = menu.addAction("名前を変更")
         chosen = menu.exec_(row.mapToGlobal(pos))
         if chosen is act_load:
             on_chosen(not loaded)
         elif chosen is act_adjacent:
             on_adjacent()
+        elif act_rename is not None and chosen is act_rename:
+            on_rename()
 
     def _refresh_project_row_styles(self):
         self._apply_row_highlight(self._project_source_rows, self._highlighted_project_source_id)
@@ -618,10 +632,12 @@ class RightPanel(QWidget):
         """
         kind = "source" if is_source else "tree"
         sig = self.sig_source_load_requested if is_source else self.sig_tree_load_requested
+        on_rename = None if is_source else (lambda r=row: r.name_label.start_edit())
         self._show_load_menu(
             row, pos, True,
             lambda load, s=sig, i=obj_id: s.emit(i, load),
             lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
+            on_rename,
         )
 
     def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
