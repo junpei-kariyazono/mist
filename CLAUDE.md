@@ -62,6 +62,15 @@ core/
                   depend on load state (docs §8.5 addendum). Distance is XY-horizontal only (Z is
                   never in the formula) — the Euclidean gap between two bboxes, not per-axis. No
                   Qt import, covered by the pytest suite alongside the rest of core/.
+  object_table.py - SourceRow/TreeRow + build_source_rows/build_tree_rows/estimate_*_bytes/
+                  format_bytes: GUI-independent row data for the Advance table
+                  (ui/advance_table_dialog.py, docs/advance_table_plan.md). Reads only the
+                  catalog's cached fields (never opens a .npy), so unloaded objects render with
+                  the same fields as loaded ones; load state/dirty flags are deliberately not
+                  included here since they're TreeStore memory state, not catalog state. Also
+                  holds SOURCE_BYTES_PER_POINT/TREE_BYTES_PER_POINT (moved from
+                  ui/adjacent_load_dialog.py so both callers share one definition). No Qt import,
+                  covered by the pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
@@ -82,9 +91,18 @@ ui/
              are independently resizable:
              - "プロジェクト" group (`_make_project_group`) — reads only the `project.json` cache
                (`update_project_sources` / `update_project_trees`), so unloaded rows still show
-               point count / unclassified% / a `_load_status_dot` (green=loaded, gray=not). No
+               unclassified% (Source) / point count (Tree) and a `_load_status_dot`
+               (green=loaded, gray=not). Source rows show only the Prog. column now — point
+               count moved to the Advance table (docs/advance_table_plan.md §4.1; Tree rows are
+               unchanged since they have no "progress" concept to begin with). No
                eye/lock/color here (docs §11.2). Row right-click is the ロード/アンロード menu
                (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
+               The group header carries a fixed-height (18px, so it never changes the header's
+               collapsed height, §3.2) **"Advance"** button at its right end
+               (`sig_advance_requested` / `set_advance_enabled`, wired to `_GroupHeader`'s new
+               `right_widget` slot) — see "advance_table_dialog.py" below. Clicking it never
+               collapses the group, since the button consumes the mouse press before
+               `_ClickableRow` sees it (docs/advance_table_plan.md §3.1).
                The Source section keeps the original Name/Prog. header-click sort; the Tree
                section is sorted by name with no filter/search box. Tree rows use
                `_InlineEditLabel` for double-click rename (`sig_tree_renamed`), and the row's
@@ -148,8 +166,38 @@ ui/
              core.adjacency.find_adjacent synchronously (bbox-only, so no _show_busy). Already-
              loaded rows show disabled/unchecked with "ロード済み" instead of a distance. The
              bottom row shows a live memory estimate (28 B/pt unclassified, 30 B/pt individual,
-             matching TreeStore's pool dtypes) that turns red above 2 GB without blocking.
+             matching TreeStore's pool dtypes, now imported from core.object_table) that turns
+             red above 2 GB without blocking.
              Returns (source_ids, tree_ids, distance) or None if cancelled.
+  advance_table_dialog.py - AdvanceTableDialog: modal dialog (shown from the project panel
+             header's "Advance" button, docs/advance_table_plan.md) listing every source/
+             individual in two `QTabWidget` tabs (each a `QTableWidget`, tab title carries the
+             row count). Row data comes from `core.object_table.build_source_rows`/
+             `build_tree_rows` (catalog-only, no .npy reads, so unloaded rows render with the
+             same fields as loaded ones); load state and dirty flags are read live from
+             `TreeStore` since those aren't catalog state. Displayed columns are a curated
+             subset of `SourceRow`/`TreeRow` — `source_id`/`tree_id` and `ref` (identifiers,
+             not day-to-day info) and Source's `n_trees` (a re-statement of the Tree tab's row
+             count) are left out; bbox edge lengths are headed `ΔX(m)`/`ΔY(m)`/`ΔZ(m)` and bbox
+             center coordinates are headed plain `X`/`Y` so the two kinds of "position" numbers
+             aren't confused. `core.object_table` itself still returns every field (`ref`
+             included) — only the dialog's column list was trimmed. Numeric columns use
+             `_NumItem` (keeps the raw value alongside the formatted text) so sorting by
+             点数/メモリ/X etc. is numeric, not lexicographic (`format_point_count`'s "5.2M pt"
+             would sort wrong as a string). Both tables get a `_TABLE_STYLE` stylesheet (dark
+             background/alternate-row/header colors matching the app's `#2d2d2d`/`#333` tones)
+             since `QTableWidget`'s default alternating-row palette is light and unreadable
+             against the app's dark theme. Each row's rightmost cell holds two buttons (ロード/アンロード,
+             隣接…) whose closures are bound to `source_id`/`tree_id`, not the row index, since
+             sorting moves rows around. The dialog never loads/unloads anything itself — it
+             emits `sig_load_requested(kind, ident, load)` / `sig_adjacent_load_requested(kind,
+             ident)`, which `MistApp._on_advance_requested` wires to the existing
+             `_on_object_load_requested` → `_on_source_load_requested`/`_on_tree_load_requested`
+             and `_on_adjacent_load_requested` handlers. Those signals are direct connections
+             (synchronous), so by the time `emit()` returns the load and `_after_load_change`
+             have already happened; `_refresh_states` then only repaints the ●/未保存 columns
+             and the ロード/アンロード button text for every row — it never rebuilds rows, so
+             sort order and scroll position survive a load/unload done from inside the dialog.
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
@@ -163,7 +211,10 @@ tests/    - pytest suite for core/ (no GUI). conftest.py builds a small syntheti
             replaced via tmp+fsync+os.replace); test_npy_io.py covers raw/data path resolution
             and dtypes; test_las_import.py covers import_las_to_npy (including the raw/
             orphan-reclaim rule, §10.1); test_format_utils.py covers the format_utils.py
-            helpers.
+            helpers; test_adjacency.py covers core/adjacency.py's bbox-only adjacency search;
+            test_object_table.py covers core/object_table.py's row-building functions
+            (sort order, unclassified%/est_bytes formulas, main-source tie-breaking, empty
+            catalogs) with hand-built Catalog/SourceEntry/TreeEntry, no disk or TreeStore.
 ```
 
 ### Lazy loading (two pools)

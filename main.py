@@ -24,6 +24,8 @@ MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（�
 MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー範囲をbboxから更新
 MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loaded→projectの順にフォールバック）
 MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定（docs/rename_tree_plan.md §3.2）
+MistApp._dialog_parent        ：　モーダル表示中はその上に重ねるための親を返す
+                          （docs/advance_table_plan.md §3.6/§4.5）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
@@ -36,6 +38,9 @@ MistApp._on_source_load_requested：　ソースのロード / アンロード
 MistApp._on_tree_load_requested  ：　個体のロード / アンロード
 MistApp._on_adjacent_load_requested：　隣接ソース・個体をまとめてロード（docs/adjacent_load_plan.md）
 MistApp._on_unload_all_requested：　ロード済みを全てアンロード（docs/unload_plan.md）
+MistApp._on_advance_requested ：　Advanceテーブルを開く（docs/advance_table_plan.md）
+MistApp._on_object_load_requested：　(kind, ident) をソース／個体のロードへ振り分ける
+                          （Advanceテーブルからのロード要求、docs/advance_table_plan.md §4.5）
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
@@ -93,6 +98,7 @@ from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.export_dialog import ExportSelectionDialog
 from ui.adjacent_load_dialog import AdjacentLoadDialog
+from ui.advance_table_dialog import AdvanceTableDialog
 from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
 
@@ -133,7 +139,7 @@ class MistApp(QMainWindow):
         return {key: np.flatnonzero(m).astype(np.int32) for key, m in self._selected.items()}
 
     def _show_busy(self, message: str) -> QProgressDialog:
-        dlg = QProgressDialog(message, None, 0, 0, self)
+        dlg = QProgressDialog(message, None, 0, 0, self._dialog_parent())
         dlg.setWindowTitle("処理中")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
@@ -141,6 +147,12 @@ class MistApp(QMainWindow):
         dlg.show()
         QApplication.processEvents()
         return dlg
+
+    def _dialog_parent(self) -> QWidget:
+        """モーダルダイアログ（Advanceテーブル等）の表示中は、その上に重ねるために
+        現在のモーダルを親にする。何も出ていなければメインウィンドウ
+        （docs/advance_table_plan.md §3.6）。"""
+        return QApplication.activeModalWidget() or self
 
     # ──────────────────────────────────────
     # UI構築
@@ -236,6 +248,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_load_requested.connect(self._on_tree_load_requested)
         rp.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
         rp.sig_unload_all_requested.connect(self._on_unload_all_requested)
+        rp.sig_advance_requested.connect(self._on_advance_requested)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -663,7 +676,7 @@ class MistApp(QMainWindow):
                 self.store.unload_source(source_id)
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self._dialog_parent(), "エラー", str(e))
             return
         dlg.close()
         self._after_load_change(was_empty)
@@ -687,11 +700,11 @@ class MistApp(QMainWindow):
                 self.store.unload_tree(tree_id)
         except ValueError as e:
             dlg.close()
-            QMessageBox.warning(self, "未保存の変更があります", str(e))
+            QMessageBox.warning(self._dialog_parent(), "未保存の変更があります", str(e))
             return
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self._dialog_parent(), "エラー", str(e))
             return
         dlg.close()
         self._after_load_change(was_empty)
@@ -707,7 +720,7 @@ class MistApp(QMainWindow):
         ロードは加算なので、途中で失敗しても既にロードできたものはそのまま残す。
         """
         result = AdjacentLoadDialog.get_selection(
-            self, self.store, kind, ident, self._adjacent_distance)
+            self._dialog_parent(), self.store, kind, ident, self._adjacent_distance)
         if result is None:
             return
         source_ids, tree_ids, self._adjacent_distance = result
@@ -739,7 +752,7 @@ class MistApp(QMainWindow):
 
         self._after_load_change(was_empty)
         if failed:
-            QMessageBox.warning(self, "一部をロードできませんでした", "\n".join(failed))
+            QMessageBox.warning(self._dialog_parent(), "一部をロードできませんでした", "\n".join(failed))
         self.panel.set_status(f"{total - len(failed)} 件をロードしました")
 
     def _on_unload_all_requested(self):
@@ -789,6 +802,25 @@ class MistApp(QMainWindow):
             + (f"（{len(failed)} 件は未保存のため残しました）" if failed else "")
         )
 
+    def _on_advance_requested(self):
+        """プロジェクトパネル見出しの「Advance」から呼ばれる
+        （docs/advance_table_plan.md §4.5）。
+
+        ダイアログはロードを自分では行わず、シグナルで既存のハンドラへ委ねる。
+        直結なので `emit()` が戻った時点でロードと `_after_load_change` は終わっている。
+        """
+        dlg = AdvanceTableDialog(self, self.store)
+        dlg.sig_load_requested.connect(self._on_object_load_requested)
+        dlg.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
+        dlg.exec_()
+
+    def _on_object_load_requested(self, kind: str, ident: int, load: bool):
+        """(kind, ident) を既存のソース／個体のロードハンドラへ振り分ける。"""
+        if kind == "source":
+            self._on_source_load_requested(ident, load)
+        else:
+            self._on_tree_load_requested(ident, load)
+
     def _after_load_change(self, was_empty: bool):
         """ロード/アンロード後の共通処理。
 
@@ -834,7 +866,6 @@ class MistApp(QMainWindow):
         self.right_panel.update_project_sources(
             self.store.source_names,
             self.store.unclassified_percent(),
-            {sid: s.n_points for sid, s in self.store.meta.sources.items()},
             {sid: self.store.is_source_loaded(sid) for sid in self.store.meta.sources},
         )
         loaded_ids = set(self.store.loaded_sources)
@@ -845,6 +876,7 @@ class MistApp(QMainWindow):
             self.store.view_state["source_locked"],
             self.store.view_state["source_visible"],
         )
+        self.right_panel.set_advance_enabled(bool(self.store.meta.sources))
 
     def _refresh_tree_panel(self):
         """右パネルの個体一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。"""

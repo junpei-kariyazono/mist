@@ -39,15 +39,14 @@ from PyQt5.QtWidgets import (
 
 from core.adjacency import AdjacentItem, find_adjacent
 from core.format_utils import format_point_count
+from core.object_table import SOURCE_BYTES_PER_POINT, TREE_BYTES_PER_POINT
 from core.tree_store import TreeStore
 from ui.widgets import _ColorSwatch, _make_separator
 from ui.right_panel import _section_label
 
 
-# メモリ見積もりの係数（docs/data_structure.md §10、TreeStoreのSourcePool/TreePoolのdtype）。
-# 推測ではなく実際のdtypeサイズから: xyz float64=24B, local_id int32=4B, source_id uint16=2B
-_SOURCE_BYTES_PER_POINT = 28  # 未分類点: xyz(24) + local_id(4)
-_TREE_BYTES_PER_POINT = 30    # 個体点  : xyz(24) + source_id(2) + local_id(4)
+# メモリ見積もりの係数は core/object_table.py へ移設した（docs/advance_table_plan.md §4.6。
+# Advanceテーブルも同じ値を使うため、定義はcore/object_table.pyに1つだけ）。
 _MEMORY_WARN_BYTES = 2 * 1024 ** 3  # 2 GBを超えたら赤字（ブロックはしない、計画§3.2）
 
 
@@ -246,14 +245,14 @@ class AdjacentLoadDialog(QDialog):
                 continue
             entry = self._store.meta.sources[sid]
             n_points = entry.n_points - entry.n_assigned
-            total_bytes += n_points * _SOURCE_BYTES_PER_POINT
+            total_bytes += n_points * SOURCE_BYTES_PER_POINT
             total_points += n_points
             n_selected += 1
         for tid, checkbox in self._tree_checkboxes.items():
             if not checkbox.isChecked():
                 continue
             entry = self._store.meta.trees[tid]
-            total_bytes += entry.n_points * _TREE_BYTES_PER_POINT
+            total_bytes += entry.n_points * TREE_BYTES_PER_POINT
             total_points += entry.n_points
             n_selected += 1
 

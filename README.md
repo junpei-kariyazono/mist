@@ -51,12 +51,14 @@ MIST/
 │   │                     # 目録の参照先が実在するかの確認、2世代を超えたゴミ回収
 │   ├── tree_store.py    # 樹木個体・表示状態のデータ管理（メモリ上、未分類/個体の2プール構成）
 │   ├── format_utils.py  # 右パネル向けのGUI非依存な表示ヘルパー
-│   └── adjacency.py     # 隣接ソース・個体の検索（目録のbboxのみ、GUI非依存）
+│   ├── adjacency.py     # 隣接ソース・個体の検索（目録のbboxのみ、GUI非依存）
+│   └── object_table.py  # Advanceテーブルの行データ算出（目録のみ、GUI非依存）
 └── ui/                  # ユーザーインターフェースに関わるコンポーネント
     ├── left_panel.py    # 左サイドパネル（プロジェクト操作・選択・クリップ・高さフィルタ）
     ├── right_panel.py   # 右サイドパネル（プロジェクト一覧・ロード済み一覧）
     ├── export_dialog.py # LASエクスポート対象選択ダイアログ
     ├── adjacent_load_dialog.py # 隣接ソース・個体の一括ロード選択ダイアログ
+    ├── advance_table_dialog.py # ソース・個体の詳細一覧テーブル（プロジェクトパネルのAdvanceボタン）
     ├── widgets.py        # 両パネル共通のUI部品
     └── scene.py         # Vispyを用いた超高速3D点群ビューア（ポリゴン選択）
 ```

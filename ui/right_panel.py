@@ -3,10 +3,10 @@ right_panel.py
 ===============
 右サイドパネル（設計書 §11.1 の2グループ4セクション構成）。
 
-┌─ ▾ プロジェクト ──────────┐   project.json のキャッシュだけで描画する（§11.2）。
-│  Source  (上段)           │   未ロードでも点数・未分類%・個体の点数が出る。
-│  Tree    (下段)           │   操作はロード/アンロード・リネーム（個体行のみ、右クリックの
-│                            │   「名前を変更」からも可）。
+┌─ ▾ プロジェクト ── [Advance] ─┐ project.json のキャッシュだけで描画する（§11.2）。
+│  Source  (上段)           │   未ロードでも未分類%・個体の点数が出る（点数はAdvanceで見る、
+│  Tree    (下段)           │   docs/advance_table_plan.md §4.1）。操作はロード/アンロード・
+│                            │   リネーム（個体行のみ、右クリックの「名前を変更」からも可）。
 ├─ ▾ ロード済み ─────────────┤   いまメモリにあるプールだけを表示する。
 │  Source                   │   eye/lock/色/リネーム/ハイライトはここに集約する。
 │  Tree                     │   Sourceが未分類プール、Treeが個体プールに対応する。
@@ -61,6 +61,8 @@ sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id
 sig_adjacent_load_requested：　隣接ソース・個体もロード要求 (kind, ident)。kindは"source"/"tree"。
                           プロジェクト行／ロード済み行の右クリックから（docs/adjacent_load_plan.md §3.3）
 sig_unload_all_requested：　「ロード済み」下部の「すべてアンロード」ボタン押下（docs/unload_plan.md）
+sig_advance_requested   ：　「プロジェクト」見出し右端の「Advance」ボタン押下
+                          （docs/advance_table_plan.md §4.2）
 
 プロジェクトパネルの行は右クリックした時点でその行を選択状態にする（ファイル管理ソフト同様の見た目のみの
 ハイライトで、ロード済みパネルの左クリックハイライトや3Dビューには連動しない）。別の行を右クリックする
@@ -73,6 +75,8 @@ RightPanel.update_project_trees  ：　プロジェクトパネルのTree一覧�
 RightPanel.update_loaded_sources ：　ロード済みパネルのSource一覧を再構築（ロード済みのみ）
 RightPanel.update_loaded_trees   ：　ロード済みパネルのTree一覧を再構築（ロード済みのみ）
 RightPanel.set_highlight         ：　外部（Identify）からハイライト対象を設定し行背景を同期
+RightPanel.set_advance_enabled   ：　「Advance」ボタンの有効・無効（プロジェクト未オープン時は無効、
+                                    docs/advance_table_plan.md §4.2）
 """
 
 from __future__ import annotations
@@ -116,9 +120,11 @@ def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
 
 class _GroupHeader(_ClickableRow):
     """グループ見出し（「プロジェクト」「ロード済み」）。セクション見出しより一段強調する。
-    左端の三角は展開状態を表し、見出しのどこをクリックしても `clicked` が飛ぶ（§4.3）。"""
+    左端の三角は展開状態を表し、見出しのどこをクリックしても `clicked` が飛ぶ（§4.3）。
+    `right_widget` を渡すと右端に並べる。ボタンは押されてもpressを消費するため、
+    見出しの折り畳みは誤爆しない（docs/advance_table_plan.md §3.1）。"""
 
-    def __init__(self, text: str, expanded: bool = True):
+    def __init__(self, text: str, expanded: bool = True, right_widget: QWidget | None = None):
         super().__init__()          # _ClickableRow が WA_StyledBackground を立てる
         self.setStyleSheet("background-color: #16324a; border-top: 1px solid #4a9eff;")
         self.setCursor(Qt.PointingHandCursor)
@@ -134,6 +140,8 @@ class _GroupHeader(_ClickableRow):
         text_lbl.setStyleSheet("font-weight: bold; color: #4a9eff;")
         h.addWidget(text_lbl)
         h.addStretch()
+        if right_widget is not None:
+            h.addWidget(right_widget)
         self.set_expanded(expanded)
 
     def set_expanded(self, expanded: bool):
@@ -180,6 +188,7 @@ class RightPanel(QWidget):
     sig_tree_load_requested   = pyqtSignal(int, bool)  # (tree_id,   True=ロード/False=アンロード)
     sig_adjacent_load_requested = pyqtSignal(str, int)  # (kind, ident)  kind="source"/"tree"
     sig_unload_all_requested = pyqtSignal()   # 「ロード済み」を全てアンロードする要求
+    sig_advance_requested = pyqtSignal()      # 「プロジェクト」見出しのAdvanceボタン
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -228,7 +237,14 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self._project_header = _GroupHeader("プロジェクト")
+        self._btn_advance = QPushButton("Advance")
+        self._btn_advance.setFixedHeight(18)          # 見出しの高さを変えない（§3.2）
+        self._btn_advance.setFocusPolicy(Qt.NoFocus)  # 「すべてアンロード」と同じ作法
+        self._btn_advance.setEnabled(False)           # プロジェクトを開くまで無効
+        self._btn_advance.setToolTip("ソース・個体の詳細を一覧する")
+        self._btn_advance.setStyleSheet("padding: 0 6px;")
+        self._btn_advance.clicked.connect(self.sig_advance_requested.emit)
+        self._project_header = _GroupHeader("プロジェクト", right_widget=self._btn_advance)
         self._project_header.clicked.connect(self._toggle_project_group)
         v.addWidget(self._project_header)
 
@@ -332,10 +348,11 @@ class RightPanel(QWidget):
         return container
 
     def update_project_sources(self, source_names: dict[int, str], unclassified_pct: dict[int, float],
-                                n_points: dict[int, int], source_loaded: dict[int, bool]):
+                                source_loaded: dict[int, bool]):
         """プロジェクトパネルのSource一覧を再構築する。project.jsonのキャッシュのみで描画する
-        （プールは読まない）ため、未ロードでも点数・未分類%が出る。"""
-        self._last_project_source_args = (source_names, unclassified_pct, n_points, source_loaded)
+        （プールは読まない）ため、未ロードでも未分類%が出る。点数はAdvanceテーブルで見る
+        （docs/advance_table_plan.md §4.1）。"""
+        self._last_project_source_args = (source_names, unclassified_pct, source_loaded)
         _clear_layout(self._project_source_layout)
         self._project_source_rows = {}
         if self._source_sort_field == "metric":
@@ -351,9 +368,8 @@ class RightPanel(QWidget):
             loaded = source_loaded.get(source_id, False)
             pct = unclassified_pct.get(source_id, 0)
             pct_text = "Done" if pct == 0 else f"{pct:.1f}%"
-            count_text = format_point_count(n_points.get(source_id, 0))
             label = QLabel(display_name)
-            row = _make_project_row(loaded, label, display_name, [count_text, pct_text])
+            row = _make_project_row(loaded, label, display_name, [pct_text])
             row.setContextMenuPolicy(Qt.CustomContextMenu)
             row.customContextMenuRequested.connect(
                 lambda pos, sid=source_id, r=row: self._on_project_row_context_menu(
@@ -716,6 +732,10 @@ class RightPanel(QWidget):
     def _refresh_row_styles(self):
         self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
         self._apply_row_highlight(self._loaded_tree_rows, self._highlighted_tree_id)
+
+    def set_advance_enabled(self, enabled: bool):
+        """Advanceボタンの有効・無効（プロジェクト未オープン時は無効、§4.5）。"""
+        self._btn_advance.setEnabled(enabled)
 
     def _on_loaded_row_context_menu(self, row: QWidget, pos, is_source: bool, obj_id: int):
         """ロード済みパネルの行を右クリックしたときのメニュー。
