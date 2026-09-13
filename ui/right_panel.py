@@ -3,18 +3,23 @@ right_panel.py
 ===============
 右サイドパネル（設計書 §11.1 の2グループ4セクション構成）。
 
-┌─ プロジェクト ────────────┐   project.json のキャッシュだけで描画する（§11.2）。
+┌─ ▾ プロジェクト ──────────┐   project.json のキャッシュだけで描画する（§11.2）。
 │  Source  (上段)           │   未ロードでも点数・未分類%・個体の点数が出る。
 │  Tree    (下段)           │   操作はロード/アンロード・リネーム（個体行のみ、右クリックの
 │                            │   「名前を変更」からも可）。
-├─ ロード済み ──────────────┤   いまメモリにあるプールだけを表示する。
+├─ ▾ ロード済み ─────────────┤   いまメモリにあるプールだけを表示する。
 │  Source                   │   eye/lock/色/リネーム/ハイライトはここに集約する。
 │  Tree                     │   Sourceが未分類プール、Treeが個体プールに対応する。
 │  [すべてアンロード]        │   行の右クリックでもアンロードできる（隣接ロードも同じメニューから）。
 └───────────────────────────┘
 
 2グループはQSplitter(縦)で、各グループ内のSource/Treeも従来どおりQSplitter(縦)で
-区切る（現行のQSplitter構成を継続、§11.1）。
+区切る（現行のQSplitter構成を継続、§11.1）。各グループの見出し（`▾`/`▸`）はクリックで
+折り畳み・展開できる（docs/panel_collapse_plan.md）。折り畳み状態はアプリ再起動で保存されない。
+両方を折り畳んだ場合は見出し2本が上端に固定され、残りの空白は下に集まる
+（`_setup_ui`末尾の`addStretch()`が担う。QSplitterは子のmaximumHeightを自身の実効
+maximumHeightにも伝播するため、`outer`自体が見出し2本ぶんまで縮み、吸収先が無いと
+Qtのボックスレイアウトが中央に配置してしまう、docs/panel_collapse_plan.md §10）。
 
 点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Import LASの下）にある。
 
@@ -30,6 +35,11 @@ RightPanel._make_loaded_source_section ：　ロード済みパネルのSource�
 RightPanel._make_loaded_tree_section   ：　ロード済みパネルのTreeセクション作成
 RightPanel._on_loaded_row_context_menu ：　ロード済みパネルの行の右クリックメニュー（アンロード/隣接ロード）
 RightPanel._update_unload_all_enabled  ：　ロード済みが0件なら「すべてアンロード」ボタンを無効化
+RightPanel._toggle_project_group    ：　「プロジェクト」グループの展開/折り畳み
+RightPanel._toggle_loaded_group     ：　「ロード済み」グループの展開/折り畳み
+RightPanel._set_group_expanded      ：　グループ本体の表示切替と外側QSplitterの配分復元
+                                      （両方折り畳み時の上端固定は_setup_ui末尾の
+                                      addStretch()が担う、docs/panel_collapse_plan.md §10）
 
 [シグナル]
 sig_source_visibility   ：　（ロード済み）ソースの表示/非表示切り替え (source_id, visible)
@@ -72,7 +82,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea,
-    QSplitter, QFrame, QMenu, QPushButton,
+    QSplitter, QFrame, QMenu, QPushButton, QWIDGETSIZE_MAX,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
@@ -104,17 +114,30 @@ def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
     return container
 
 
-def _group_label(text: str) -> QWidget:
-    """グループ見出し（「プロジェクト」「ロード済み」）。セクション見出しより一段強調する。"""
-    container = QWidget()
-    container.setStyleSheet("background-color: #16324a; border-top: 1px solid #4a9eff;")
-    h = QHBoxLayout(container)
-    h.setContentsMargins(6, 5, 6, 5)
-    text_lbl = QLabel(text)
-    text_lbl.setStyleSheet("font-weight: bold; color: #4a9eff;")
-    h.addWidget(text_lbl)
-    h.addStretch()
-    return container
+class _GroupHeader(_ClickableRow):
+    """グループ見出し（「プロジェクト」「ロード済み」）。セクション見出しより一段強調する。
+    左端の三角は展開状態を表し、見出しのどこをクリックしても `clicked` が飛ぶ（§4.3）。"""
+
+    def __init__(self, text: str, expanded: bool = True):
+        super().__init__()          # _ClickableRow が WA_StyledBackground を立てる
+        self.setStyleSheet("background-color: #16324a; border-top: 1px solid #4a9eff;")
+        self.setCursor(Qt.PointingHandCursor)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(6, 5, 6, 5)
+        h.setSpacing(4)
+        self._arrow = QLabel()
+        self._arrow.setFixedWidth(12)          # ▾ と ▸ で字幅が違うのでタイトルが動かないよう固定
+        self._arrow.setAlignment(Qt.AlignCenter)
+        self._arrow.setStyleSheet("color: #4a9eff;")
+        h.addWidget(self._arrow)
+        text_lbl = QLabel(text)
+        text_lbl.setStyleSheet("font-weight: bold; color: #4a9eff;")
+        h.addWidget(text_lbl)
+        h.addStretch()
+        self.set_expanded(expanded)
+
+    def set_expanded(self, expanded: bool):
+        self._arrow.setText("▾" if expanded else "▸")
 
 
 def _make_project_row(loaded: bool, label: QWidget, name: str, extra_texts: list[str]) -> QWidget:
@@ -164,6 +187,7 @@ class RightPanel(QWidget):
         self.setMaximumWidth(500)
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
+        self._outer_sizes_before_collapse: list[int] | None = None
 
         # プロジェクトパネル
         self._project_source_rows: dict[int, QWidget] = {}
@@ -191,6 +215,9 @@ class RightPanel(QWidget):
         outer.addWidget(self._make_loaded_group())
         outer.setSizes([400, 400])
         layout.addWidget(outer, stretch=1)
+        layout.addStretch()          # 両方折り畳み時、outerの実効maximumHeightが
+                                      # 縮んだ分の余白を下に逃がす（§10）
+        self._outer_splitter = outer
 
     # ──────────────────────────────────────
     # プロジェクトパネル（§11.2）
@@ -201,13 +228,23 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        v.addWidget(_group_label("プロジェクト"))
+        self._project_header = _GroupHeader("プロジェクト")
+        self._project_header.clicked.connect(self._toggle_project_group)
+        v.addWidget(self._project_header)
 
+        body = QWidget()
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(0)
         inner = QSplitter(Qt.Vertical)
         inner.addWidget(self._make_project_source_section())
         inner.addWidget(self._make_project_tree_section())
         inner.setSizes([200, 200])
-        v.addWidget(inner, stretch=1)
+        bv.addWidget(inner, stretch=1)
+        v.addWidget(body, stretch=1)
+
+        self._project_group = container
+        self._project_body = body
         return container
 
     def _make_project_source_section(self) -> QWidget:
@@ -427,13 +464,19 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        v.addWidget(_group_label("ロード済み"))
+        self._loaded_header = _GroupHeader("ロード済み")
+        self._loaded_header.clicked.connect(self._toggle_loaded_group)
+        v.addWidget(self._loaded_header)
 
+        body = QWidget()
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(0)
         inner = QSplitter(Qt.Vertical)
         inner.addWidget(self._make_loaded_source_section())
         inner.addWidget(self._make_loaded_tree_section())
         inner.setSizes([200, 200])
-        v.addWidget(inner, stretch=1)
+        bv.addWidget(inner, stretch=1)
 
         btn_row = QWidget()
         btn_layout = QHBoxLayout(btn_row)
@@ -443,8 +486,44 @@ class RightPanel(QWidget):
         self._btn_unload_all.setEnabled(False)
         self._btn_unload_all.clicked.connect(self.sig_unload_all_requested.emit)
         btn_layout.addWidget(self._btn_unload_all)
-        v.addWidget(btn_row)
+        bv.addWidget(btn_row)
+        v.addWidget(body, stretch=1)
+
+        self._loaded_group = container
+        self._loaded_body = body
         return container
+
+    def _toggle_project_group(self):
+        self._set_group_expanded("project", not self._project_body.isVisible())
+
+    def _toggle_loaded_group(self):
+        self._set_group_expanded("loaded", not self._loaded_body.isVisible())
+
+    def _set_group_expanded(self, which: str, expanded: bool):
+        """グループの本体を出し入れする。QSplitterは子を隠しただけでは縮まないので、
+        コンテナのmaximumHeightを見出しの高さに固定するのがセット（§3）。"""
+        if which == "project":
+            container, body, header = (self._project_group, self._project_body,
+                                       self._project_header)
+        else:
+            container, body, header = (self._loaded_group, self._loaded_body,
+                                       self._loaded_header)
+        if body.isVisible() == expanded:
+            return
+
+        # 全展開から崩れる瞬間の配分を控える（両方折り畳むとQSplitterが忘れるため、§3）
+        if self._project_body.isVisible() and self._loaded_body.isVisible():
+            self._outer_sizes_before_collapse = self._outer_splitter.sizes()
+
+        body.setVisible(expanded)
+        header.set_expanded(expanded)
+        container.setMaximumHeight(
+            QWIDGETSIZE_MAX if expanded else header.sizeHint().height())
+
+        if (self._project_body.isVisible() and self._loaded_body.isVisible()
+                and self._outer_sizes_before_collapse is not None):
+            self._outer_splitter.setSizes(self._outer_sizes_before_collapse)
+            self._outer_sizes_before_collapse = None
 
     def _update_unload_all_enabled(self):
         self._btn_unload_all.setEnabled(

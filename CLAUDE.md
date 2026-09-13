@@ -115,6 +115,17 @@ ui/
              `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
              sentinel, so `MistApp` no longer needs its own `sid >= 1` decode (docs
              implementation_plan.md carryover note).
+             Both groups' headers (`_GroupHeader`) are a clickable row with a `▾`/`▸` triangle on
+             the left; clicking anywhere on the header toggles that group's body (the inner
+             QSplitter, and for ロード済み the "すべてアンロード" button too) in and out. Collapsing
+             fixes the container's `maximumHeight` to the header's height so the outer QSplitter
+             actually shrinks (`_set_group_expanded`, docs/panel_collapse_plan.md); expanding clears
+             it back to `QWIDGETSIZE_MAX`. Collapse state is not persisted. A trailing
+             `layout.addStretch()` in `_setup_ui` (after `outer`) is required for the "both
+             collapsed" case: `QSplitter` propagates its children's `maximumHeight` into its own,
+             so `outer` itself shrinks once both groups are capped, and without a stretch=0 sink
+             after it, Qt's box layout centers the now-tiny splitter in the panel instead of
+             pinning it to the top (docs/panel_collapse_plan.md §10).
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_status_dot, _stretch_name_label, _load_icon, _load_svg_icon, _make_list_row,
              _clear_layout, _make_separator, _ClickableLabel, _ClickableRow, _InlineEditLabel)
