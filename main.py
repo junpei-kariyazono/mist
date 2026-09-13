@@ -41,6 +41,10 @@ MistApp._on_unload_all_requested：　ロード済みを全てアンロード（
 MistApp._on_advance_requested ：　Advanceテーブルを開く（docs/advance_table_plan.md）
 MistApp._on_object_load_requested：　(kind, ident) をソース／個体のロードへ振り分ける
                           （Advanceテーブルからのロード要求、docs/advance_table_plan.md §4.5）
+MistApp._on_loaded_advance_requested：　ロード済みAdvanceテーブルを開く
+                          （docs/loaded_advance_table_plan.md）
+MistApp._on_object_visibility_requested：　(kind, ident) を表示切替へ振り分けパネルも同期
+                          （ロード済みAdvanceテーブルからの表示切替要求、同 §4.4）
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
@@ -99,6 +103,8 @@ from ui.right_panel import RightPanel
 from ui.export_dialog import ExportSelectionDialog
 from ui.adjacent_load_dialog import AdjacentLoadDialog
 from ui.advance_table_dialog import AdvanceTableDialog
+from ui.loaded_table_dialog import LoadedTableDialog
+from core.object_table import build_loaded_rows
 from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
 
@@ -249,6 +255,7 @@ class MistApp(QMainWindow):
         rp.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
         rp.sig_unload_all_requested.connect(self._on_unload_all_requested)
         rp.sig_advance_requested.connect(self._on_advance_requested)
+        rp.sig_loaded_advance_requested.connect(self._on_loaded_advance_requested)
 
     # ──────────────────────────────────────
     # プロジェクト読み込み・LASインポート
@@ -820,6 +827,44 @@ class MistApp(QMainWindow):
             self._on_source_load_requested(ident, load)
         else:
             self._on_tree_load_requested(ident, load)
+
+    def _on_loaded_advance_requested(self):
+        """ロード済みパネル見出しの「Advance」から呼ばれる
+        （docs/loaded_advance_table_plan.md §4.4）。
+
+        行の算出はプールのmin/maxなので500万点で約230ms要る（同 §3.2）。
+        テーブルを開く前にbusyを出し、組み終えてから閉じる。
+        """
+        busy = self._show_busy("集計中...")
+        try:
+            source_rows = build_loaded_rows(
+                {sid: pool.xyz for sid, pool in self.store.loaded_sources.items()},
+                self.store.source_names)
+            tree_rows = build_loaded_rows(
+                {tid: pool.xyz for tid, pool in self.store.loaded_trees.items()},
+                self.store.tree_names)
+        finally:
+            busy.close()
+
+        dlg = LoadedTableDialog(self, source_rows, tree_rows,
+                                 self.store.view_state["source_visible"],
+                                 self.store.view_state["tree_visible"])
+        dlg.sig_visibility_requested.connect(self._on_object_visibility_requested)
+        dlg.exec_()
+
+    def _on_object_visibility_requested(self, kind: str, ident: int, visible: bool):
+        """(kind, ident) を既存の表示切替ハンドラへ振り分け、パネルのeyeも合わせる。
+
+        パネル自身のeyeから来る経路（_on_source_visibility）はパネルを作り直さないが、
+        テーブルから来た場合はパネルの行のeyeが古いままになるため、ここだけ再構築する
+        （ヘッダの全表示eyeと同じ事情、docs/loaded_advance_table_plan.md §2.2）。
+        """
+        if kind == "source":
+            self._on_source_visibility(ident, visible)
+            self._refresh_source_panel()
+        else:
+            self._on_tree_visibility(ident, visible)
+            self._refresh_tree_panel()
 
     def _after_load_change(self, was_empty: bool):
         """ロード/アンロード後の共通処理。

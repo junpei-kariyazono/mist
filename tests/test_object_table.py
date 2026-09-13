@@ -1,18 +1,23 @@
 """
 test_object_table.py
 =====================
-core/object_table.py（docs/advance_table_plan.md §4.9）のテスト。
+core/object_table.py（docs/advance_table_plan.md §4.9、docs/loaded_advance_table_plan.md
+§4.8）のテスト。
 
-`ps.Catalog` / `ps.SourceEntry` / `ps.TreeEntry` を手で組んで純関数を叩く。
-`tests/test_adjacency.py` と同じ作り。ディスクも `TreeStore` も使わない。
+目録系（`build_source_rows` / `build_tree_rows`）は `ps.Catalog` / `ps.SourceEntry` /
+`ps.TreeEntry` を手で組んで叩く（`tests/test_adjacency.py` と同じ作り）。プール系
+（`build_loaded_rows`）は小さな `np.ndarray` を手で組んで叩く。ディスクも `TreeStore`
+も使わない。
 """
 
 from __future__ import annotations
 
+import numpy as np
+
 from core import project_store as ps
 from core.object_table import (
     SOURCE_BYTES_PER_POINT, TREE_BYTES_PER_POINT,
-    build_source_rows, build_tree_rows,
+    build_source_rows, build_tree_rows, build_loaded_rows,
 )
 
 
@@ -185,3 +190,69 @@ def test_empty_catalog_returns_empty_lists():
     cat = _cat()
     assert build_source_rows(cat) == []
     assert build_tree_rows(cat) == []
+
+
+# ──────────────────────────────────────
+# build_loaded_rows（docs/loaded_advance_table_plan.md §4.8）
+# ──────────────────────────────────────
+
+# 1. ident昇順で返り、件数が入力どおり
+def test_build_loaded_rows_sorted_by_ident():
+    pool_xyz = {
+        3: np.array([[0.0, 0.0, 0.0]]),
+        1: np.array([[0.0, 0.0, 0.0]]),
+        2: np.array([[0.0, 0.0, 0.0]]),
+    }
+    names = {1: "a.las", 2: "b.las", 3: "c.las"}
+    rows = build_loaded_rows(pool_xyz, names)
+    assert [r.ident for r in rows] == [1, 2, 3]
+    assert len(rows) == 3
+
+
+# 2. n_pointsがlen(xyz)
+def test_n_points_is_len_of_xyz():
+    xyz = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]])
+    rows = build_loaded_rows({1: xyz}, {1: "a.las"})
+    assert rows[0].n_points == 3
+
+
+# 3. size_*/center_*がmin/maxどおり（3点から辺長と中心を手計算で検証）
+def test_size_and_center_from_min_max():
+    xyz = np.array([
+        [0.0, 0.0, 0.0],
+        [10.0, 20.0, 5.0],
+        [4.0, 8.0, 2.0],
+    ])
+    rows = build_loaded_rows({1: xyz}, {1: "a.las"})
+    row = rows[0]
+    assert row.size_x == 10.0
+    assert row.size_y == 20.0
+    assert row.size_z == 5.0
+    assert row.center_x == 5.0
+    assert row.center_y == 10.0
+
+
+# 4. 0点のプール（np.empty((0,3))）でサイズ・中心が全部0.0、例外が出ない
+def test_zero_point_pool_gives_zero_size_and_center():
+    rows = build_loaded_rows({1: np.empty((0, 3))}, {1: "a.las"})
+    row = rows[0]
+    assert row.n_points == 0
+    assert row.size_x == row.size_y == row.size_z == 0.0
+    assert row.center_x == row.center_y == 0.0
+
+
+# 5. namesに無いidentが#<ident>になる
+def test_missing_name_falls_back_to_hash_ident():
+    rows = build_loaded_rows({7: np.array([[0.0, 0.0, 0.0]])}, {})
+    assert rows[0].name == "#7"
+
+
+# 6. 空のdictで空リストが返る
+def test_empty_pool_dict_returns_empty_list():
+    assert build_loaded_rows({}, {}) == []
+
+
+# 7. 名前はそのまま保持される（拡張子を落とさない。stemにするのはui側）
+def test_name_kept_as_is_extension_not_stripped():
+    rows = build_loaded_rows({1: np.array([[0.0, 0.0, 0.0]])}, {1: "a.las"})
+    assert rows[0].name == "a.las"

@@ -70,7 +70,10 @@ core/
                   included here since they're TreeStore memory state, not catalog state. Also
                   holds SOURCE_BYTES_PER_POINT/TREE_BYTES_PER_POINT (moved from
                   ui/adjacent_load_dialog.py so both callers share one definition). No Qt import,
-                  covered by the pytest suite alongside the rest of core/.
+                  covered by the pytest suite alongside the rest of core/. Also holds `LoadedRow` /
+                  `build_loaded_rows`, which measure the in-memory pools (点数 and bbox) instead
+                  of reading the catalog — same no-Qt, no-`.npy` property, different source of
+                  truth (ui/loaded_table_dialog.py, docs/loaded_advance_table_plan.md).
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
@@ -127,7 +130,12 @@ ui/
                customization"). Below the Source/Tree splitter sits a **"すべてアンロード"** button
                (`sig_unload_all_requested`, disabled when nothing is loaded — `RightPanel` judges
                this from its own row-dict sizes, no new count-passing API from `main.py`) — see
-               "Lazy loading" below for what pressing it does. The LAS export button lives in
+               "Lazy loading" below for what pressing it does. The ロード済み group's header also
+               carries its own fixed-height (18px) **"Advance"** button
+               (`sig_loaded_advance_requested`), sharing the same enabled/disabled condition as
+               "すべてアンロード" (`_update_loaded_buttons_enabled`, renamed from
+               `_update_unload_all_enabled` since it now judges both buttons) — see
+               "loaded_table_dialog.py" below. The LAS export button lives in
                `LeftPanel`, not here (see "Export").
              Highlight signals (`sig_source_highlighted` / `sig_tree_highlighted`) carry
              `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
@@ -198,6 +206,28 @@ ui/
              have already happened; `_refresh_states` then only repaints the ●/未保存 columns
              and the ロード/アンロード button text for every row — it never rebuilds rows, so
              sort order and scroll position survive a load/unload done from inside the dialog.
+  loaded_table_dialog.py - LoadedTableDialog: modal dialog (shown from the ロード済み group
+             header's "Advance" button, docs/loaded_advance_table_plan.md), listing the
+             currently-loaded sources/individuals in two `QTabWidget` tabs. Row data comes from
+             `core.object_table.build_loaded_rows`, which measures `TreeStore.loaded_sources`/
+             `loaded_trees`' `xyz` directly (never the catalog's cached bbox, never a `.npy`
+             read), so an unsaved edit (e.g. a fresh `create_tree`) shows up immediately while
+             the same object's row in `advance_table_dialog.py` still shows the last-saved
+             catalog values — that divergence is deliberate, a visible cue that a save is
+             pending (§1.1). The constructor takes no `TreeStore`, only pre-computed
+             `LoadedRow` lists and a copy of the visibility dicts — `MistApp.
+             _on_loaded_advance_requested` builds them inside a `_show_busy("集計中...")` since
+             measuring several loaded pools' min/max can approach a second. Columns are
+             `["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y"]` — narrower than
+             `advance_table_dialog.py`'s, since loading/unloading/locking/color are out of
+             scope here (§5 of the plan); `_NumItem`/`_TABLE_STYLE` are imported from
+             `ui.advance_table_dialog`, not redefined. The only row action is an
+             `ui.widgets._EyeToggle` cell (closures bound by `source_id`/`tree_id`, not row
+             index, since sorting moves rows). Toggling it never flips visibility itself — it
+             emits `sig_visibility_requested(kind, ident, visible)`, which `MistApp.
+             _on_object_visibility_requested` routes to the existing `_on_source_visibility`/
+             `_on_tree_visibility` (left unmodified) and then, unlike those handlers' own
+             callers, rebuilds the right panel so its eye toggles stay in sync with the table.
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and

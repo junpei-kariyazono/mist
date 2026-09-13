@@ -7,11 +7,13 @@ right_panel.py
 │  Source  (上段)           │   未ロードでも未分類%・個体の点数が出る（点数はAdvanceで見る、
 │  Tree    (下段)           │   docs/advance_table_plan.md §4.1）。操作はロード/アンロード・
 │                            │   リネーム（個体行のみ、右クリックの「名前を変更」からも可）。
-├─ ▾ ロード済み ─────────────┤   いまメモリにあるプールだけを表示する。
+├─ ▾ ロード済み ── [Advance] ─┤   いまメモリにあるプールだけを表示する。
 │  Source                   │   eye/lock/色/リネーム/ハイライトはここに集約する。
 │  Tree                     │   Sourceが未分類プール、Treeが個体プールに対応する。
 │  [すべてアンロード]        │   行の右クリックでもアンロードできる（隣接ロードも同じメニューから）。
-└───────────────────────────┘
+└───────────────────────────┘   見出しの`Advance`はいまロードされているプールの実測値
+                                 （点数・bboxの寸法と中心）を一覧するテーブルを開く
+                                 （docs/loaded_advance_table_plan.md）。
 
 2グループはQSplitter(縦)で、各グループ内のSource/Treeも従来どおりQSplitter(縦)で
 区切る（現行のQSplitter構成を継続、§11.1）。各グループの見出し（`▾`/`▸`）はクリックで
@@ -34,7 +36,8 @@ RightPanel._make_loaded_group      ：　「ロード済み」グループ（Sou
 RightPanel._make_loaded_source_section ：　ロード済みパネルのSourceセクション作成
 RightPanel._make_loaded_tree_section   ：　ロード済みパネルのTreeセクション作成
 RightPanel._on_loaded_row_context_menu ：　ロード済みパネルの行の右クリックメニュー（アンロード/隣接ロード）
-RightPanel._update_unload_all_enabled  ：　ロード済みが0件なら「すべてアンロード」ボタンを無効化
+RightPanel._update_loaded_buttons_enabled：　ロード済みが0件なら「すべてアンロード」と見出しの
+                                      「Advance」をまとめて無効化（docs/loaded_advance_table_plan.md §4.2）
 RightPanel._toggle_project_group    ：　「プロジェクト」グループの展開/折り畳み
 RightPanel._toggle_loaded_group     ：　「ロード済み」グループの展開/折り畳み
 RightPanel._set_group_expanded      ：　グループ本体の表示切替と外側QSplitterの配分復元
@@ -63,6 +66,8 @@ sig_adjacent_load_requested：　隣接ソース・個体もロード要求 (kin
 sig_unload_all_requested：　「ロード済み」下部の「すべてアンロード」ボタン押下（docs/unload_plan.md）
 sig_advance_requested   ：　「プロジェクト」見出し右端の「Advance」ボタン押下
                           （docs/advance_table_plan.md §4.2）
+sig_loaded_advance_requested：　「ロード済み」見出し右端の「Advance」ボタン押下
+                          （docs/loaded_advance_table_plan.md §4.2）
 
 プロジェクトパネルの行は右クリックした時点でその行を選択状態にする（ファイル管理ソフト同様の見た目のみの
 ハイライトで、ロード済みパネルの左クリックハイライトや3Dビューには連動しない）。別の行を右クリックする
@@ -189,6 +194,7 @@ class RightPanel(QWidget):
     sig_adjacent_load_requested = pyqtSignal(str, int)  # (kind, ident)  kind="source"/"tree"
     sig_unload_all_requested = pyqtSignal()   # 「ロード済み」を全てアンロードする要求
     sig_advance_requested = pyqtSignal()      # 「プロジェクト」見出しのAdvanceボタン
+    sig_loaded_advance_requested = pyqtSignal()  # 「ロード済み」見出しのAdvanceボタン
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -480,7 +486,15 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self._loaded_header = _GroupHeader("ロード済み")
+        self._btn_loaded_advance = QPushButton("Advance")
+        self._btn_loaded_advance.setFixedHeight(18)          # 見出しの高さを変えない（§3.1）
+        self._btn_loaded_advance.setFocusPolicy(Qt.NoFocus)
+        self._btn_loaded_advance.setEnabled(False)           # ロード済み0件では無効
+        self._btn_loaded_advance.setToolTip("ロード済みのソース・個体の実測値を一覧する")
+        self._btn_loaded_advance.setStyleSheet("padding: 0 6px;")
+        self._btn_loaded_advance.clicked.connect(self.sig_loaded_advance_requested.emit)
+        self._loaded_header = _GroupHeader("ロード済み",
+                                            right_widget=self._btn_loaded_advance)
         self._loaded_header.clicked.connect(self._toggle_loaded_group)
         v.addWidget(self._loaded_header)
 
@@ -541,9 +555,12 @@ class RightPanel(QWidget):
             self._outer_splitter.setSizes(self._outer_sizes_before_collapse)
             self._outer_sizes_before_collapse = None
 
-    def _update_unload_all_enabled(self):
-        self._btn_unload_all.setEnabled(
-            bool(self._loaded_source_rows) or bool(self._loaded_tree_rows))
+    def _update_loaded_buttons_enabled(self):
+        """ロード済みが0件なら下部の「すべてアンロード」と見出しの「Advance」を無効化する。
+        どちらも有効条件が同じなので1箇所にまとめる（docs/loaded_advance_table_plan.md §4.2）。"""
+        enabled = bool(self._loaded_source_rows) or bool(self._loaded_tree_rows)
+        self._btn_unload_all.setEnabled(enabled)
+        self._btn_loaded_advance.setEnabled(enabled)
 
     def _make_loaded_source_section(self) -> QWidget:
         container = QWidget()
@@ -660,7 +677,7 @@ class RightPanel(QWidget):
             self._loaded_source_layout.addWidget(row)
         self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
         self._loaded_source_layout.addStretch()
-        self._update_unload_all_enabled()
+        self._update_loaded_buttons_enabled()
 
     def update_loaded_trees(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
                              tree_locked: dict[int, bool], tree_visible: dict[int, bool] | None = None):
@@ -697,7 +714,7 @@ class RightPanel(QWidget):
             self._loaded_tree_layout.addWidget(row)
         self._apply_row_highlight(self._loaded_tree_rows, self._highlighted_tree_id)
         self._loaded_tree_layout.addStretch()
-        self._update_unload_all_enabled()
+        self._update_loaded_buttons_enabled()
 
     def _on_source_name_clicked(self, sid: int):
         if self._highlighted_source_id == sid:

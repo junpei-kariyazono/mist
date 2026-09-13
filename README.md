@@ -59,6 +59,7 @@ MIST/
     ├── export_dialog.py # LASエクスポート対象選択ダイアログ
     ├── adjacent_load_dialog.py # 隣接ソース・個体の一括ロード選択ダイアログ
     ├── advance_table_dialog.py # ソース・個体の詳細一覧テーブル（プロジェクトパネルのAdvanceボタン）
+    ├── loaded_table_dialog.py # ロード済みプールの実測一覧テーブル（ロード済みパネルのAdvanceボタン）
     ├── widgets.py        # 両パネル共通のUI部品
     └── scene.py         # Vispyを用いた超高速3D点群ビューア（ポリゴン選択）
 ```
