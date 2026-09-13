@@ -45,6 +45,8 @@ MistApp._on_loaded_advance_requested：　ロード済みAdvanceテーブルを�
                           （docs/loaded_advance_table_plan.md）
 MistApp._on_object_visibility_requested：　(kind, ident) を表示切替へ振り分けパネルも同期
                           （ロード済みAdvanceテーブルからの表示切替要求、同 §4.4）
+MistApp._compute_c2c_distances：　ロード済みAdvanceテーブルのC2C（点群間距離）を計算。
+                          10%ストライド間引きしてから計算する（docs/c2c_distance_plan.md §5.4/§12）
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
@@ -105,6 +107,7 @@ from ui.adjacent_load_dialog import AdjacentLoadDialog
 from ui.advance_table_dialog import AdvanceTableDialog
 from ui.loaded_table_dialog import LoadedTableDialog
 from core.object_table import build_loaded_rows
+from core.cloud_distance import min_distance_to_many, DEFAULT_DOWNSAMPLE_STEP
 from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
 
@@ -848,9 +851,42 @@ class MistApp(QMainWindow):
 
         dlg = LoadedTableDialog(self, source_rows, tree_rows,
                                  self.store.view_state["source_visible"],
-                                 self.store.view_state["tree_visible"])
+                                 self.store.view_state["tree_visible"],
+                                 distance_fn=self._compute_c2c_distances)
         dlg.sig_visibility_requested.connect(self._on_object_visibility_requested)
         dlg.exec_()
+
+    def _compute_c2c_distances(self, kind: str, ident: int) -> dict[tuple[str, int], float | None]:
+        """ロード済みAdvanceテーブルのC2C計算（docs/c2c_distance_plan.md §5.4）。
+
+        シグナルではなくコールバックで呼ばれる（返り値が要るため、計画§6）。
+        モーダルの上に busy を重ねるのは `_dialog_parent()` が面倒を見る（§2.3）。
+        `DEFAULT_DOWNSAMPLE_STEP`（10 ≒ 約10%）でストライド間引きしてから計算する —
+        数百万点の点群だとKD木構築・箱マスクが実機で数秒かかることが分かったための
+        高速化フォローアップ（計画§12。間引きは点群の部分集合を作るだけなので、
+        返る距離は真の最短距離以上にしかならない）。
+        """
+        target = (self.store.loaded_sources[ident].xyz if kind == "source"
+                  else self.store.loaded_trees[ident].xyz)
+
+        others: dict[tuple[str, int], np.ndarray] = {}
+        for sid, pool in self.store.loaded_sources.items():
+            if not (kind == "source" and sid == ident):
+                others[("source", sid)] = pool.xyz
+        for tid, pool in self.store.loaded_trees.items():
+            if not (kind == "tree" and tid == ident):
+                others[("tree", tid)] = pool.xyz
+
+        total = len(others)
+        busy = self._show_busy(f"点群間距離を計算中... (0/{total})")   # KD木構築の前に出す（§3.6）
+        try:
+            def on_progress(done: int, tot: int):
+                busy.setLabelText(f"点群間距離を計算中... ({done}/{tot})")
+                QApplication.processEvents()
+            return min_distance_to_many(target, others, on_progress=on_progress,
+                                         step=DEFAULT_DOWNSAMPLE_STEP)
+        finally:
+            busy.close()
 
     def _on_object_visibility_requested(self, kind: str, ident: int, visible: bool):
         """(kind, ident) を既存の表示切替ハンドラへ振り分け、パネルのeyeも合わせる。

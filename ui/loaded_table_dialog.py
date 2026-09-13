@@ -21,22 +21,39 @@ loaded_table_dialog.py
 で、クロージャは行番号ではなく `source_id` / `tree_id` で束縛する（ソートで行が動く
 ため、§3.5）。
 
+タブと要約ラベルの間には C2C（点群間距離）の帯がある（`distance_fn` が渡されたときのみ、
+docs/c2c_distance_plan.md §5.3）。対象を選んで「計算」を押すと `distance_fn(kind, ident)`
+を呼び、返ってきた `{(kind, ident): float | None}` を `距離(m)` 列へ書き込んで両タブを
+昇順に並べ替える。計算そのものはここでは行わない（コンストラクタで受け取った
+コールバックに委ねるだけ、計画§6）。`TreeStore` は今回も受け取らない — 可変状態を
+持ち込まず、`distance_fn` という「渡すと数値の dict が返る関数」だけを持つ。
+実際の`distance_fn`（`MistApp._compute_c2c_distances`）は大きい点群を約10%に
+ストライド間引きしてから計算する（計画§12）。このダイアログは間引きの有無を意識しない —
+「計算」ボタンのツールチップで固定文言として案内するのみで、`distance_fn`の戻り値の
+形は変えていない。
+
 関数一覧：
 ──────────────────────────────────────
-LoadedTableDialog._build_tab        ：　Source/Tree共通のテーブルを1本構築する
-LoadedTableDialog._make_eye_cell    ：　行左端のeyeセルを作る（クロージャはidentで束縛）
-LoadedTableDialog._on_eye_toggled   ：　eye押下時、表示フラグの写しを更新しシグナルを出す
-LoadedTableDialog._update_summary   ：　下部の要約ラベル（件数・表示数・点数・実メモリ）を更新する
+LoadedTableDialog._build_tab         ：　Source/Tree共通のテーブルを1本構築する
+LoadedTableDialog._make_eye_cell     ：　行左端のeyeセルを作る（クロージャはidentで束縛）
+LoadedTableDialog._on_eye_toggled    ：　eye押下時、表示フラグの写しを更新しシグナルを出す
+LoadedTableDialog._update_summary    ：　下部の要約ラベル（件数・表示数・点数・実メモリ）を更新する
+LoadedTableDialog._make_c2c_bar      ：　下部のC2C帯（対象コンボ・計算ボタン・状態ラベル）を作る
+                          （docs/c2c_distance_plan.md §5.3）
+LoadedTableDialog._on_c2c_clicked    ：　計算ボタン押下。distance_fnを呼び結果を両タブへ書き込む
+LoadedTableDialog._apply_c2c_results ：　距離列を書き替えて昇順に並べ替える（IDはUserRoleから引く）
 """
 
 from __future__ import annotations
 
+import math
+import time
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
+    QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from core.format_utils import format_point_count
@@ -47,7 +64,8 @@ from ui.advance_table_dialog import _NumItem, _TABLE_STYLE
 from ui.adjacent_load_dialog import _MEMORY_WARN_BYTES
 from ui.widgets import _EyeToggle
 
-_COLUMNS = ["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y"]
+_COLUMNS = ["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "距離(m)"]
+_DIST_COL = len(_COLUMNS) - 1
 
 
 class LoadedTableDialog(QDialog):
@@ -56,7 +74,8 @@ class LoadedTableDialog(QDialog):
 
     def __init__(self, parent,
                  source_rows: list[LoadedRow], tree_rows: list[LoadedRow],
-                 source_visible: dict[int, bool], tree_visible: dict[int, bool]):
+                 source_visible: dict[int, bool], tree_visible: dict[int, bool],
+                 distance_fn=None):     # (kind, ident) -> {(kind, ident): float | None}
         super().__init__(parent)
         self.setWindowTitle("Advance（ロード済み）")
         self._source_rows = source_rows
@@ -64,6 +83,7 @@ class LoadedTableDialog(QDialog):
         # 開いた時点の値を自分の写しとして持つ（以後どちらが真かで迷わない、§4.3）
         self._source_visible = dict(source_visible)
         self._tree_visible = dict(tree_visible)
+        self._distance_fn = distance_fn
 
         layout = QVBoxLayout(self)
 
@@ -73,6 +93,9 @@ class LoadedTableDialog(QDialog):
         tabs.addTab(self._source_table, f"Source ({len(self._source_rows)})")
         tabs.addTab(self._tree_table, f"Tree ({len(self._tree_rows)})")
         layout.addWidget(tabs, stretch=1)
+
+        if self._distance_fn is not None:
+            layout.addWidget(self._make_c2c_bar())
 
         self._summary_label = QLabel("")
         layout.addWidget(self._summary_label)
@@ -101,13 +124,16 @@ class LoadedTableDialog(QDialog):
             table.setCellWidget(row, 0, cell)
 
             name_text = Path(r.name).stem if kind == "source" else r.name
-            table.setItem(row, 1, QTableWidgetItem(name_text))
+            name_item = QTableWidgetItem(name_text)
+            name_item.setData(Qt.UserRole, r.ident)   # ソートで行が動くのでIDはアイテムに持たせる
+            table.setItem(row, 1, name_item)
             table.setItem(row, 2, _NumItem(format_point_count(r.n_points), r.n_points))
             table.setItem(row, 3, _NumItem(f"{r.size_x:.1f}", r.size_x))
             table.setItem(row, 4, _NumItem(f"{r.size_y:.1f}", r.size_y))
             table.setItem(row, 5, _NumItem(f"{r.size_z:.1f}", r.size_z))
             table.setItem(row, 6, _NumItem(f"{r.center_x:.1f}", r.center_x))
             table.setItem(row, 7, _NumItem(f"{r.center_y:.1f}", r.center_y))
+            table.setItem(row, _DIST_COL, QTableWidgetItem(""))  # 列幅確保用。未実行の間は空
 
         table.resizeColumnsToContents()
         table.resizeRowsToContents()
@@ -151,3 +177,72 @@ class LoadedTableDialog(QDialog):
         )
         self._summary_label.setStyleSheet(
             "color: red;" if total_bytes > _MEMORY_WARN_BYTES else "")
+
+    # ──────────────────────────────────────
+    # C2C（点群間距離、docs/c2c_distance_plan.md §5.3）
+    # ──────────────────────────────────────
+
+    def _make_c2c_bar(self) -> QWidget:
+        """タブと要約ラベルの間に置くC2C帯。対象コンボ・計算ボタン・状態ラベル。"""
+        bar = QWidget()
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(0, 0, 0, 0)
+
+        h.addWidget(QLabel("C2C 対象:"))
+        self._c2c_combo = QComboBox()
+        for r in self._source_rows:
+            self._c2c_combo.addItem(f"ソース / {Path(r.name).stem}", ("source", r.ident))
+        for r in self._tree_rows:
+            self._c2c_combo.addItem(f"個体 / {r.name}", ("tree", r.ident))
+        h.addWidget(self._c2c_combo, stretch=1)
+
+        self._c2c_button = QPushButton("計算")
+        self._c2c_button.setToolTip(
+            "点数が多い点群は自動的に約10%に間引いてから計算します"
+            "（結果は真の最短距離以上の安全側の近似値になることがあります）")
+        self._c2c_button.clicked.connect(self._on_c2c_clicked)
+        h.addWidget(self._c2c_button)
+
+        self._c2c_status = QLabel("")
+        h.addWidget(self._c2c_status, stretch=2)
+
+        n_loaded = len(self._source_rows) + len(self._tree_rows)
+        if n_loaded <= 1:
+            self._c2c_button.setEnabled(False)
+            self._c2c_combo.setEnabled(False)
+            self._c2c_status.setText("比較する相手がありません（2 件以上ロードしてください）")
+
+        return bar
+
+    def _on_c2c_clicked(self):
+        kind, ident = self._c2c_combo.currentData()
+        target_row = next(
+            r for r in (self._source_rows if kind == "source" else self._tree_rows)
+            if r.ident == ident)
+
+        start = time.perf_counter()
+        results = self._distance_fn(kind, ident)
+        elapsed = time.perf_counter() - start
+
+        self._apply_c2c_results(results, (kind, ident))
+
+        target_label = f"ソース / {Path(target_row.name).stem}" if kind == "source" \
+            else f"個体 / {target_row.name}"
+        self._c2c_status.setText(
+            f"対象: {target_label}（{format_point_count(target_row.n_points)}） ・ "
+            f"{elapsed:.1f} 秒")
+
+    def _apply_c2c_results(self, results: dict, target_key: tuple[str, int]):
+        for kind, table in (("source", self._source_table), ("tree", self._tree_table)):
+            table.setSortingEnabled(False)          # 書き込みの前に必ず切る（§5.5の1）
+            for row in range(table.rowCount()):
+                ident = table.item(row, 1).data(Qt.UserRole)
+                key = (kind, ident)
+                if key == target_key:
+                    item = _NumItem("対象", -math.inf)
+                else:
+                    d = results.get(key)
+                    item = _NumItem("—", math.inf) if d is None else _NumItem(f"{d:.3f}", d)
+                table.setItem(row, _DIST_COL, item)
+            table.setSortingEnabled(True)
+            table.sortItems(_DIST_COL, Qt.AscendingOrder)

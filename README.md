@@ -39,6 +39,7 @@ pip install -r requirements.txt
 - vispy
 - numpy
 - laspy
+- scipy
 
 # ディレクトリ構造
 ```txt
@@ -52,7 +53,8 @@ MIST/
 │   ├── tree_store.py    # 樹木個体・表示状態のデータ管理（メモリ上、未分類/個体の2プール構成）
 │   ├── format_utils.py  # 右パネル向けのGUI非依存な表示ヘルパー
 │   ├── adjacency.py     # 隣接ソース・個体の検索（目録のbboxのみ、GUI非依存）
-│   └── object_table.py  # Advanceテーブルの行データ算出（目録のみ、GUI非依存）
+│   ├── object_table.py  # Advanceテーブルの行データ算出（目録のみ、GUI非依存）
+│   └── cloud_distance.py # 点群間の最短距離（C2C）算出（メモリ上のxyzのみ、GUI非依存）
 └── ui/                  # ユーザーインターフェースに関わるコンポーネント
     ├── left_panel.py    # 左サイドパネル（プロジェクト操作・選択・クリップ・高さフィルタ）
     ├── right_panel.py   # 右サイドパネル（プロジェクト一覧・ロード済み一覧）

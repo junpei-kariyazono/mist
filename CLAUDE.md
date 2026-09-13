@@ -19,7 +19,7 @@ pick or create a project folder, then "Import LAS" to add `.las`/`.laz` source f
 Importing does **not** display anything — right-click a row in the right panel and choose
 ロード to bring a source or individual into the 3D view (see "Lazy loading").
 
-Dependencies are pinned in `requirements.txt` (`PyQt5`, `vispy`, `numpy`, `laspy`) and
+Dependencies are pinned in `requirements.txt` (`PyQt5`, `vispy`, `numpy`, `laspy`, `scipy`) and
 installed in `.venv`. Tests are pytest-based and cover `core/` only (no GUI):
 
 ```
@@ -74,6 +74,31 @@ core/
                   `build_loaded_rows`, which measure the in-memory pools (点数 and bbox) instead
                   of reading the catalog — same no-Qt, no-`.npy` property, different source of
                   truth (ui/loaded_table_dialog.py, docs/loaded_advance_table_plan.md).
+  cloud_distance.py - build_index/min_distance/min_distance_to_many: C2C (cloud-to-cloud)
+                  shortest-distance calculation for the loaded Advance table's `距離(m)` column
+                  (docs/c2c_distance_plan.md). Reads only in-memory `xyz` arrays passed in by the
+                  caller — never opens a `.npy` or the catalog, and doesn't import `TreeStore` or
+                  Qt, so it's covered by the pytest suite. Distance is 3D (XYZ Euclidean) —
+                  deliberately different from adjacency.py's XY-horizontal-only gap, since C2C's
+                  purpose (how close is this individual to its neighbors) breaks if Z is dropped
+                  (two overlapping crowns would read as distance 0). The KD-tree is built once on
+                  the target side only; a coarse upper bound from a strided subsample of the other
+                  cloud lets the box-outside points be discarded before the exact query — this is
+                  an exact result, not an approximation (see the module docstring for the proof),
+                  as long as the optional `step` argument is left at its default `None`. `main.py`
+                  passes `step=DEFAULT_DOWNSAMPLE_STEP` (10, i.e. ~10% of points) in production —
+                  huge (multi-million-point) clouds made KD-tree construction and the box-mask
+                  pass take seconds, so both the target and each "other" cloud above
+                  `_DOWNSAMPLE_MIN_POINTS` (100k points; smaller clouds are already fast, so
+                  decimating them would only cost accuracy for no speedup) get reduced via a plain
+                  `xyz[::step]` stride before anything else runs. A strided subset is still a
+                  subset, so the reported distance can only be ≥ the true minimum — never smaller
+                  — the same one-directional safety property the exact/default path already
+                  relies on, just applied to the actual point arrays instead of only the coarse
+                  upper-bound sample. (A denser, adaptive voxel-grid version of this was tried
+                  first and rejected — see docs/c2c_distance_plan.md §11 vs §12 — because
+                  detecting whether decimation is worthwhile cost about as much as the KD-tree
+                  build it was meant to avoid.)
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
@@ -228,6 +253,23 @@ ui/
              _on_object_visibility_requested` routes to the existing `_on_source_visibility`/
              `_on_tree_visibility` (left unmodified) and then, unlike those handlers' own
              callers, rebuilds the right panel so its eye toggles stay in sync with the table.
+             Columns actually carry a trailing `距離(m)` (`_COLUMNS`/`_DIST_COL`) for C2C
+             (cloud-to-cloud shortest distance, docs/c2c_distance_plan.md) — a bar between the
+             tabs and the summary label (built by `_make_c2c_bar`, shown only when the
+             constructor's optional `distance_fn` is passed) lets the user pick a loaded
+             source/individual as the target and press "計算"; `_on_c2c_clicked` calls
+             `distance_fn(kind, ident)` — a plain callback, not a signal, since a signal can't
+             return the resulting `dict` — and `_apply_c2c_results` writes it into `距離(m)`
+             for both tabs (target row shown as "対象" via `_NumItem("対象", -math.inf)`, an
+             empty-pool result as "—" via `_NumItem("—", math.inf)`) before re-sorting ascending.
+             Row identity for that write-back comes from `Qt.UserRole` on the `Name` cell, not
+             the row index, since a prior sort may have moved rows — the same reason the eye
+             cell's closures bind by id. `distance_fn` is still not `TreeStore` — the dialog
+             stays state-free, calling out to `MistApp._compute_c2c_distances`, which builds the
+             actual `others` dict from `TreeStore.loaded_sources`/`loaded_trees` and calls
+             `core.cloud_distance.min_distance_to_many` inside a `_show_busy` (opened before the
+             KD-tree is built, since building it over a multi-million-point source can itself
+             take seconds) that advances a `(done/total)` label via the `on_progress` callback.
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
@@ -244,7 +286,11 @@ tests/    - pytest suite for core/ (no GUI). conftest.py builds a small syntheti
             helpers; test_adjacency.py covers core/adjacency.py's bbox-only adjacency search;
             test_object_table.py covers core/object_table.py's row-building functions
             (sort order, unclassified%/est_bytes formulas, main-source tie-breaking, empty
-            catalogs) with hand-built Catalog/SourceEntry/TreeEntry, no disk or TreeStore.
+            catalogs) with hand-built Catalog/SourceEntry/TreeEntry, no disk or TreeStore;
+            test_cloud_distance.py covers core/cloud_distance.py's exact-result subsampling
+            algorithm (brute-force cross-check, a case engineered so the true nearest point is
+            excluded from the subsample yet still recovered, empty-pool/empty-target handling,
+            arbitrary key types, on_progress call count) with small hand-built ndarrays, no disk.
 ```
 
 ### Lazy loading (two pools)
