@@ -280,6 +280,10 @@ class MistApp(QMainWindow):
         新規プロジェクトにしていた（docs/project_open_close_plan.md §2.1）。
         フォルダを選び間違えたときにそのフォルダが静かにプロジェクトになるので、
         新規作成は `New Project` に分け、ここでは断るだけにする（同 §1）。
+
+        プロジェクトを開いている間はボタン自体が無効なので（同 §12）、通常は
+        未オープンの状態からしか来ない。末尾の `_close_current_project()` は
+        `_open_project` を呼ぶ他の経路に対する防御として残してある。
         """
         folder = QFileDialog.getExistingDirectory(self, "プロジェクトフォルダを選択")
         if not folder:
@@ -312,6 +316,9 @@ class MistApp(QMainWindow):
         実際の初回コミットは `TreeStore.open` の「目録も無い＝新しいフォルダ」の枝が
         `empty_catalog` → `commit_catalog` で行う（同 §2.1）。ここはフォルダの用意と
         検査だけを担う。
+
+        `Open Project` と同じく、プロジェクトを開いている間はボタン自体が無効なので
+        （同 §12）、通常は未オープンの状態からしか来ない。
         """
         folder = NewProjectDialog.get_new_project_folder(self)
         if folder is None:

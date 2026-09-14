@@ -31,7 +31,7 @@ sig_height_range_reset  ：　高さクリップを解除
 sig_height_range_preview：　高さクリップスライダー操作中のプレビュー (z_min, z_max)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
-LeftPanel.set_project_open         ：　プロジェクトを開いているかを反映（Close Projectの有効・無効）
+LeftPanel.set_project_open         ：　プロジェクトを開いているかを反映（Close Projectを有効化し、New/Open Projectを無効化）
 LeftPanel.set_height_bounds        ：　高さクリップのスライダーの範囲をデータのZ範囲に合わせる（currentで現在値を指定可）
 LeftPanel.set_height_clip_enabled ：　Height Clipグループの有効/無効を切替（ロード済みプールが無ければFalse、§11.4）
 LeftPanel.set_status              ：　ステータスラベルを更新
@@ -149,13 +149,17 @@ class LeftPanel(QWidget):
                 + _DISABLED_QSS)
             return btn
 
-        btn_new = _project_btn("New Project", "folder-plus")
-        btn_new.clicked.connect(self.sig_new_project.emit)
-        layout.addWidget(btn_new)
+        # New / Open はプロジェクトを開いている間は無効になる（set_project_open）。
+        # 乗り換えは必ず Close Project を経由させるため、理由をツールチップに書く。
+        self._btn_new_project = _project_btn("New Project", "folder-plus")
+        self._btn_new_project.setToolTip("プロジェクトを閉じてから使えます")
+        self._btn_new_project.clicked.connect(self.sig_new_project.emit)
+        layout.addWidget(self._btn_new_project)
 
-        btn_open = _project_btn("Open Project", "folder-open")
-        btn_open.clicked.connect(self.sig_open_project.emit)
-        layout.addWidget(btn_open)
+        self._btn_open_project = _project_btn("Open Project", "folder-open")
+        self._btn_open_project.setToolTip("プロジェクトを閉じてから使えます")
+        self._btn_open_project.clicked.connect(self.sig_open_project.emit)
+        layout.addWidget(self._btn_open_project)
 
         self._btn_close_project = _project_btn("Close Project", "folder-x")
         self._btn_close_project.clicked.connect(self.sig_close_project.emit)
@@ -473,14 +477,21 @@ class LeftPanel(QWidget):
         self._height_clip_group.setEnabled(enabled)
 
     def set_project_open(self, is_open: bool):
-        """プロジェクトが開いているかを反映する（docs/project_open_close_plan.md §4.3）。
+        """プロジェクトが開いているかをプロジェクト3ボタンに反映する
+        （docs/project_open_close_plan.md §4.3・§12）。
 
-        いまは `Close Project` の有効・無効だけ。起動直後と Close 直後は False で、
-        `MistApp._open_project` が成功したときに True になる。
+        `Close Project` は開いているときだけ押せる。`New Project` / `Open Project`
+        はその逆で、**開いている間は押せない** —— 乗り換えを必ず `Close Project`
+        経由にして、ロード済みプールの破棄と未保存分の保存が、ユーザーの意図しない
+        タイミングで暗黙に走らないようにするため（§12）。
+        起動直後と Close 直後は False で、`MistApp._open_project` が成功したときに
+        True になる。
         `Import LAS` / `Export LAS` は従来どおり押せて、押したときに
         警告ダイアログで断る（§1）。
         """
         self._btn_close_project.setEnabled(is_open)
+        self._btn_new_project.setEnabled(not is_open)
+        self._btn_open_project.setEnabled(not is_open)
 
     def set_status(self, text: str):
         self._lbl_status.setText(text)

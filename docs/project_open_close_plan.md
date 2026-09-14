@@ -35,6 +35,7 @@
 | 閉じるときのシーン | **`PointCloudScene.discard_all_layers()` を新設して呼ぶ**。`clear_all_layers()` は `Markers` と `_layer_cache` を再利用のため持ち続けるので、点群の配列がシーン側から参照されたまま残る（§2.4） |
 | `New` / `Open` の前段 | **どちらも先に現在のプロジェクトを閉じる**（`_close_current_project()` を通す）。開き直しでも古いプールの参照が残らなくなる（§2.4） |
 | `Close Project` の有効・無効 | 未オープン時は**グレーアウト**。`LeftPanel.set_project_open(bool)` を新設 |
+| `New Project` / `Open Project` の有効・無効 | **オープン中はグレーアウト**（§12 の追補。当初は常に押せた）。同じ `set_project_open(bool)` が `Close` と逆向きに切り替える |
 | `Import LAS` / `Export LAS` | **現状のまま**（押したら「先にプロジェクトを開いてください」の警告）。グレーアウト化は別件（§9） |
 | コマンドライン引数 | `Open Project` と同じ扱いにする。プロジェクトでないフォルダを渡されたら警告して開かない（§4.5 末尾） |
 | `TreeStore` / `project.json` | **変更なし**。`TreeStore` に `close()` は足さない（捨てて作り直すだけで足りる、§5） |
@@ -1026,3 +1027,33 @@ docstring の末尾に 1 段落足す：
 `ui/left_panel.py`（ボタン/シグナルは既存のまま）・`ui/scene.py`・`ui/right_panel.py`・
 `TreeStore`・永続層フォーマット・`_on_open_project`・`_close_current_project`は
 このセクションでも変更していない。
+
+---
+
+## 12. 追補：プロジェクトを開いている間は New / Open を無効化する
+
+§1 の決定表では `New Project` / `Open Project` は**常に押せる**ことにしていた。
+押されたら `_on_new_project` / `_on_open_project` が先に
+`_close_current_project()` を通すので動作としては正しいが、**「開いたまま別の
+プロジェクトへ乗り換える」経路が暗黙に残る**。その1クリックの先で、ロード済み
+プールの破棄と（自動保存が失敗していた場合の）保存が、ユーザーが明示的に頼んで
+いないタイミングで走ることになる。
+
+そこで **`New Project` / `Open Project` はプロジェクトを開いている間グレーアウト
+する**ことにした。乗り換えは必ず `Close Project` を経由する2手になり、
+ライフサイクルが「未オープン → New/Open で開く → Close で閉じる → また New/Open」の
+一方向になる。`Close Project` が未オープン時にグレーアウトしているのとちょうど対。
+
+| 項目 | 決定 |
+|---|---|
+| 切り替えの仕組み | **`LeftPanel.set_project_open(bool)` を増やすだけ**（§4.3）。`Close` は `is_open`、`New` / `Open` は `not is_open`。呼び出し箇所（初期化・開いた直後・閉じた直後）は既に揃っているので `main.py` のロジックは無変更 |
+| ボタンの保持 | `btn_new` / `btn_open` をローカル変数から `self._btn_new_project` / `self._btn_open_project` に変える（`self._btn_close_project` と同じ流儀）。並び・シグナル・`_project_btn` ヘルパーは変えない |
+| 無効時の見た目 | `_project_btn` のスタイルが既に `"QPushButton { ... }" + _DISABLED_QSS` なので自動で効く（§3.9） |
+| ツールチップ | `New` / `Open` に「プロジェクトを閉じてから使えます」を付ける。`Close` には付けない（未オープン時にグレーなのは自明） |
+| `_on_new_project` / `_on_open_project` の `_close_current_project()` | **残す。** ボタン経由では到達しなくなるが、`_open_project` を呼ぶ他の経路（コマンドライン引数・`_open_with_prev_generation` / `_regenerate_pointer`）に対する防御として意味がある |
+| `Import LAS` / `Export LAS` | **対象外。** §9 に挙げた「未オープン時のグレーアウト」は*未*オープン時の話で、こちらの*オープン中*の話とは別件。どちらも従来どおり常に押せる |
+| `TreeStore` / `core/` / テスト | **すべて無変更**（`LeftPanel` は pytest の対象外） |
+
+副作用として、§8 の手動テスト 8（何かロードした状態で `Open Project` から別の
+プロジェクトを開く）は**ボタンからは実行できなくなる**。同じ経路の確認は
+`Close Project` → `Open Project` の2手で行う（§8 の 20 と同じ流れ）。

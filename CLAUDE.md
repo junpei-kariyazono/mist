@@ -118,9 +118,15 @@ ui/
              Import LAS / Export LAS (docs/project_open_close_plan.md), plus a
              "ビュー操作" group with the "Set Center" pivot button — it
              relabels to "Set Pivot" once reset — and an "Identify Point" button below it, see
-             "所属確認 (Identify)"). "Close Project" is grayed out while no project is open
-             (`LeftPanel.set_project_open`, toggled by `MistApp._open_project`/
-             `_close_current_project`). There is no Save Project button — saving is automatic
+             "所属確認 (Identify)"). `LeftPanel.set_project_open` (toggled by
+             `MistApp._open_project`/`_close_current_project`) drives all three project
+             buttons in opposite directions: "Close Project" is grayed out while **no**
+             project is open, and "New Project"/"Open Project" are grayed out **while one
+             is** (docs/project_open_close_plan.md §12) — switching projects therefore
+             always goes through Close first, so a load/save never happens implicitly
+             behind a project swap. "Import LAS"/"Export LAS" are deliberately left out of
+             that toggle (always clickable, warning dialog when no project is open).
+             There is no Save Project button — saving is automatic
              (see "Project persistence"). "Export LAS" opens `ExportSelectionDialog` via
              `sig_export_las` → `MistApp._on_export_points` (see "Export"). There is no
              Verify/Repair button — v3 has no repair path (see "Validation").
