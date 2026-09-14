@@ -15,6 +15,8 @@ _LockToggle      ：　鍵アイコンでロック状態を切り替えるトグ
 _load_status_dot ：　ロード状態を示す丸インジケータ(QLabel)。プロジェクトパネルの行頭に使う
 _stretch_name_label：　名前ラベルを行幅に合わせて伸縮させ、フル名をツールチップに出す
 _make_list_row   ：　ロックトグル＋表示トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
+                  （indent引数で左マージンを字下げできる。既定0、
+                  docs/loaded_panel_folder_plan.md §4.1）
 _clear_layout    ：　レイアウト内の全ウィジェットを削除
 _keep_cell_widgets_positioned：　setCellWidgetで置いた実ウィジェットを、ヘッダーの
                   ドラッグリサイズ中も現在位置に追従させる
@@ -336,10 +338,11 @@ def _stretch_name_label(label: QWidget, full_text: str):
 def _make_list_row(lock_toggle: QWidget, toggle: QWidget, label_text: str, swatch: QWidget,
                    extra_text: str | None = None,
                    on_name_click: "Callable | None" = None,
-                   on_name_change: "Callable | None" = None) -> QWidget:
+                   on_name_change: "Callable | None" = None,
+                   indent: int = 0) -> QWidget:
     row = _ClickableRow()
     layout = QHBoxLayout(row)
-    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setContentsMargins(indent, 0, 0, 0)   # フォルダの中に見えるよう字下げする（既定0）
     layout.setSpacing(4)
     layout.addWidget(lock_toggle)
     layout.addWidget(toggle)

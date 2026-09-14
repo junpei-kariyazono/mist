@@ -565,20 +565,35 @@ trees/<sid>.npz    (key: "tree_assignments")
 
 ### 11.1 全体
 
-右パネルは現行の `QSplitter` を継続し、上から 2 グループ計 4 セクションとする。
+右パネルは上から 2 グループとする。「プロジェクト」「ロード済み」とも、共通の列ヘッダー 1 本の
+下に `Source` / `Tree` の 2 フォルダを 1 つのスクロール領域へ縦に並べる構造で、内側に
+`QSplitter` は無い（プロジェクト側は `docs/project_panel_folder_plan.md`、ロード済み側は
+`docs/loaded_panel_folder_plan.md` で同じ構造に揃えた）。
 
 ```
 ┌─ ▾ プロジェクト ── [Advance] ─┐ ディスク上の全て。project.json のみで描画
-│  Source  (上段)           │   → 未ロードでも未分類% が出る（点数はAdvanceで見る）
-│  Tree    (下段)           │
+│      Name           Prog.   │  → 共通ヘッダー1本（Source/Tree両フォルダに効く）
+│ ─────────────────────────── │
+│ ■ ▾ Source              57  │  → 未ロードでも未分類% が出る
+│      ● src_001    12.3%     │
+│ ■ ▾ Tree               248  │  → 個体の点数は出さない（Advanceで見る）
+│      ● tree_001             │
 ├─ ▾ ロード済み ── [Advance] ─┤   いまメモリにあるもの
-│  Source                   │   → 未分類プール
-│  Tree                     │   → 個体プール
+│ 🔒 👁 ■  Name        Prog.  │  → 共通ヘッダー1本（eyeはSource/Tree両方に効く）
+│ ──────────────────────────  │
+│ ■ ▾ Source               3  │  → 未分類プール
+│      🔒 👁 ■ src_001 12.3%  │
+│ ■ ▾ Tree                 12 │  → 個体プール
+│      🔒 👁 ■ tree_001       │
 └───────────────────────────┘
 ```
 
 各グループは見出しクリックで折り畳める（`docs/panel_collapse_plan.md`）。両方折り畳んだ場合は
-見出し2本が上端に固定され、残りの空白は下に集まる（同 §10）。
+見出し2本が上端に固定され、残りの空白は下に集まる（同 §10）。どちらのグループも
+`Source` / `Tree` は各フォルダ見出しのクリックでも個別に折り畳める（グループの折り畳みとは
+独立、`docs/project_panel_folder_plan.md` §4.5、`docs/loaded_panel_folder_plan.md` §4.9）。
+ロード済み側のフォルダは、畳んだままIdentifyで該当行がヒットすると自動で開く
+（`docs/loaded_panel_folder_plan.md` §5.2）。
 
 ### 11.2 各パネルの責務
 
@@ -587,14 +602,19 @@ trees/<sid>.npz    (key: "tree_assignments")
   目録のbboxのみで判定する。docs/adjacent_load_plan.md）。
   表示制御（eye / lock / 色）は**持たない**。描画に必要な情報は
   すべて `project.json` のキャッシュ（§3.1）から取るため、
-  未ロードでも未分類 %・個体の点数を表示できる。
+  未ロードでも未分類 % を表示できる（個体の点数はパネルには出さず、Advance で見る、
+  `docs/project_panel_folder_plan.md` §7）。
   個体が数百件になるため**検索 / フィルタ欄**を設ける。
   詳細（点数・未分類点数・個体数・bbox の寸法・rev・推定メモリ）は見出しの `Advance` から
   開くテーブルで見る（`docs/advance_table_plan.md`）。行の右端からロード・隣接ロードも
   実行できる。
-- **ロード済みパネル**: 現行の Source / Tree セクションをそのまま流用。
+- **ロード済みパネル**: プロジェクトパネルと同じ「共通ヘッダー1本＋Source/Treeの2フォルダ」
+  構造（`docs/loaded_panel_folder_plan.md`）。
   eye / lock / 色 / リネーム / ハイライトはここに集約する。
-  Source セクションが未分類プール、Tree セクションが個体プールに対応する。
+  Source フォルダが未分類プール、Tree フォルダが個体プールに対応する。
+  共通ヘッダーの eye は Source・Tree 両方をまとめて表示/非表示にする唯一のトグルで、
+  ソートも共通ヘッダーの Name / Prog. クリックで両フォルダに効く（プロジェクト側とは
+  独立したソート状態を持つ、同 §4.5・§4.7・§5.1）。
   見出しの `Advance` から、いまメモリにあるプールの実測値（点数・bbox の寸法と中心）を
   一覧するテーブルを開ける。行から表示 / 非表示を切り替えられる
   （`docs/loaded_advance_table_plan.md`）。プロジェクト側の `Advance` が目録の値を出すのに

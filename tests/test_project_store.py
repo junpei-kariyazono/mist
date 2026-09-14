@@ -609,3 +609,106 @@ def test_colors_and_view_state_are_not_persisted(tmp_path):
         assert "color" not in dumped
         assert "visible" not in dumped
         assert "locked" not in dumped
+
+
+# ──────────────────────────────────────
+# looks_like_project（docs/project_open_close_plan.md §4.1/§7）
+# ──────────────────────────────────────
+
+def test_looks_like_project_false_for_nonexistent_path(tmp_path):
+    assert ps.looks_like_project(tmp_path / "does_not_exist") is False
+
+
+def test_looks_like_project_false_for_empty_folder(tmp_path):
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    assert ps.looks_like_project(folder) is False
+
+
+def test_looks_like_project_true_for_a_real_project(tmp_path):
+    folder, _cat, _raw = _make_synthetic_project(tmp_path)
+    assert ps.looks_like_project(folder) is True
+
+
+def test_looks_like_project_true_when_only_project_json_is_missing(tmp_path):
+    """project.json だけを消したフォルダ → True（revs/に目録が残っている＝§6.3の復旧対象）。"""
+    folder, _cat, _raw = _make_synthetic_project(tmp_path)
+    (folder / ps.PROJECT_JSON_NAME).unlink()
+    assert ps.looks_like_project(folder) is True
+
+
+def test_looks_like_project_true_when_only_revs_is_missing(tmp_path):
+    """revs/ を消して project.json だけ残したフォルダ → True。"""
+    import shutil
+    folder, _cat, _raw = _make_synthetic_project(tmp_path)
+    shutil.rmtree(folder / ps.REVS_DIRNAME)
+    assert ps.looks_like_project(folder) is True
+
+
+def test_looks_like_project_false_when_revs_dir_is_empty(tmp_path):
+    folder = tmp_path / "project"
+    (folder / ps.REVS_DIRNAME).mkdir(parents=True)
+    assert ps.looks_like_project(folder) is False
+
+
+def test_looks_like_project_false_for_unparsable_revs_name(tmp_path):
+    """revs/ に連番として解釈できない名前のjsonだけ（例 notes.json）→ False。"""
+    folder = tmp_path / "project"
+    (folder / ps.REVS_DIRNAME).mkdir(parents=True)
+    (folder / ps.REVS_DIRNAME / "notes.json").write_text("{}", encoding="utf-8")
+    assert ps.looks_like_project(folder) is False
+
+
+def test_looks_like_project_false_for_folder_with_only_a_las_file(tmp_path):
+    """LASだけが入っているフォルダ → False（＝New Projectの対象）。"""
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "scan.las").write_bytes(b"")
+    assert ps.looks_like_project(folder) is False
+
+
+def test_looks_like_project_true_for_old_format_project(tmp_path):
+    """json_version: 2 の project.json があるフォルダ → True（形式は見ない、§3.5）。"""
+    folder = tmp_path / "project"
+    _write_pointer_json(folder, {"json_version": 2, "next_source_id": 1, "next_tree_id": 1,
+                                  "sources": {}, "trees": {}})
+    assert ps.looks_like_project(folder) is True
+
+
+# ──────────────────────────────────────
+# is_valid_project_name（docs/project_open_close_plan.md §11）
+# ──────────────────────────────────────
+
+def test_is_valid_project_name_accepts_an_ordinary_name():
+    assert ps.is_valid_project_name("forest_plot_01") is True
+
+
+def test_is_valid_project_name_rejects_empty_string():
+    assert ps.is_valid_project_name("") is False
+
+
+def test_is_valid_project_name_rejects_whitespace_only():
+    assert ps.is_valid_project_name("   ") is False
+
+
+def test_is_valid_project_name_rejects_dot_and_dotdot():
+    assert ps.is_valid_project_name(".") is False
+    assert ps.is_valid_project_name("..") is False
+
+
+def test_is_valid_project_name_rejects_forbidden_characters():
+    for ch in '\\/:*?"<>|':
+        assert ps.is_valid_project_name(f"name{ch}x") is False
+
+
+def test_is_valid_project_name_rejects_trailing_space():
+    assert ps.is_valid_project_name("name ") is False
+
+
+def test_is_valid_project_name_rejects_trailing_dot():
+    assert ps.is_valid_project_name("name.") is False
+
+
+def test_is_valid_project_name_rejects_control_characters():
+    assert ps.is_valid_project_name("name\tx") is False
+    assert ps.is_valid_project_name("name\nx") is False

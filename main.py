@@ -14,7 +14,10 @@ MIST メインウィンドウ（最小構成）。
 ──────────────────────────────────────
 [内部処理：UI構築・シーン更新（MistApp内部）]
 MistApp._setup_ui             ：　UI構築・シグナル接続
-MistApp._open_project         ：　プロジェクトフォルダを開く（json_version:3のみ。プールはロードしない）
+MistApp._open_project         ：　プロジェクトフォルダを開く（json_version:3のみ。プールはロードしない。
+                          `created=True` で新規作成時の文面にする）
+MistApp._close_current_project ：　開いているプロジェクトを閉じて起動直後の状態に戻す
+                          （New/Open/Closeの共通前段。保存が失敗したら閉じない、docs/project_open_close_plan.md）
 MistApp._open_with_prev_generation：　目録の参照先が欠けていたとき「1つ前の世代で開く / 中止」を尋ねる
                           （data_structure_v3.md §6.1 手順4）
 MistApp._regenerate_pointer   ：　project.jsonを失ったとき、連番最大の目録からの再生成を尋ねる（v3 §6.3）
@@ -28,7 +31,9 @@ MistApp._dialog_parent        ：　モーダル表示中はその上に重ね�
                           （docs/advance_table_plan.md §3.6/§4.5）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
-MistApp._on_open_project     ：　プロジェクトフォルダ選択ダイアログを開く
+MistApp._on_open_project     ：　**既存の**プロジェクトフォルダ選択ダイアログを開く（プロジェクトでなければ断る）
+MistApp._on_new_project      ：　新規プロジェクトを作るフォルダを選ぶ（既にプロジェクトなら断る）
+MistApp._on_close_project    ：　プロジェクトを閉じる
 MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）。
                           同名は進捗ダイアログの前に弾く（`_warn_duplicate_sources`）
@@ -102,6 +107,7 @@ from core.format_utils import clamp_height_range
 from core import project_store as ps
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
+from ui.new_project_dialog import NewProjectDialog
 from ui.export_dialog import ExportSelectionDialog
 from ui.adjacent_load_dialog import AdjacentLoadDialog
 from ui.advance_table_dialog import AdvanceTableDialog
@@ -196,6 +202,8 @@ class MistApp(QMainWindow):
 
         # 何もロードされていない起動直後はHeight Clipを無効化しておく（§11.4）
         self.panel.set_height_clip_enabled(False)
+        # 起動直後はプロジェクトが無いので Close Project を無効化しておく
+        self.panel.set_project_open(False)
 
         splitter.setStretchFactor(0, 1)   # scene が伸縮
         splitter.setStretchFactor(1, 0)   # right_panel は維持
@@ -222,7 +230,9 @@ class MistApp(QMainWindow):
 
         # パネルの各ボタンに関数を設定する
         p = self.panel
+        p.sig_new_project.connect(self._on_new_project)
         p.sig_open_project.connect(self._on_open_project)
+        p.sig_close_project.connect(self._on_close_project)
         p.sig_import_las.connect(self._on_import_las)
         p.sig_export_las.connect(self._on_export_points)
         p.sig_polygon_select.connect(self._on_start_polygon)
@@ -251,8 +261,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_tree_unassign_requested.connect(self._on_tree_unassign_requested)
-        rp.sig_source_all_visible.connect(self._on_source_all_visible)
-        rp.sig_tree_all_visible.connect(self._on_tree_all_visible)
+        rp.sig_all_visible.connect(self._on_all_visible)
         rp.sig_source_load_requested.connect(self._on_source_load_requested)
         rp.sig_tree_load_requested.connect(self._on_tree_load_requested)
         rp.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
@@ -265,12 +274,172 @@ class MistApp(QMainWindow):
     # ──────────────────────────────────────
 
     def _on_open_project(self):
-        folder = QFileDialog.getExistingDirectory(self, "プロジェクトフォルダを選択")
-        if folder:
-            Path(folder).mkdir(parents=True, exist_ok=True)
-            self._open_project(Path(folder))
+        """「Open Project」から呼ばれる。**既存の**プロジェクトフォルダだけを開く。
 
-    def _open_project(self, folder: Path, rev: str | None = None):
+        以前はここで `mkdir` し、目録が無いフォルダは `TreeStore.open` が黙って
+        新規プロジェクトにしていた（docs/project_open_close_plan.md §2.1）。
+        フォルダを選び間違えたときにそのフォルダが静かにプロジェクトになるので、
+        新規作成は `New Project` に分け、ここでは断るだけにする（同 §1）。
+        """
+        folder = QFileDialog.getExistingDirectory(self, "プロジェクトフォルダを選択")
+        if not folder:
+            return
+        folder = Path(folder)
+        if not ps.looks_like_project(folder):
+            QMessageBox.warning(
+                self, "プロジェクトではありません",
+                f"{folder.name} に project.json も revs/ の目録もありません。\n\n"
+                "新しいプロジェクトを作るには「New Project」を使ってください。"
+            )
+            return
+        if not self._close_current_project():
+            return
+        self._open_project(folder)
+
+    def _on_new_project(self):
+        """「New Project」から呼ばれる。`NewProjectDialog` でプロジェクト名と作成先を
+        聞き、そのフォルダをアプリ自身が作ってから開く（docs/project_open_close_plan.md §11）。
+
+        以前は `QFileDialog.getExistingDirectory` 1つで済ませ、既存の空フォルダを
+        選ぶかダイアログ内蔵の「新規フォルダ」ボタンで作るかをユーザーに委ねていたが、
+        後者が見つけにくいという指摘を受けてこの形に変えた。
+
+        `Open Project` との違いはここだけが「作る」ことである（同 §1）。既にプロジェクトの
+        フォルダを選んだら**作らずに断る**。上書きの確認も出さない —— 既存のプロジェクトを
+        壊す経路をアプリに持たせないため（同 §3.1）。名前が既存の（空でない）フォルダと
+        衝突した場合だけ確認する（同 §3.2）。
+
+        実際の初回コミットは `TreeStore.open` の「目録も無い＝新しいフォルダ」の枝が
+        `empty_catalog` → `commit_catalog` で行う（同 §2.1）。ここはフォルダの用意と
+        検査だけを担う。
+        """
+        folder = NewProjectDialog.get_new_project_folder(self)
+        if folder is None:
+            return
+
+        if ps.looks_like_project(folder):
+            QMessageBox.warning(
+                self, "既にプロジェクトです",
+                f"{folder.name} は既に MIST のプロジェクトフォルダです。\n\n"
+                "開くには「Open Project」を使ってください。"
+            )
+            return
+
+        if folder.exists():
+            try:
+                not_empty = any(folder.iterdir())
+            except OSError:
+                not_empty = True   # 読めないフォルダは「空ではない」側に寄せて確認を出す（§3.2）
+            if not_empty:
+                answer = QMessageBox.question(
+                    self, "空でないフォルダです",
+                    f"{folder.name} は空ではありません。\n"
+                    "このフォルダを新しいプロジェクトにしますか？\n\n"
+                    "project.json と revs/ が作られます。既存のファイルは消しません。",
+                    QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+                )
+                if answer != QMessageBox.Yes:
+                    return
+        else:
+            try:
+                folder.mkdir(parents=True)
+            except OSError as e:
+                QMessageBox.critical(
+                    self, "フォルダを作成できませんでした", f"{folder}\n\n{e}"
+                )
+                return
+
+        if not self._close_current_project():
+            return
+        self._open_project(folder, created=True)
+
+    def _on_close_project(self):
+        """「Close Project」から呼ばれる。閉じて起動直後の状態に戻す
+        （docs/project_open_close_plan.md §2.3）。"""
+        if self.project_folder is None:
+            return                      # ボタンは無効なので通常は来ない
+        name = self.project_folder.name
+        if self._close_current_project():
+            self.panel.set_status(f"{name} を閉じました")
+
+    def _close_current_project(self) -> bool:
+        """開いているプロジェクトを閉じ、閉じたか（＝呼び出し元が先へ進んでよいか）を返す。
+
+        `New Project` / `Open Project` / `Close Project` の共通処理
+        （docs/project_open_close_plan.md §4.5）。開いていなければ何もせず True。
+
+        未保存の変更があれば**確認せずに保存してから**閉じる。自動保存が効いているので
+        普通は何も残っていないが、直前の自動保存が失敗していた場合はここが最後の保存機会
+        になる。保存が失敗したら閉じずに False を返す（`store` を差し替えると
+        `pending` / `dirty_trees` ごと編集が消えるため、同 §3.3）。
+
+        ロード済みプールがあるときだけ確認を出す（ロードのやり直しが高いため。
+        「すべてアンロード」と同じ判断、docs/unload_plan.md §11.5）。
+
+        閉じたあとの状態は `MistApp.__init__` 直後と同一にする（同 §2.3）。
+        シーンは `clear_all_layers()` ではなく `discard_all_layers()` で捨てる ——
+        前者は `Markers` と `_layer_cache` を再利用のために持ち続け、点群の配列が
+        シーン側から参照されたままになるため（同 §2.4）。
+        """
+        if self.project_folder is None:
+            return True
+
+        if self.store.has_loaded_pools():
+            n = len(self.store.loaded_sources) + len(self.store.loaded_trees)
+            answer = QMessageBox.question(
+                self, "プロジェクトを閉じる",
+                f"ロード済みの {n} 件を降ろしてプロジェクトを閉じます。よろしいですか？\n"
+                "開き直したときは、もう一度ロードが必要です。",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+            )
+            if answer != QMessageBox.Yes:
+                return False
+
+        if self.store.has_unsaved_changes():
+            dlg = self._show_busy("保存中...")
+            try:
+                self.store.save()
+            except Exception as e:
+                dlg.close()
+                QMessageBox.critical(
+                    self, "エラー",
+                    f"保存に失敗したため閉じませんでした:\n{e}"
+                )
+                return False
+            dlg.close()
+
+        # __init__ と同じ初期状態に戻す（§2.3）
+        self.store = TreeStore()
+        self.project_folder = None
+        self._selected = {}
+        self._xy_bounds = None                  # _refresh_view_bounds は消してくれない（§3.4）
+        self._highlighted_source_id = None
+        self._highlighted_tree_id = None
+        self._identify_active = False
+
+        # 進行中のモードを畳む（Escと同じ後始末、§3.8）
+        self.scene.cancel_polygon_selection()
+        self.scene.cancel_center_pick_mode()
+        self.scene.cancel_identify_mode()
+        self.scene.hide_pick_label()
+        self.scene.hide_height_clip_preview()
+        self.panel.reset_polygon_button()
+        self.panel.reset_center_pick_button()
+        self.panel.reset_identify_button()
+
+        self.scene.discard_all_layers()         # Markersと_layer_cacheごと捨てる（§2.4）
+        self.right_panel.set_highlight(None, None)
+        self.panel.set_hide_button_enabled(False)
+        self.panel.set_project_open(False)
+        self._refresh_source_panel()
+        self._refresh_tree_panel()
+        self._refresh_view_bounds()
+        self._redraw()
+        self._update_window_title()
+        return True
+
+    def _open_project(self, folder: Path, rev: str | None = None,
+                      created: bool = False):
         """プロジェクトフォルダを開く（json_version:3 のみ、data_structure_v3.md §8）。
 
         点群は遅延ロードのため、ここで読むのは`project.json`と目録の2ファイルだけである。
@@ -281,6 +450,14 @@ class MistApp(QMainWindow):
         振り分ける（どちらも**自動では書き込まない**）:
           - 目録の参照先が欠けている → 「1つ前の世代で開く / 中止」（§6.1 手順4）
           - project.json が無い（目録は残っている） → ポインタ再生成の可否（§6.3）
+
+        呼び出し元（`_on_open_project` / `_on_new_project`）が先に
+        `_close_current_project()` を通しているので、ここに来る時点で前のプロジェクトは
+        閉じている。したがって**この関数が途中で失敗すると「何も開いていない」状態で
+        止まる**（docs/project_open_close_plan.md §3.6）。`created` は
+        `New Project` から来たときだけ True で、ステータス行の文面が変わるだけである
+        （復旧経路の `_open_with_prev_generation` / `_regenerate_pointer` からの
+        呼び直しは False のまま、同 §3.7）。
         """
         try:
             store = TreeStore.open(folder, rev)
@@ -311,10 +488,17 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._refresh_view_bounds(reset_camera=True)
         self._update_window_title()
-        self.panel.set_status(
-            f"プロジェクトを開きました: {len(self.store.meta.sources)} ソース / "
-            f"{len(self.store.meta.trees)} 個体（未ロード）{self._orphan_raw_note()}"
-        )
+        self.panel.set_project_open(True)
+        if created:
+            self.panel.set_status(
+                f"新規プロジェクトを作成しました: {folder.name}"
+                "（「Import LAS」でLASファイルを追加してください）"
+            )
+        else:
+            self.panel.set_status(
+                f"プロジェクトを開きました: {len(self.store.meta.sources)} ソース / "
+                f"{len(self.store.meta.trees)} 個体（未ロード）{self._orphan_raw_note()}"
+            )
 
     def _orphan_raw_note(self) -> str:
         """ゴミ回収が見つけたraw/の孤児をステータスに一言添える（§5.4）。
@@ -926,19 +1110,17 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._redraw()
 
-    def _on_source_all_visible(self, visible: bool):
+    def _on_all_visible(self, visible: bool):
+        """ロード済みパネルの共通ヘッダーのeyeで、全ソース・全個体をまとめて表示/非表示にする
+        （旧_on_source_all_visible/_on_tree_all_visibleを統合し、_redraw()を1回で済ませる、
+        docs/loaded_panel_folder_plan.md §4.7）。"""
         for source_id in self.store.meta.sources:
             self.store.set_source_visible(source_id, visible)
-        self._selected = {}
-        self.panel.set_hide_button_enabled(False)
-        self._refresh_source_panel()
-        self._redraw()
-
-    def _on_tree_all_visible(self, visible: bool):
         for tree_id in self.store.meta.trees:
             self.store.set_tree_visible(tree_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
+        self._refresh_source_panel()
         self._refresh_tree_panel()
         self._redraw()
 
@@ -963,7 +1145,6 @@ class MistApp(QMainWindow):
         """右パネルの個体一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。"""
         self.right_panel.update_project_trees(
             self.store.tree_names,
-            {tid: t.n_points for tid, t in self.store.meta.trees.items()},
             {tid: self.store.is_tree_loaded(tid) for tid in self.store.meta.trees},
         )
         loaded_ids = set(self.store.loaded_trees)
@@ -1532,8 +1713,16 @@ def main():
 
     if len(sys.argv) > 1:
         folder = Path(sys.argv[1])
-        if folder.is_dir():
+        if folder.is_dir() and ps.looks_like_project(folder):
             window._open_project(folder)
+        elif folder.is_dir():
+            # UIと同じ規則にする。引数で渡したフォルダが黙ってプロジェクトになる経路を
+            # 残すと、New/Openを分けた意味が無い（docs/project_open_close_plan.md §1）
+            QMessageBox.warning(
+                window, "プロジェクトではありません",
+                f"{folder} は MIST のプロジェクトフォルダではありません。\n\n"
+                "新しいプロジェクトを作るには「New Project」を使ってください。"
+            )
 
     sys.exit(app.exec_())
 

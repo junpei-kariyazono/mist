@@ -21,6 +21,8 @@ PointCloudScene.commit_layers   ：　登録済みレイヤーを静止用/LOD�
                                     （全set_layerの後に1回呼ぶ。同一内容ならアップロードをスキップ）
 PointCloudScene.remove_layer    ：　指定レイヤーを削除
 PointCloudScene.clear_all_layers：　全レイヤーを非表示にする（再利用のためインスタンスは保持）
+PointCloudScene.discard_all_layers：　全レイヤーを破棄する（Markersと_layer_cacheごと。
+                          プロジェクトを閉じるとき、docs/project_open_close_plan.md）
 
 [操作中LOD（クラス内部で完結）]
 カメラ操作（回転/パン/ズーム/中心移動アニメ）中はINTERACTIVE_BUDGETに間引いたLODバッファを、
@@ -312,6 +314,28 @@ class PointCloudScene:
         for markers in (self._markers, self._lod_markers):
             for m in markers.values():
                 m.visible = False
+
+    def discard_all_layers(self):
+        """全レイヤーを完全に破棄する
+        （プロジェクトを閉じるとき、docs/project_open_close_plan.md §4.4）。
+
+        `clear_all_layers()` は「同じプロジェクトの中で描き直す」ための非表示化で、
+        Markersインスタンスと `_layer_cache`（＝アップロード済みxyzへの参照）を
+        再利用のために持ち続ける。プロジェクトを閉じるときにこれが残ると、
+        `TreeStore` を捨てても点群の配列がシーン側から参照されたままになり、
+        メモリが返らない（同 §2.4）。閉じる経路だけがこちらを呼ぶ。
+
+        `remove_layer` と違い、シーングラフからも外す（`parent = None`）。
+        """
+        self._active_layers.clear()
+        self._pending.clear()
+        self._layer_cache.clear()
+        for markers in (self._markers, self._lod_markers):
+            for m in markers.values():
+                m.visible = False
+                m.parent = None
+            markers.clear()
+        self._lod_needed = False
 
     # ──────────────────────────────────────
     # 高さクリップ プレビュー平面

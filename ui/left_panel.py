@@ -2,7 +2,7 @@
 left_panel.py
 =============
 左サイドパネル（最小構成）。
-- Open Project / Import LAS
+- New Project / Open Project / Close Project / Import LAS / Export LAS
 - Camera: Set Pivot
 - Selection & Clip: polygon selection, clip in/out, create tree, clear selection, undo, reset
 - Height Clip: Z min/max sliders with Apply/Reset
@@ -20,6 +20,8 @@ _view_icon（モジュール関数）：　assets/view-<name>.svg をUI色で塗
 LeftPanel._make_height_clip_group：　高さクリップ（Z範囲指定）のグループ作成
 
 [シグナル]
+sig_new_project         ：　プロジェクトを新規作成
+sig_close_project       ：　プロジェクトを閉じる
 sig_export_las          ：　点群をLAS出力（ExportSelectionDialogを開く）
 sig_identify_pick       ：　点をクリックして所属（source/tree）を表示
 sig_view_preset         ：　ビュープリセット切替 ("top"/"bottom"/"front"/"back"/"left"/"right"/"iso")
@@ -29,6 +31,7 @@ sig_height_range_reset  ：　高さクリップを解除
 sig_height_range_preview：　高さクリップスライダー操作中のプレビュー (z_min, z_max)
 
 [公開API（MistAppから呼ばれる、状態更新用）]
+LeftPanel.set_project_open         ：　プロジェクトを開いているかを反映（Close Projectの有効・無効）
 LeftPanel.set_height_bounds        ：　高さクリップのスライダーの範囲をデータのZ範囲に合わせる（currentで現在値を指定可）
 LeftPanel.set_height_clip_enabled ：　Height Clipグループの有効/無効を切替（ロード済みプールが無ければFalse、§11.4）
 LeftPanel.set_status              ：　ステータスラベルを更新
@@ -93,7 +96,9 @@ def _view_icon(name: str) -> QIcon:
 class LeftPanel(QWidget):
 
     # シグナル
+    sig_new_project       = pyqtSignal()            # プロジェクトを新規作成
     sig_open_project      = pyqtSignal()            # プロジェクトを開く
+    sig_close_project     = pyqtSignal()            # プロジェクトを閉じる
     sig_import_las        = pyqtSignal()            # LASをインポート
     sig_export_las        = pyqtSignal()            # 点群をLAS出力
     sig_polygon_select    = pyqtSignal()            # ポリゴン選択開始
@@ -133,27 +138,37 @@ class LeftPanel(QWidget):
         layout.addWidget(_make_separator())
 
         # ── プロジェクト ──
-        btn_open = QPushButton("Open Project")
-        btn_open.setFocusPolicy(Qt.NoFocus)
-        btn_open.setIcon(_svg_icon("folder-open"))
-        btn_open.setIconSize(QSize(20, 20))
-        btn_open.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
+        def _project_btn(text: str, icon_name: str) -> QPushButton:
+            btn = QPushButton(text)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setIcon(_svg_icon(icon_name))
+            btn.setIconSize(QSize(20, 20))
+            # QPushButton{} で包むのは、宣言列のままでは :disabled を連結できないため（§3.9）
+            btn.setStyleSheet(
+                "QPushButton { text-align: left; padding-left: 8px; spacing: 6px; }"
+                + _DISABLED_QSS)
+            return btn
+
+        btn_new = _project_btn("New Project", "folder-plus")
+        btn_new.clicked.connect(self.sig_new_project.emit)
+        layout.addWidget(btn_new)
+
+        btn_open = _project_btn("Open Project", "folder-open")
         btn_open.clicked.connect(self.sig_open_project.emit)
         layout.addWidget(btn_open)
 
-        btn_import = QPushButton("Import LAS")
-        btn_import.setFocusPolicy(Qt.NoFocus)
-        btn_import.setIcon(_svg_icon("file-import"))
-        btn_import.setIconSize(QSize(20, 20))
-        btn_import.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
+        self._btn_close_project = _project_btn("Close Project", "folder-x")
+        self._btn_close_project.clicked.connect(self.sig_close_project.emit)
+        layout.addWidget(self._btn_close_project)
+
+        layout.addWidget(_make_separator())
+
+        # ── LASの入出力 ──
+        btn_import = _project_btn("Import LAS", "file-import")
         btn_import.clicked.connect(self.sig_import_las.emit)
         layout.addWidget(btn_import)
 
-        btn_export = QPushButton("Export LAS")
-        btn_export.setFocusPolicy(Qt.NoFocus)
-        btn_export.setIcon(_svg_icon("file-export"))
-        btn_export.setIconSize(QSize(20, 20))
-        btn_export.setStyleSheet("text-align: left; padding-left: 8px; spacing: 6px;")
+        btn_export = _project_btn("Export LAS", "file-export")
         btn_export.clicked.connect(self.sig_export_las.emit)
         layout.addWidget(btn_export)
 
@@ -456,6 +471,16 @@ class LeftPanel(QWidget):
     def set_height_clip_enabled(self, enabled: bool):
         """Height Clipグループ全体の有効/無効を切り替える（§11.4: 何もロードされていない場合）。"""
         self._height_clip_group.setEnabled(enabled)
+
+    def set_project_open(self, is_open: bool):
+        """プロジェクトが開いているかを反映する（docs/project_open_close_plan.md §4.3）。
+
+        いまは `Close Project` の有効・無効だけ。起動直後と Close 直後は False で、
+        `MistApp._open_project` が成功したときに True になる。
+        `Import LAS` / `Export LAS` は従来どおり押せて、押したときに
+        警告ダイアログで断る（§1）。
+        """
+        self._btn_close_project.setEnabled(is_open)
 
     def set_status(self, text: str):
         self._lbl_status.setText(text)

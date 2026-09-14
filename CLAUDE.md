@@ -13,11 +13,15 @@ segmenting individual trees out of LiDAR point clouds (LAS/LAZ files).
 python main.py [optional_project_folder_path]
 ```
 
-If a folder path is passed, it is opened as a project automatically on startup (calls
-`_open_project` after the window is shown). Otherwise use the "Open Project" button to
-pick or create a project folder, then "Import LAS" to add `.las`/`.laz` source files to it.
-Importing does **not** display anything — right-click a row in the right panel and choose
-ロード to bring a source or individual into the 3D view (see "Lazy loading").
+If a folder path is passed, it must already be a project folder — it is opened automatically
+on startup (calls `_open_project` after the window is shown) the same way "Open Project" would;
+a folder that isn't a project shows a warning instead of being silently created. Otherwise use
+"New Project" to create a fresh project folder, "Open Project" to open an existing one (it
+refuses anything that doesn't already look like a project), and "Close Project" to close the
+current one and return to the startup state. Then use "Import LAS" to add `.las`/`.laz` source
+files to the open project. Importing does **not** display anything — right-click a row in the
+right panel and choose ロード to bring a source or individual into the 3D view (see "Lazy
+loading").
 
 Dependencies are pinned in `requirements.txt` (`PyQt5`, `vispy`, `numpy`, `laspy`, `scipy`) and
 installed in `.venv`. Tests are pytest-based and cover `core/` only (no GUI):
@@ -48,7 +52,10 @@ core/
                   the sole commit point), `find_latest_rev` (pointer-loss recovery, v3 §6.3),
                   `check_refs` (existence-only validation), `collect_garbage`, and
                   `import_las_to_npy` all live here. Holds no manifest/commit-staging code —
-                  writes never touch an existing file (v3 §5.3)
+                  writes never touch an existing file (v3 §5.3). `looks_like_project` is the
+                  predicate `New Project`/`Open Project` use to decide which one applies to a
+                  chosen folder — `project.json` exists or `find_latest_rev` finds a catalog;
+                  it deliberately never looks at `json_version` (docs/project_open_close_plan.md)
   tree_store.py - TreeStore: the in-memory model — two disjoint point pools (unclassified
                   per source / classified per individual), their visibility & clip state,
                   and the pending edits to be written back on save (memory model unchanged
@@ -107,10 +114,13 @@ core/
                   pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
-             QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
+             QPushButton with icon-left, ordered New Project / Open Project / Close Project /
+             Import LAS / Export LAS (docs/project_open_close_plan.md), plus a
              "ビュー操作" group with the "Set Center" pivot button — it
              relabels to "Set Pivot" once reset — and an "Identify Point" button below it, see
-             "所属確認 (Identify)"). There is no Save Project button — saving is automatic
+             "所属確認 (Identify)"). "Close Project" is grayed out while no project is open
+             (`LeftPanel.set_project_open`, toggled by `MistApp._open_project`/
+             `_close_current_project`). There is no Save Project button — saving is automatic
              (see "Project persistence"). "Export LAS" opens `ExportSelectionDialog` via
              `sig_export_las` → `MistApp._on_export_points` (see "Export"). There is no
              Verify/Repair button — v3 has no repair path (see "Validation").
@@ -120,16 +130,32 @@ ui/
              and "Invert" emits sig_invert_selection (invert the current selection); "keep only the
              selection" is done as Invert→Hide. Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
-  right_panel.py - RightPanel: right sidebar, 2 groups × 2 sections (docs §11.1), stacked in a
-             QSplitter of QSplitters so both the group split and each group's Source/Tree split
-             are independently resizable:
-             - "プロジェクト" group (`_make_project_group`) — reads only the `project.json` cache
-               (`update_project_sources` / `update_project_trees`), so unloaded rows still show
-               unclassified% (Source) / point count (Tree) and a `_load_status_dot`
-               (green=loaded, gray=not). Source rows show only the Prog. column now — point
-               count moved to the Advance table (docs/advance_table_plan.md §4.1; Tree rows are
-               unchanged since they have no "progress" concept to begin with). No
-               eye/lock/color here (docs §11.2). Row right-click is the ロード/アンロード menu
+  right_panel.py - RightPanel: right sidebar, 2 groups (docs §11.1). Both the プロジェクト and
+             ロード済み groups are a single QScrollArea (no inner QSplitter) under one shared
+             column header, each holding Source/Tree as collapsible folders
+             (docs/project_panel_folder_plan.md, docs/loaded_panel_folder_plan.md):
+             - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — reads only
+               the `project.json` cache (`update_project_sources` / `update_project_trees`), so
+               unloaded rows still show unclassified% (Source) and a `_load_status_dot`
+               (green=loaded, gray=not). Individual (Tree) point counts are not shown here at
+               all anymore — moved to the Advance table (docs/advance_table_plan.md §4.1,
+               docs/project_panel_folder_plan.md §7). No eye/lock/color here (docs §11.2).
+               `_make_project_body` lays out one shared column header
+               (`_make_project_column_header`, Name/Prog.) fixed above the scroll area, then a
+               `Source` `_FolderHeader` + its items container + a `Tree` `_FolderHeader` + its
+               items container, all inside one `QScrollArea` set to
+               `Qt.ScrollBarAlwaysOn` (a fixed-width scrollbar avoids the column misalignment a
+               show/hide bar would otherwise cause, docs/project_panel_folder_plan.md §3.2).
+               `_FolderHeader` (a `_ClickableRow`, distinct from `_GroupHeader` used by the two
+               top-level groups) shows a `▾`/`▸` arrow, an icon, and a row count
+               (`set_count`); clicking it calls `_toggle_source_folder`/`_toggle_tree_folder` →
+               `_set_folder_expanded`, which just toggles the items container's visibility — no
+               `maximumHeight` pinning needed here (unlike `_set_group_expanded`) since the
+               parent is a plain `QVBoxLayout`, not a `QSplitter`. `_project_source_layout` /
+               `_project_tree_layout` are the same attribute names as before the folder rewrite
+               (now living inside each folder's items container) so row-building code is
+               unchanged. `_make_project_row` indents rows by `_ITEM_INDENT` (14px) so they read
+               as nested under their folder. Row right-click is the ロード/アンロード menu
                (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
                The group header carries a fixed-height (18px, so it never changes the header's
                collapsed height, §3.2) **"Advance"** button at its right end
@@ -137,17 +163,23 @@ ui/
                `right_widget` slot) — see "advance_table_dialog.py" below. Clicking it never
                collapses the group, since the button consumes the mouse press before
                `_ClickableRow` sees it (docs/advance_table_plan.md §3.1).
-               The Source section keeps the original Name/Prog. header-click sort; the Tree
-               section is sorted by name with no filter/search box. Tree rows use
-               `_InlineEditLabel` for double-click rename (`sig_tree_renamed`), and the row's
-               context menu also offers **"名前を変更"** (individual rows only, appended after a
-               separator via `_show_load_menu`'s `on_rename`, docs/rename_tree_plan.md §3.1) which
-               starts the same inline edit — rename only touches the catalog, never the npy files
-               (v3 §5.6), so it works whether or not the individual is loaded.
-             - "ロード済み" group (`_make_loaded_group`) — the original single-list Source/Tree
-               UI (`update_loaded_sources` / `update_loaded_trees`), unchanged in row content
+               Sort state (`_sort_field`/`_sort_ascending`, no more `source`-prefixed names) is
+               shared by both folders via the one header: `Name` sorts both folders by name;
+               `Prog.` sorts Source by unclassified% but Tree has no such value, so Tree stays
+               name-sorted and only the arrow direction follows `_sort_ascending`
+               (docs/project_panel_folder_plan.md §5). `_on_name_header_clicked`/
+               `_on_metric_header_clicked` → `_resort_project_rows` rebuilds both folders. Tree
+               rows use `_InlineEditLabel` for double-click rename (`sig_tree_renamed`), and the
+               row's context menu also offers **"名前を変更"** (individual rows only, appended
+               after a separator via `_show_load_menu`'s `on_rename`, docs/rename_tree_plan.md
+               §3.1) which starts the same inline edit — rename only touches the catalog, never
+               the npy files (v3 §5.6), so it works whether or not the individual is loaded.
+             - "ロード済み" group (`_make_loaded_group` → `_make_loaded_body`) — the same
+               folder-and-item structure as プロジェクト, sharing `_FolderHeader` and
+               `_set_folder_expanded` with it (docs/loaded_panel_folder_plan.md §4.3). Row
+               content (`update_loaded_sources` / `update_loaded_trees`) is unchanged
                (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),
-               but now only ever receives rows for pools that are actually loaded (the caller in
+               and still only ever receives rows for pools that are actually loaded (the caller in
                `main.py` filters by `is_source_loaded`/`is_tree_loaded`/`loaded_sources`/
                `loaded_trees` before calling) — no more dimmed/unloaded rows here, but each row does
                carry a right-click **unload** / "隣接ソース・個体もロード..." / (individual rows
@@ -155,14 +187,25 @@ ui/
                via `_on_loaded_row_context_menu`, docs/unload_plan.md §4.3,
                docs/rename_tree_plan.md §3.1) — right-clicking a loaded row never changes its highlight,
                since that highlight drives the 3D-view recolor and Identify (§3.2 of that doc).
-               eye/lock/color/rename/highlight all live here; Tree rows also support the same
-               double-click rename as the project panel. Each `QScrollArea` built by
-               `_make_loaded_source_section`/`_make_loaded_tree_section` is kept on `self` as
-               `_loaded_source_scroll`/`_loaded_tree_scroll` (not just a local variable), so
-               `set_highlight` can scroll the hit row to the top of its section's viewport via
-               `_scroll_row_to_top` (docs/identify_scroll_plan.md). Each section's header keeps
-               its own _EyeToggle to show/hide everything in that section at once (see "Color
-               customization"). Below the Source/Tree splitter sits a **"すべてアンロード"** button
+               `_make_loaded_body` lays out one shared column header (`_make_loaded_column_header`,
+               lock-placeholder/eye/swatch-placeholder/Name/Prog.) fixed above a single
+               `QScrollArea` set to `Qt.ScrollBarAlwaysOn`, containing a `Source` `_FolderHeader` +
+               `_loaded_source_items` + a `Tree` `_FolderHeader` + `_loaded_tree_items`
+               (`_loaded_source_layout`/`_loaded_tree_layout` are the pre-existing attribute names,
+               now living inside each folder's items container). `_make_list_row` takes a new
+               `indent: int = 0` parameter (default keeps every other caller unchanged) so these
+               rows can be indented `_ITEM_INDENT` (14px) under their folder, matching プロジェクト's
+               rows. The header's single `_EyeToggle` (`_eye_all`) fires `sig_all_visible(bool)` —
+               replacing the former separate `sig_source_all_visible`/`sig_tree_all_visible` — so
+               `MistApp._on_all_visible` toggles both pools and redraws exactly once
+               (docs/loaded_panel_folder_plan.md §4.7). Sort state
+               (`_loaded_sort_field`/`_loaded_sort_ascending`) is independent of プロジェクト's
+               `_sort_field`/`_sort_ascending` — clicking `Name`/`Prog.` here never moves the other
+               panel's rows and vice versa; `Prog.` sorts Source by unclassified% and Tree stays
+               name-sorted (only the arrow direction follows), same rule as プロジェクト (§5.1 of
+               that doc). This also fixes `update_loaded_trees`, which used to iterate
+               `tree_names.items()` in dict-insertion order — it's name-sorted now.
+               Below the scroll area sits a **"すべてアンロード"** button
                (`sig_unload_all_requested`, disabled when nothing is loaded — `RightPanel` judges
                this from its own row-dict sizes, no new count-passing API from `main.py`) — see
                "Lazy loading" below for what pressing it does. The ロード済み group's header also
@@ -171,14 +214,28 @@ ui/
                "すべてアンロード" (`_update_loaded_buttons_enabled`, renamed from
                `_update_unload_all_enabled` since it now judges both buttons) — see
                "loaded_table_dialog.py" below. The LAS export button lives in
-               `LeftPanel`, not here (see "Export").
+               `LeftPanel`, not here (see "Export"). `RightPanel` keeps the `QScrollArea` itself as
+               `self._loaded_scroll` (one, not per-section, since Source/Tree share it) so
+               `set_highlight` can scroll the hit row to the scroll area's top via
+               `_scroll_row_to_top` — the row is now a grandchild of `scroll.widget()` (Source/Tree
+               folders share one scroll area), so `row.y()` no longer gives the right offset;
+               `_scroll_row_to_top` uses `row.mapTo(scroll.widget(), QPoint(0, 0)).y()` instead. A
+               hit row inside a collapsed folder is auto-expanded first, then `adjustSize()` is
+               called on the scroll area's inner widget before reading the scrollbar's `maximum()`
+               — without it, the just-expanded folder's new height hasn't reached the scrollbar
+               yet and `setValue()` clamps to the stale (too-small) maximum and never recovers
+               (docs/identify_scroll_plan.md, docs/loaded_panel_folder_plan.md §3.1-§3.2, §4.8).
+               `_section_label` (the plain banner used before this folder rewrite) has no callers
+               left inside `right_panel.py` itself, but stays defined here because
+               `ui/adjacent_load_dialog.py` and `ui/export_dialog.py` still import it — do not
+               delete it.
              Highlight signals (`sig_source_highlighted` / `sig_tree_highlighted`) carry
              `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
              sentinel, so `MistApp` no longer needs its own `sid >= 1` decode (docs
              implementation_plan.md carryover note).
              Both groups' headers (`_GroupHeader`) are a clickable row with a `▾`/`▸` triangle on
-             the left; clicking anywhere on the header toggles that group's body (the inner
-             QSplitter, and for ロード済み the "すべてアンロード" button too) in and out. Collapsing
+             the left; clicking anywhere on the header toggles that group's body (the single
+             QScrollArea, and for ロード済み the "すべてアンロード" button too) in and out. Collapsing
              fixes the container's `maximumHeight` to the header's height so the outer QSplitter
              actually shrinks (`_set_group_expanded`, docs/panel_collapse_plan.md); expanding clears
              it back to `QWIDGETSIZE_MAX`. Collapse state is not persisted. A trailing
@@ -193,7 +250,9 @@ ui/
              _keep_cell_widgets_positioned)
              used by both side panels. _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn
              to colorize Tabler SVG assets. _ClickableRow is the QWidget each list row is built on
-             (`_make_list_row`); clicking empty space in the row (outside the lock/eye/swatch/label
+             (`_make_list_row`, which takes an `indent: int = 0` parameter so the ロード済み panel's
+             rows can sit indented under a `_FolderHeader`, docs/loaded_panel_folder_plan.md §4.1);
+             clicking empty space in the row (outside the lock/eye/swatch/label
              children, which consume their own clicks) also fires the row's `clicked` signal, used
              for highlighting. _load_status_dot is the small green/gray dot the project panel uses
              to show load state per row. _keep_cell_widgets_positioned(table, col) connects a
@@ -205,6 +264,17 @@ ui/
              a continuous drag never lets fire until the drag stops. Used by
              `ui/advance_table_dialog.py`'s action-button column and `ui/loaded_table_dialog.py`'s
              eye-toggle column.
+  new_project_dialog.py - NewProjectDialog: modal dialog (shown from LeftPanel's "New Project"
+             button, docs/project_open_close_plan.md §11) built the same way as
+             export_dialog.py (a static `get_new_project_folder(parent)` returns the chosen
+             `Path` or `None` if cancelled — the dialog never touches the filesystem itself).
+             A name `QLineEdit`, a read-only location `QLineEdit` (defaults to `Path.home()`)
+             with a "参照..." browse button, and a live "作成されるフォルダ: ..." preview label.
+             `accept()` is overridden to validate the trimmed name via
+             `core.project_store.is_valid_project_name` and re-prompt with a warning instead of
+             closing on an invalid name. Replaced an earlier design where "New Project" was a
+             single `QFileDialog.getExistingDirectory` call relying on the file dialog's own
+             (easy-to-miss) "create new folder" button.
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
@@ -449,14 +519,33 @@ A project folder is a **generational, reference-based store** (json_version: 3,
 than `3`), and `_open_project` shows an error dialog and aborts (v3 §8). There is no migration
 path from v2 or v1.
 
-- "Open Project" → `MistApp._on_open_project` picks/creates a folder and calls
-  `_open_project(folder)` → `TreeStore.open(folder)`, which reads `project.json` (the pointer)
-  then `revs/<rev>.json` (the catalog) — **no point data is read and nothing is loaded**, the
-  lists fill from the catalog and the 3D view stays empty until something is loaded (v3 §6.1).
-  `TreeStore.open` then runs `project_store.check_refs` (see "Validation") and, on success, a
-  garbage-collection pass before returning. A brand-new folder gets an empty first generation
-  committed on the spot. Two error cases route to their own recovery dialogs in `main.py` (see
-  "Validation").
+- "Open Project" → `MistApp._on_open_project` picks a folder, refuses it (with a warning dialog,
+  no writes) unless `project_store.looks_like_project` says it already is one, then closes
+  whatever's currently open (`_close_current_project`) and calls `_open_project(folder)` →
+  `TreeStore.open(folder)`, which reads `project.json` (the pointer) then `revs/<rev>.json` (the
+  catalog) — **no point data is read and nothing is loaded**, the lists fill from the catalog and
+  the 3D view stays empty until something is loaded (v3 §6.1). `TreeStore.open` then runs
+  `project_store.check_refs` (see "Validation") and, on success, a garbage-collection pass before
+  returning. Two error cases route to their own recovery dialogs in `main.py` (see "Validation").
+- "New Project" → `MistApp._on_new_project` opens `NewProjectDialog.get_new_project_folder`
+  (name field + browsable location field, see "ui/" below) to get a target `Path`, refuses it if
+  `looks_like_project` is already true (open it with "Open Project" instead — there is no
+  overwrite path), and — only when the target already exists — confirms first if it isn't empty
+  (nothing existing is deleted, only `project.json`/`revs/` get added); when the target doesn't
+  exist yet (the common case) `_on_new_project` creates it itself (`folder.mkdir(parents=True)`,
+  wrapped in `try/except OSError`) rather than requiring the user to pre-create an empty folder.
+  It then closes whatever's currently open and calls `_open_project(folder, created=True)`. The
+  empty-first-generation commit itself happens inside `TreeStore.open`'s "no catalog at all"
+  branch, same as before — `_on_new_project` only gates which folders reach it and creates the
+  folder (docs/project_open_close_plan.md §11).
+- "Close Project" → `MistApp._on_close_project` → `_close_current_project()`: confirms only if
+  something is loaded, saves first if there are unsaved changes (aborts without closing if the
+  save fails), then resets `MistApp` to exactly its `__init__` state — a fresh `TreeStore()`,
+  `project_folder = None`, selection/highlight/pick-mode state cleared — and calls
+  `PointCloudScene.discard_all_layers()` (not `clear_all_layers()`) so the point arrays are
+  actually released, not just hidden (see "Layers" below). `New Project` and `Open Project` both
+  route through this same method before opening anything new, so re-opening never leaves stale
+  pool references behind (docs/project_open_close_plan.md).
 - "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then delegates the
   whole batch to `TreeStore.import_las_files(paths, on_file, on_progress)` (v3 §10.1), which:
   allocates **one** rev id for the whole batch; for each file, writes
@@ -713,8 +802,9 @@ touching selection logic:
 - Creating an individual from an empty selection is allowed and leaves a 0-point entry; empty
   individuals are never auto-deleted (docs §13).
 - `MistApp._refresh_tree_panel` is the single caller that rebuilds both Tree sections:
-  `RightPanel.update_project_trees(tree_names, n_points, tree_loaded)` (all individuals, from the
-  `project.json` cache) and `RightPanel.update_loaded_trees(tree_names, tree_colors, tree_locked,
+  `RightPanel.update_project_trees(tree_names, tree_loaded)` (all individuals, from the
+  `project.json` cache — no `n_points` argument; point counts live only in the Advance table,
+  docs/project_panel_folder_plan.md §4.6) and `RightPanel.update_loaded_trees(tree_names, tree_colors, tree_locked,
   tree_visible)` (loaded individuals only — `main.py` pre-filters the dict to `loaded_trees`
   before calling). `sig_tree_visibility(tree_id, visible)` → `MistApp._on_tree_visibility` →
   `TreeStore.set_tree_visible`, resets `self._selected`, and refreshes the scene.
@@ -777,8 +867,9 @@ from polygon selection:
     `("tree", tid)` the owning individual. There is no assignment array to consult (docs §6.1),
     which is the same highlight state the right-panel name-click highlighting uses
     (`RightPanel.set_highlight`). The highlighted row is also scrolled to the top of the
-    ロード済み panel's scroll area (whichever section — Source or Tree — the pick landed in;
-    it may not scroll while that section's group is collapsed, docs/identify_scroll_plan.md).
+    ロード済み panel's single scroll area (whichever folder — Source or Tree — the pick landed
+    in; a collapsed folder is auto-expanded first, docs/identify_scroll_plan.md,
+    docs/loaded_panel_folder_plan.md §4.8).
   - `PointCloudScene.show_pick_label(text)` draws a small Qt overlay label ("source / <name>" or
     "tree / <name>") near the cursor; `hide_pick_label()` removes it.
   - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color.
@@ -827,15 +918,16 @@ from polygon selection:
 - Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
   so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
   (any manual swatch picks are lost). See "Project persistence" above.
-- Each ロード済み section's header has its own `_EyeToggle` (`RightPanel._source_eye_all` /
-  `_tree_eye_all`, initialized checked) that shows/hides every row in that section at once,
-  independent of each row's individual `_EyeToggle`. Toggling it emits `sig_source_all_visible
-  (visible)` / `sig_tree_all_visible(visible)` → `MistApp._on_source_all_visible` /
-  `_on_tree_all_visible`, which call `TreeStore.set_source_visible`/`set_tree_visible` for every id
-  in `meta.sources`/`meta.trees` (loaded or not — harmless for unloaded ids since their
-  `view_state` entry isn't read until they're loaded) and then refresh `RightPanel`'s row toggles
-  to match before redrawing. Neither handler calls `_refresh_view_bounds` — the height-clip Z
-  range is deliberately **not** recomputed on an eye toggle (docs §11.4).
+- The ロード済み group's shared column header has a single `_EyeToggle` (`RightPanel._eye_all`,
+  initialized checked) that shows/hides every Source **and** Tree row at once, independent of
+  each row's individual `_EyeToggle` (docs/loaded_panel_folder_plan.md §4.7 — this replaced two
+  separate per-section eyes so a click can't trigger two redraws). Toggling it emits
+  `sig_all_visible(visible)` → `MistApp._on_all_visible`, which calls
+  `TreeStore.set_source_visible`/`set_tree_visible` for every id in `meta.sources`/`meta.trees`
+  (loaded or not — harmless for unloaded ids since their `view_state` entry isn't read until
+  they're loaded) and then refreshes both panels before redrawing exactly once. It does not call
+  `_refresh_view_bounds` — the height-clip Z range is deliberately **not** recomputed on an eye
+  toggle (docs §11.4).
 
 ### Height clip
 
@@ -962,8 +1054,13 @@ crossing a budget threshold correctly re-uploads everything). This differs from 
 `MAX_DISPLAY_POINTS` decimation deliberately: decimation only during interaction, full quality
 (up to `STATIC_BUDGET`) when idle, and buffers are pre-uploaded rather than re-sliced per redraw.
 
-`clear_all_layers()` / `set_layer()` + `commit_layers()` are the only ways layers should be
-manipulated; don't reach into `_markers`/`_lod_markers` directly from `main.py`. The rotation-pivot gizmo (`_center_marker` + axis lines +
+`clear_all_layers()` / `set_layer()` + `commit_layers()` / `discard_all_layers()` are the only
+ways layers should be manipulated; don't reach into `_markers`/`_lod_markers` directly from
+`main.py`. `discard_all_layers()` is for closing a project only — unlike `clear_all_layers()`
+(which just hides layers so a same-project redraw can reuse the `Markers` instances and
+`_layer_cache`), it also clears `_layer_cache` and detaches every `Markers` (`parent = None`),
+since otherwise the point arrays stay referenced from the scene side even after `TreeStore` is
+dropped (docs/project_open_close_plan.md §2.4). The rotation-pivot gizmo (`_center_marker` + axis lines +
 circles) and the height-clip preview planes (`_height_planes`) are separate Vispy visuals, not
 part of `_markers`.
 

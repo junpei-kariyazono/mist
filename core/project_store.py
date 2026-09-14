@@ -37,6 +37,10 @@ tree_dir                ：　目録cat経由でdata/Trees/<tid>/<ref>/を解決
 [読み込み]
 load_pointer            ：　project.jsonを読みProjectPointerを返す。json_versionが3以外ならエラー（§8）
 find_latest_rev         ：　revs/*.jsonの連番が最大のrev IDを返す。project.jsonを失った際の再構成用（§6.3）
+looks_like_project      ：　フォルダがMISTプロジェクトに見えるか（project.jsonか目録があるか）。
+                          Open/Newの振り分け用（docs/project_open_close_plan.md）
+is_valid_project_name   ：　New Projectダイアログのフォルダ名入力の検証。空・"."/".."・
+                          禁止文字・末尾の空白/ピリオドを拒否する（docs/project_open_close_plan.md §11）
 load_catalog            ：　revs/<rev>.jsonを読みCatalogを返す
 load_source_xyz         ：　raw/Sources/<sid>/xyz.npyを読む
 load_source_assignment  ：　目録cat経由でassignment.npyを読む
@@ -330,6 +334,52 @@ def find_latest_rev(folder: str | Path) -> Optional[str]:
         if best is None or seq > best[0]:
             best = (seq, entry.stem)
     return None if best is None else best[1]
+
+
+def looks_like_project(folder: str | Path) -> bool:
+    """`folder` が MIST のプロジェクトフォルダに見えるかを返す
+    （docs/project_open_close_plan.md §4.1）。
+
+    `project.json` があるか、`revs/` に連番として解釈できる目録が1つでもあれば True。
+    これは `TreeStore.open` が「目録も無い＝新しいフォルダなので最初の世代を作る」の
+    枝に入る条件のちょうど否定であり、`Open Project`（既存を開く）と
+    `New Project`（新規に作る）の振り分けを `TreeStore.open` の挙動と
+    一致させるためにここに置く。
+
+    `json_version` は**見ない**。旧形式（v1/v2）のフォルダも「プロジェクトである」と
+    答える。そうしないと `New Project` が旧形式のプロジェクトを新規扱いで
+    踏み潰せてしまう（§3.5）。形式の判定は従来どおり `load_pointer` の仕事で、
+    `Open Project` が `UnsupportedProjectVersionError` で止める（§8）。
+    """
+    folder = Path(folder)
+    return _pointer_path(folder).exists() or find_latest_rev(folder) is not None
+
+
+_INVALID_NAME_CHARS = '\\/:*?"<>|'
+
+
+def is_valid_project_name(name: str) -> bool:
+    """`name` をそのままフォルダ名として使えるかを返す
+    （New Projectダイアログの入力検証用、docs/project_open_close_plan.md §11）。
+
+    空文字列・空白のみ、`.`/`..`、Windowsで使えない文字（`\\/:*?"<>|`）、
+    制御文字を含む場合はFalse。末尾が空白またはピリオドの名前もFalseにする —
+    Windowsはフォルダ作成時にこれらを暗黙に取り除くため、そのまま作ると実際の
+    フォルダ名が入力値からずれてしまい、`folder.name`をプロジェクト名の唯一の
+    正としている以降の表示（タイトルバー等）と食い違う。
+
+    Windows予約デバイス名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）は見ない —
+    このツールの用途では起きにくい上、チェックする価値に見合わないため。
+    """
+    if not name or name in (".", ".."):
+        return False
+    if any(c in _INVALID_NAME_CHARS for c in name):
+        return False
+    if any(ord(c) < 0x20 for c in name):
+        return False
+    if name != name.rstrip(" ."):
+        return False
+    return True
 
 
 # ──────────────────────────────────────
