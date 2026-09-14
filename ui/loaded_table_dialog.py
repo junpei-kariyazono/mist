@@ -19,7 +19,10 @@ loaded_table_dialog.py
 数値列は `ui.advance_table_dialog` の `_NumItem` / `_TABLE_STYLE` をそのまま import
 して使い、同じクラスを定義し直さない（計画§2.4）。eye セルは `ui.widgets._EyeToggle`
 で、クロージャは行番号ではなく `source_id` / `tree_id` で束縛する（ソートで行が動く
-ため、§3.5）。
+ため、§3.5）。eyeセルは実ウィジェット（`setCellWidget`）なので、`_build_tab` の末尾で
+`ui.widgets._keep_cell_widgets_positioned(table, 0)` をヘッダーの `sectionResized` に
+直結し、列/行境界のドラッグリサイズ中も位置を追従させている（`ui/advance_table_dialog.py`
+の操作列ボタンと同じ理由・同じ対処）。
 
 タブと要約ラベルの間には C2C（点群間距離）の帯がある（`distance_fn` が渡されたときのみ、
 docs/c2c_distance_plan.md §5.3）。対象を選んで「計算」を押すと `distance_fn(kind, ident)`
@@ -62,7 +65,7 @@ from core.object_table import (
 )
 from ui.advance_table_dialog import _NumItem, _TABLE_STYLE
 from ui.adjacent_load_dialog import _MEMORY_WARN_BYTES
-from ui.widgets import _EyeToggle
+from ui.widgets import _EyeToggle, _keep_cell_widgets_positioned
 
 _COLUMNS = ["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "距離(m)"]
 _DIST_COL = len(_COLUMNS) - 1
@@ -139,6 +142,7 @@ class LoadedTableDialog(QDialog):
         table.resizeRowsToContents()
         table.horizontalHeader().setStretchLastSection(False)
         table.setSortingEnabled(True)  # 行を入れ終えてから立てる（Qtの定石、§4.3）
+        _keep_cell_widgets_positioned(table, 0)  # eyeセルをドラッグ中も追従させる
         return table
 
     def _make_eye_cell(self, kind: str, ident: int, visible: bool) -> QWidget:

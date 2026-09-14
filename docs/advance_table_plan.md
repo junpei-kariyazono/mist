@@ -441,6 +441,18 @@ class _NumItem(QTableWidgetItem):
 
 行を作り終えたら `resizeRowsToContents()` を呼ぶ（実測で行高 31px → 25px に詰まる）。
 
+> **追記（アイコン化）**: 上記のコード例は初期案で文字ラベルのボタンだったが、実装では
+> `btn_load`/`btn_adj` とも `setText("")` + `setIcon(...)` のアイコンボタンに変更した
+> （ツールチップで意味を補う：ロード＝「ロード」/アンロード＝「アンロード」、
+> 隣接＝「隣接ソース・個体も含めてロード...」）。アイコンはロード＝`ti-arrow-right.svg`
+> （右矢印＝読み込む）、隣接＝`ti-arrow-right-double.svg`（ロードの強調版＝まとめて
+> 読み込む）、アンロード＝既存の`ti-arrow-back-up.svg`（戻す）を流用。
+> `_make_action_cell` は行数ぶん呼ばれるため、`ui.widgets._load_svg_icon` で毎回 SVG を
+> レンダリングし直さないよう、3 つの `QIcon` は `AdvanceTableDialog` のクラス変数
+> （`_ICON_LOAD` / `_ICON_UNLOAD` / `_ICON_ADJACENT`、`_action_icons()` で遅延生成）に
+> キャッシュしている（`widgets._EyeToggle._ICON_VISIBLE` 等と同じパターン、§下記の
+> 「ボタンの文字」も同様に「アイコン」に読み替える）。
+
 #### 押したあとの更新
 
 シグナルは**直結＝同期**なので、`emit()` から戻った時点で `main.py` 側のロードと

@@ -16,6 +16,8 @@ _load_status_dot ：　ロード状態を示す丸インジケータ(QLabel)。�
 _stretch_name_label：　名前ラベルを行幅に合わせて伸縮させ、フル名をツールチップに出す
 _make_list_row   ：　ロックトグル＋表示トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
 _clear_layout    ：　レイアウト内の全ウィジェットを削除
+_keep_cell_widgets_positioned：　setCellWidgetで置いた実ウィジェットを、ヘッダーの
+                  ドラッグリサイズ中も現在位置に追従させる
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QLabel,
     QPushButton, QFrame,
     QMenu, QWidgetAction, QGridLayout,
-    QLineEdit, QSizePolicy,
+    QLineEdit, QSizePolicy, QTableWidget,
 )
 from PyQt5.QtCore import Qt, QSize, QEvent, QRectF, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
@@ -369,3 +371,27 @@ def _clear_layout(layout):
         item = layout.takeAt(0)
         if item.widget():
             item.widget().deleteLater()
+
+
+def _keep_cell_widgets_positioned(table: QTableWidget, col: int) -> None:
+    """table の col 列に setCellWidget した実ウィジェットを、ヘッダーのドラッグ
+    リサイズ中も現在位置に追従させる。
+
+    QTableView内部のcolumnResized()/rowResized()は、リサイズ直後にセル/エディタの
+    位置を再計算するupdateEditorGeometries()を即実行せず、対象列/行を貯めて
+    startTimer(0)で次のイベントループへ遅延させる。ドラッグ中はマウス移動イベントが
+    連続して同期処理され続けるため、この0msタイマーは実質ドラッグが止まるまで
+    サービスされず、setCellWidgetで置いた実ウィジェット（本物の子QWidget）だけが
+    ドラッグ終了の瞬間にスナップして見える（グリッド線やQTableWidgetItemの描画は
+    デリゲート経由の同期パスなので影響しない）。ここでヘッダーのsectionResizedに
+    直結し、対象列の実ウィジェットだけを即座にvisualRectへ再配置することで回避する。
+    """
+    def _reposition(*_args) -> None:
+        model = table.model()
+        for row in range(table.rowCount()):
+            widget = table.cellWidget(row, col)
+            if widget is not None:
+                widget.setGeometry(table.visualRect(model.index(row, col)))
+
+    table.horizontalHeader().sectionResized.connect(_reposition)
+    table.verticalHeader().sectionResized.connect(_reposition)

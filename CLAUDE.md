@@ -179,13 +179,22 @@ ui/
              pinning it to the top (docs/panel_collapse_plan.md §10).
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
              _load_status_dot, _stretch_name_label, _load_icon, _load_svg_icon, _make_list_row,
-             _clear_layout, _make_separator, _ClickableLabel, _ClickableRow, _InlineEditLabel)
+             _clear_layout, _make_separator, _ClickableLabel, _ClickableRow, _InlineEditLabel,
+             _keep_cell_widgets_positioned)
              used by both side panels. _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn
              to colorize Tabler SVG assets. _ClickableRow is the QWidget each list row is built on
              (`_make_list_row`); clicking empty space in the row (outside the lock/eye/swatch/label
              children, which consume their own clicks) also fires the row's `clicked` signal, used
              for highlighting. _load_status_dot is the small green/gray dot the project panel uses
-             to show load state per row.
+             to show load state per row. _keep_cell_widgets_positioned(table, col) connects a
+             QTableWidget's header `sectionResized` signals to immediately reposition any
+             `setCellWidget`-placed widget in `col` to its current `visualRect` — without it, real
+             cell widgets (not `QTableWidgetItem`s) visibly lag behind an interactive column/row
+             drag-resize and only snap into place once the drag ends, because `QTableView`'s own
+             internal geometry update for cell/editor widgets is deferred via a 0ms `QTimer` that
+             a continuous drag never lets fire until the drag stops. Used by
+             `ui/advance_table_dialog.py`'s action-button column and `ui/loaded_table_dialog.py`'s
+             eye-toggle column.
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button) listing every source and individual with checkboxes + color swatches
              and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
