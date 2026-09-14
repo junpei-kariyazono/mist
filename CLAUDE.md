@@ -156,8 +156,12 @@ ui/
                docs/rename_tree_plan.md §3.1) — right-clicking a loaded row never changes its highlight,
                since that highlight drives the 3D-view recolor and Identify (§3.2 of that doc).
                eye/lock/color/rename/highlight all live here; Tree rows also support the same
-               double-click rename as the project panel. Each section's header keeps its own
-               _EyeToggle to show/hide everything in that section at once (see "Color
+               double-click rename as the project panel. Each `QScrollArea` built by
+               `_make_loaded_source_section`/`_make_loaded_tree_section` is kept on `self` as
+               `_loaded_source_scroll`/`_loaded_tree_scroll` (not just a local variable), so
+               `set_highlight` can scroll the hit row to the top of its section's viewport via
+               `_scroll_row_to_top` (docs/identify_scroll_plan.md). Each section's header keeps
+               its own _EyeToggle to show/hide everything in that section at once (see "Color
                customization"). Below the Source/Tree splitter sits a **"すべてアンロード"** button
                (`sig_unload_all_requested`, disabled when nothing is loaded — `RightPanel` judges
                this from its own row-dict sizes, no new count-passing API from `main.py`) — see
@@ -772,7 +776,9 @@ from polygon selection:
   - **The winning PoolKey is the answer** — `("src", sid)` highlights the owning source,
     `("tree", tid)` the owning individual. There is no assignment array to consult (docs §6.1),
     which is the same highlight state the right-panel name-click highlighting uses
-    (`RightPanel.set_highlight`).
+    (`RightPanel.set_highlight`). The highlighted row is also scrolled to the top of the
+    ロード済み panel's scroll area (whichever section — Source or Tree — the pick landed in;
+    it may not scroll while that section's group is collapsed, docs/identify_scroll_plan.md).
   - `PointCloudScene.show_pick_label(text)` draws a small Qt overlay label ("source / <name>" or
     "tree / <name>") near the cursor; `hide_pick_label()` removes it.
   - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color.

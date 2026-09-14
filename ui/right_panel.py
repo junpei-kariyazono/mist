@@ -43,6 +43,8 @@ RightPanel._toggle_loaded_group     ：　「ロード済み」グループの�
 RightPanel._set_group_expanded      ：　グループ本体の表示切替と外側QSplitterの配分復元
                                       （両方折り畳み時の上端固定は_setup_ui末尾の
                                       addStretch()が担う、docs/panel_collapse_plan.md §10）
+RightPanel._scroll_row_to_top       ：　指定した行がスクロール領域の上端に来るまでスクロール
+                                      （Identify用、docs/identify_scroll_plan.md）
 
 [シグナル]
 sig_source_visibility   ：　（ロード済み）ソースの表示/非表示切り替え (source_id, visible)
@@ -79,7 +81,9 @@ RightPanel.update_project_sources：　プロジェクトパネルのSource一�
 RightPanel.update_project_trees  ：　プロジェクトパネルのTree一覧を再構築（全個体）
 RightPanel.update_loaded_sources ：　ロード済みパネルのSource一覧を再構築（ロード済みのみ）
 RightPanel.update_loaded_trees   ：　ロード済みパネルのTree一覧を再構築（ロード済みのみ）
-RightPanel.set_highlight         ：　外部（Identify）からハイライト対象を設定し行背景を同期
+RightPanel.set_highlight         ：　外部（Identify）からハイライト対象を設定し行背景を同期、
+                                    該当行をロード済みパネルのスクロール領域の上端まで送る
+                                    （docs/identify_scroll_plan.md）
 RightPanel.set_advance_enabled   ：　「Advance」ボタンの有効・無効（プロジェクト未オープン時は無効、
                                     docs/advance_table_plan.md §4.2）
 """
@@ -600,6 +604,7 @@ class RightPanel(QWidget):
         self._loaded_source_layout.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(self._loaded_source_container)
         v.addWidget(scroll)
+        self._loaded_source_scroll = scroll   # Identifyで行を上端へ送るのに使う（§2.2）
         return container
 
     def _make_loaded_tree_section(self) -> QWidget:
@@ -635,6 +640,7 @@ class RightPanel(QWidget):
         self._loaded_tree_layout.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(self._loaded_tree_container)
         v.addWidget(scroll)
+        self._loaded_tree_scroll = scroll     # Identifyで行を上端へ送るのに使う（§2.2）
         return container
 
     def update_loaded_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
@@ -737,14 +743,23 @@ class RightPanel(QWidget):
         self._refresh_row_styles()
 
     def set_highlight(self, source_id: int | None, tree_id: int | None):
-        """外部（Identify）からハイライト対象を設定し、ロード済みパネルの行背景を同期する。
+        """外部（Identify）からハイライト対象を設定し、ロード済みパネルの行背景を同期して
+        該当行を上端までスクロールする。
 
         source/tree は排他（同時に1つだけ）。名前クリックのトグル判定と整合させるため
         内部の _highlighted_source_id/_tree_id も更新する。
+
+        スクロールはヒットした側のセクションだけに効く（もう一方は obj_id が None に
+        なるので `_scroll_row_to_top` が即座に抜ける、docs/identify_scroll_plan.md §2.4）。
+        両方 None（Escでの解除・プロジェクトを開き直し）のときは何も動かない（§3.4）。
         """
         self._highlighted_source_id = source_id
         self._highlighted_tree_id = tree_id
         self._refresh_row_styles()
+        self._scroll_row_to_top(self._loaded_source_scroll,
+                                 self._loaded_source_rows, source_id)
+        self._scroll_row_to_top(self._loaded_tree_scroll,
+                                 self._loaded_tree_rows, tree_id)
 
     def _refresh_row_styles(self):
         self._apply_row_highlight(self._loaded_source_rows, self._highlighted_source_id)
@@ -777,3 +792,26 @@ class RightPanel(QWidget):
         淡色表示は不要）。"""
         for rid, row in rows.items():
             row.setStyleSheet("background-color: #2d3d2d;" if rid == highlighted_id else "")
+
+    def _scroll_row_to_top(self, scroll: QScrollArea, rows: dict[int, QWidget],
+                           obj_id: int | None) -> None:
+        """`rows[obj_id]` の行が `scroll` のビューポート上端に来るまでスクロールする
+        （docs/identify_scroll_plan.md §4.2）。
+
+        行は `scroll.widget()`（＝コンテナ）の直接の子なので、`row.y()` がそのまま
+        コンテナ内の縦オフセットになり、垂直スクロールバーの値と同じ座標系にある（§2.3）。
+        レイアウトの上マージンを引いて、先頭行ではスクロールバーが最上部に来るようにする（§3.6）。
+
+        `ensureWidgetVisible()` を使わないのは、あれが「見える位置まで最小限」動かす関数で、
+        既に見えている行では動かないため（§3.1）。
+
+        `obj_id` が None（Escでのハイライト解除）や、行が無いときは何もしない（§3.4・§3.5）。
+        末尾付近の行は QScrollBar が値を下端で丸めるので上端までは来ない（§6）。
+        """
+        if obj_id is None:
+            return
+        row = rows.get(obj_id)
+        if row is None:
+            return
+        top_margin = scroll.widget().layout().contentsMargins().top()
+        scroll.verticalScrollBar().setValue(row.y() - top_margin)
