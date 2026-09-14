@@ -99,6 +99,12 @@ core/
                   first and rejected — see docs/c2c_distance_plan.md §11 vs §12 — because
                   detecting whether decimation is worthwhile cost about as much as the KD-tree
                   build it was meant to avoid.)
+  text_match.py   - normalize_for_search/matches_query: GUI-independent name search for the
+                  Advance table's search bar (docs/advance_search_plan.md). NFKC-normalizes and
+                  casefolds both sides before comparing (so full-width and half-width-kana input
+                  match), splits the query on whitespace and ANDs the tokens, and treats an
+                  empty/whitespace-only query as "match everything". No Qt import, covered by the
+                  pytest suite alongside the rest of core/.
 ui/
   left_panel.py - LeftPanel: left sidebar. Buttons outside the "Selection & Clip" group are
              QPushButton with icon-left (Open Project / Import LAS / Export LAS, plus a
@@ -240,6 +246,25 @@ ui/
              have already happened; `_refresh_states` then only repaints the ●/未保存 columns
              and the ロード/アンロード button text for every row — it never rebuilds rows, so
              sort order and scroll position survive a load/unload done from inside the dialog.
+             A search bar (`docs/advance_search_plan.md`) sits **once, above the `QTabWidget`**
+             and applies to both tabs at once (typing filters Source and Tree simultaneously).
+             It delegates matching to `core.text_match.matches_query` (NFKC normalization +
+             casefold, whitespace-split AND across tokens) and only ever calls `setRowHidden` —
+             rows are never rebuilt, so sort order/scroll position/the action-cell closures
+             survive a search like a sort does. The `Name` cell carries the catalog's raw name
+             (extension included for Source) in `_RAW_NAME_ROLE = Qt.UserRole + 1` (not plain
+             `UserRole`, since `loaded_table_dialog.py` already uses that role on its own `Name`
+             cell for `ident`) so a Source row matches even when searched by its `.las`/`.laz`
+             extension despite the cell displaying only the `stem`. Because `setRowHidden`
+             targets row numbers, not cell identity, a header-click sort leaves the hidden flags
+             pinned to the old rows; both tables' `sortIndicatorChanged` is connected to
+             re-apply the filter after every sort so hidden rows always track the searched-for
+             names. Hit counts show in the tab labels (`Source (12/57)` while filtering,
+             `Source (57)` at an empty query); `_refresh_states` still never touches the filter,
+             since a load/unload doesn't change any name. The `閉じる` button has
+             `setAutoDefault(False)`/`setDefault(False)` so pressing Enter in the search field
+             doesn't close the dialog (Qt would otherwise route Enter to it as the implicit
+             default button).
   loaded_table_dialog.py - LoadedTableDialog: modal dialog (shown from the ロード済み group
              header's "Advance" button, docs/loaded_advance_table_plan.md), listing the
              currently-loaded sources/individuals in two `QTabWidget` tabs. Row data comes from

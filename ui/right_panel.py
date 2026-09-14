@@ -31,7 +31,7 @@ Qtのボックスレイアウトが中央に配置してしまう、docs/panel_c
 RightPanel._setup_ui               ：　パネル全体のレイアウト構築（2グループ×QSplitter）
 RightPanel._make_project_group     ：　「プロジェクト」グループ（Source/Tree）の作成
 RightPanel._make_project_source_section：　プロジェクトパネルのSourceセクション作成
-RightPanel._make_project_tree_section  ：　プロジェクトパネルのTreeセクション作成（検索欄つき）
+RightPanel._make_project_tree_section  ：　プロジェクトパネルのTreeセクション作成
 RightPanel._make_loaded_group      ：　「ロード済み」グループ（Source/Tree、下部の全アンロードボタン含む）の作成
 RightPanel._make_loaded_source_section ：　ロード済みパネルのSourceセクション作成
 RightPanel._make_loaded_tree_section   ：　ロード済みパネルのTreeセクション作成
@@ -76,7 +76,7 @@ sig_loaded_advance_requested：　「ロード済み」見出し右端の「Adva
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_project_sources：　プロジェクトパネルのSource一覧を再構築（全ソース、未ロードも含む）
-RightPanel.update_project_trees  ：　プロジェクトパネルのTree一覧を再構築（全個体、検索欄でフィルタ）
+RightPanel.update_project_trees  ：　プロジェクトパネルのTree一覧を再構築（全個体）
 RightPanel.update_loaded_sources ：　ロード済みパネルのSource一覧を再構築（ロード済みのみ）
 RightPanel.update_loaded_trees   ：　ロード済みパネルのTree一覧を再構築（ロード済みのみ）
 RightPanel.set_highlight         ：　外部（Identify）からハイライト対象を設定し行背景を同期

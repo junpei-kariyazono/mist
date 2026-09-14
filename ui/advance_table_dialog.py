@@ -27,10 +27,24 @@ Qt内部の遅延更新のせいで位置がリアルタイムに追従しない
 見出しを分けている（`core.object_table.SourceRow/TreeRow`はどちらも保持したまま
 なので、`ref`等はコードからは削っていない — 表示だけを絞っている）。
 
+`QTabWidget`の上に検索欄を1本持ち（`ソース名・個体名の一部（空白区切りでAND）`）、
+Source/Treeの両タブへ同じ語を同時に適用する（docs/advance_search_plan.md）。判定は
+`core/text_match.py`（NFKC正規化 + casefold、空白区切りAND）へ委ね、一致しない行は
+`setRowHidden`で隠すだけで行は作り直さない。Sourceタブの`Name`列は表示が拡張子なし
+（`stem`）でも、検索は`_RAW_NAME_ROLE`に持たせた目録の生の名前（拡張子つき）に対して
+行うので`.las`と打っても当たる（§3.4）。並べ替えで`setRowHidden`のフラグが行番号に
+取り残されるため、`sortIndicatorChanged`のたびに絞り込みを貼り直す（§3.1）。タブ名は
+絞り込み中だけ`Source (12/57)`のように分子/分母を出す。`閉じる`ボタンは
+`setAutoDefault(False)`/`setDefault(False)`で既定ボタンから外してあり、検索欄で
+Enterを押してもダイアログは閉じない（§3.2）。
+
 関数一覧：
 ──────────────────────────────────────
 AdvanceTableDialog._build_source_tab   ：　Sourceタブのテーブルを構築する
 AdvanceTableDialog._build_tree_tab     ：　Treeタブのテーブルを構築する
+AdvanceTableDialog._make_search_bar    ：　タブの上に置く検索バーを作る（両タブへ同じ語を適用）
+AdvanceTableDialog._apply_filter       ：　検索語に一致しない行をsetRowHiddenで隠す
+AdvanceTableDialog._update_tab_labels  ：　絞り込み中のヒット件数をタブ名に反映する
 AdvanceTableDialog._action_icons       ：　ロード/アンロード/隣接ボタンのQIconをキャッシュして返す
 AdvanceTableDialog._make_action_cell   ：　行右端のロード/アンロード・隣接…ボタンのセルを作る（アイコン表示）
 AdvanceTableDialog._on_load_clicked    ：　ロード/アンロードボタン押下（sig_load_requestedを出す）
@@ -47,11 +61,12 @@ from PyQt5.QtCore import QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon
 from PyQt5.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from core.format_utils import format_point_count
 from core.object_table import build_source_rows, build_tree_rows, format_bytes
+from core.text_match import matches_query
 from core.tree_store import TreeStore
 from ui.adjacent_load_dialog import _MEMORY_WARN_BYTES
 from ui.widgets import _keep_cell_widgets_positioned, _load_svg_icon
@@ -65,6 +80,13 @@ _SOURCE_COLUMNS = ["", "Name", "点数", "未分類", "Prog.",
                    "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "メモリ", "操作"]
 _TREE_COLUMNS = ["", "未保存", "Name", "点数", "由来", "主な由来",
                  "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "メモリ", "操作"]
+
+_SOURCE_NAME_COL = _SOURCE_COLUMNS.index("Name")   # 1
+_TREE_NAME_COL = _TREE_COLUMNS.index("Name")       # 2
+# 目録の名前の生値（拡張子つき、§3.4）。Qt.UserRoleは避ける —
+# ui/loaded_table_dialog.py がNameセルのUserRoleにident（別の意味）を入れているため
+# （docs/advance_search_plan.md §3.4）。
+_RAW_NAME_ROLE = Qt.UserRole + 1
 
 # QTableWidgetの既定パレットは明るい配色のままなので、アプリのダークテーマ
 # （main.pyのグローバルスタイル・right_panel.pyの_section_labelと同系統）に合わせる。
@@ -125,23 +147,34 @@ class AdvanceTableDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        tabs = QTabWidget()
+        self._tabs = QTabWidget()
         self._source_table = self._build_source_tab()
         self._tree_table = self._build_tree_tab()
-        tabs.addTab(self._source_table, f"Source ({len(self._source_rows)})")
-        tabs.addTab(self._tree_table, f"Tree ({len(self._tree_rows)})")
-        layout.addWidget(tabs, stretch=1)
+        self._tabs.addTab(self._source_table, f"Source ({len(self._source_rows)})")
+        self._tabs.addTab(self._tree_table, f"Tree ({len(self._tree_rows)})")
+
+        layout.addWidget(self._make_search_bar())
+        layout.addWidget(self._tabs, stretch=1)
+
+        # 並べ替えでhiddenフラグが行番号に取り残されるため、貼り直す（§3.1）。
+        for table in (self._source_table, self._tree_table):
+            table.horizontalHeader().sortIndicatorChanged.connect(
+                lambda *_: self._apply_filter())
 
         self._summary_label = QLabel("")
         layout.addWidget(self._summary_label)
         self._update_summary()
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.button(QDialogButtonBox.Close).setText("閉じる")
+        close_button = buttons.button(QDialogButtonBox.Close)
+        close_button.setText("閉じる")
+        close_button.setAutoDefault(False)  # 検索欄のEnterで閉じない（§3.2）
+        close_button.setDefault(False)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
         self.resize(1000, 600)
+        self._search_edit.setFocus()
 
     # ──────────────────────────────────────
 
@@ -161,7 +194,9 @@ class AdvanceTableDialog(QDialog):
             table.setItem(row, 0, dot)
             self._source_dot_items[r.source_id] = dot
 
-            table.setItem(row, 1, QTableWidgetItem(Path(r.name).stem))
+            name_item = QTableWidgetItem(Path(r.name).stem)
+            name_item.setData(_RAW_NAME_ROLE, r.name)  # 拡張子つきでも当たるように（§3.4）
+            table.setItem(row, _SOURCE_NAME_COL, name_item)
             table.setItem(row, 2, _NumItem(format_point_count(r.n_points), r.n_points))
             table.setItem(row, 3, _NumItem(format_point_count(r.n_unassigned), r.n_unassigned))
             pct_text = "Done" if r.unclassified_pct == 0 else f"{r.unclassified_pct:.1f}%"
@@ -207,7 +242,9 @@ class AdvanceTableDialog(QDialog):
             table.setItem(row, 1, dirty_item)
             self._tree_dirty_items[r.tree_id] = dirty_item
 
-            table.setItem(row, 2, QTableWidgetItem(r.name))
+            name_item = QTableWidgetItem(r.name)
+            name_item.setData(_RAW_NAME_ROLE, r.name)
+            table.setItem(row, _TREE_NAME_COL, name_item)
             table.setItem(row, 3, _NumItem(format_point_count(r.n_points), r.n_points))
             table.setItem(row, 4, _NumItem(str(r.n_source_ids), r.n_source_ids))
             main_text = (f"{r.main_source_name} ({r.main_source_pct:.0f}%)"
@@ -229,6 +266,48 @@ class AdvanceTableDialog(QDialog):
         table.setSortingEnabled(True)
         _keep_cell_widgets_positioned(table, 12)  # 操作列のボタンをドラッグ中も追従させる
         return table
+
+    def _make_search_bar(self) -> QWidget:
+        """タブの上に置く検索バー。両タブへ同じ語を適用する（§1）。"""
+        bar = QWidget()
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(QLabel("検索:"))
+        self._search_edit = QLineEdit()
+        self._search_edit.setPlaceholderText("ソース名・個体名の一部（空白区切りでAND）")
+        self._search_edit.setClearButtonEnabled(True)
+        self._search_edit.textChanged.connect(lambda _text: self._apply_filter())
+        h.addWidget(self._search_edit, stretch=1)
+        return bar
+
+    def _apply_filter(self):
+        """検索語に一致しない行を隠す。行は作り直さない（§3.1）。
+
+        判定は行番号ではなく「そのときのNameセルの中身」で行うので、並べ替えの後に
+        呼んでも正しい行が隠れる（冪等）。
+        """
+        query = self._search_edit.text()
+        for table, name_col in ((self._source_table, _SOURCE_NAME_COL),
+                                 (self._tree_table, _TREE_NAME_COL)):
+            for row in range(table.rowCount()):
+                item = table.item(row, name_col)
+                if item is None:
+                    continue
+                haystack = item.data(_RAW_NAME_ROLE) or item.text()
+                table.setRowHidden(row, not matches_query(haystack, query))
+        self._update_tab_labels()
+
+    def _update_tab_labels(self):
+        """絞り込み中はタブ名を `Source (12/57)` にする。空クエリでは従来どおり件数だけ。"""
+        for index, (table, rows, title) in enumerate((
+                (self._source_table, self._source_rows, "Source"),
+                (self._tree_table, self._tree_rows, "Tree"))):
+            total = len(rows)
+            shown = sum(1 for row in range(table.rowCount())
+                        if not table.isRowHidden(row))
+            self._tabs.setTabText(
+                index, f"{title} ({total})" if shown == total
+                       else f"{title} ({shown}/{total})")
 
     @classmethod
     def _action_icons(cls) -> tuple[QIcon, QIcon, QIcon]:
@@ -286,7 +365,9 @@ class AdvanceTableDialog(QDialog):
 
     def _refresh_states(self):
         """ロード状態の列・未保存の列・ボタンのアイコンだけを現在のstoreに合わせる。
-        目録は変わらないので行の作り直し・並べ替え・スクロール位置の復元は要らない。"""
+        目録は変わらないので行の作り直し・並べ替え・スクロール位置の復元は要らない。
+        検索の絞り込みも呼ばない — 名前は変わらないので絞り込み結果も変わらない
+        （docs/advance_search_plan.md §4.4）。"""
         icon_load, icon_unload, _ = self._action_icons()
 
         for sid, dot in self._source_dot_items.items():
