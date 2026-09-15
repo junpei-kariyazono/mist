@@ -62,6 +62,9 @@ MIST/
                          # 見出しの⇅ボタンでProg./点数などに切り替えられる）
     ├── project_tree.py  # プロジェクト一覧の本体（QTreeView＋QStandardItemModel。
                          # 行ウィジェット方式より2桁速い）
+    ├── loaded_tree.py   # ロード済み一覧の本体（QTreeView＋QStandardItemModel、5列＝
+                         # lock/eye/色見本/Name/値。行の選択が3Dビューのハイライトに
+                         # 直結する点がproject_tree.pyと異なる）
     ├── export_dialog.py # LASエクスポート対象選択ダイアログ
     ├── adjacent_load_dialog.py # 隣接ソース・個体の一括ロード選択ダイアログ
     ├── advance_table_dialog.py # ソース・個体の詳細一覧テーブル（プロジェクトパネルのAdvanceボタン）

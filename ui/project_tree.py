@@ -102,8 +102,6 @@ _ITEM_FG = QColor("#ccc")
 _QSS = """
 QTreeView { background-color: #1e1e1e; border: none; outline: none; }
 QTreeView::item { padding: 1px 0; }
-QTreeView::item:selected { background-color: #2d3d2d; color: #ddd; }
-QTreeView::item:selected:!active { background-color: #2d3d2d; color: #ddd; }
 QHeaderView::section { background-color: #1e1e1e; color: #ccc; border: none;
                         border-bottom: 1px solid #444; padding: 2px 4px; }
 """

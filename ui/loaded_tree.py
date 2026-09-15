@@ -1,0 +1,641 @@
+"""
+loaded_tree.py
+==============
+ロード済みパネルの本体（共通の列ヘッダー＋Source/Treeの2フォルダ＋行）を1つの
+`QTreeView` で描く（行ウィジェット＋`QScrollArea`方式から置き換え、
+docs/loaded_panel_treeview_plan.md）。`ui/project_tree.py: ProjectTreeView` と
+同じ作りだが、共通の基底クラスは作らない（列の数・役割、選択の意味（見た目だけ／
+3Dビュー連動）、右クリックが選択を動かすかどうか、トグル列の有無、span と
+delegate の有無が全部違うため、同計画書 §1.5）。
+
+列は5つ（`COL_LOCK`〜`COL_METRIC`）:
+
+```
+┌────┬────┬────┬──────────────┬────────┐
+│lock│eye │色  │ Name         │ Prog.  │
+├────┴────┴────┴──────────────┴────────┤
+│ ▾ Source                          3  │  ← フォルダ行（setFirstColumnSpanned）
+│ 🔒 👁 ■ src_001              12.3%  │
+├────────────────────────────────────────┤
+│ ▾ Tree                           12  │
+│ 🔒 👁 ■ tree_001                     │
+└────────────────────────────────────────┘
+```
+
+eye/lock/色見本は**独立した3列にDecorationRoleのQIconを置くだけ**（`QStyledItemDelegate`
+も`setIndexWidget`も使わない、§1.1）。アイコンは`__init__`で4枚（lock/eye×on/off）
+作って使い回し、色見本のQIconは色ごとにキャッシュする ―― 行ごとの`setStyleSheet`も
+`QPixmap`の生成も1回も行わない。
+
+ハイライトは`QTreeView`の標準選択そのもの（`SingleSelection`/`SelectRows`）にする。
+プロジェクトパネルの選択が見た目だけなのに対し、ここは**3Dビューの強調とIdentifyに
+連動する状態**なので（§1.2）、以下の3経路だけは選択を動かしてはいけない：
+eye/lock/色見本のクリック（`mousePressEvent`が`super()`を呼ばずに処理する）、
+右クリック（`_on_context_menu`は`indexAt`を読むだけで選択しない、プロジェクト側と
+逆なので注意、§3.4の8）、`set_highlight`とモデル作り直し後の選択復元（`_syncing`
+フラグで`sig_*_highlighted`を出さない、§4.7の6）。
+
+クラス一覧：
+──────────────────────────────────────
+LoadedTreeView                     ：　ロード済みパネルの本体（本ファイルで完結する唯一のクラス）
+LoadedTreeView.set_sources         ：　Source側の描画引数（names/colors/metrics/locked/visible）を控えて作り直す
+LoadedTreeView.set_trees           ：　Tree側の描画引数を控えて作り直す
+LoadedTreeView.set_metric_key      ：　行の右端に出すプロパティ（既定Prog.）を切り替えて作り直す
+LoadedTreeView.metric_key          ：　いまの表示プロパティ（読み取り専用）
+LoadedTreeView.set_distance_available：　C2Cの有無で⇅候補に「距離」を足す/外す
+                                      （無くなったのに選択中ならProg.に戻す）
+LoadedTreeView.metric_specs        ：　いまの⇅候補（`RightPanel`がメニューを組むのに読む）
+LoadedTreeView.set_highlight       ：　外部（Identify）からの選択。シグナルは出さない
+LoadedTreeView.edit_tree_name      ：　指定した個体の名前セルの編集を開始する（右クリックメニュー用）
+LoadedTreeView.row_count           ：　Source＋Treeの行数（`RightPanel`のボタン有効化に使う）
+LoadedTreeView.refresh             ：　モデルを作り直す（展開状態・選択・スクロール位置を保ったまま）
+
+[内部処理]
+LoadedTreeView._build_folder       ：　1フォルダ分（Source or Tree）のQStandardItemツリーを組む
+LoadedTreeView._swatch_icon        ：　色見本のQIcon（色ごとにキャッシュ）
+LoadedTreeView._set_folder_arrow   ：　フォルダ項目のテキスト先頭の▾/▸を書き換える
+LoadedTreeView._restore_selection  ：　refresh()前に控えた選択をモデル作り直し後に復元する（_syncing）
+LoadedTreeView._update_header_eye_icon：　列1（eye）のヘッダーアイコンを全表示状態に合わせて描き直す
+LoadedTreeView.mousePressEvent     ：　フォルダ開閉→トグル列→選択解除→標準選択、の順で判定する
+LoadedTreeView._handle_toggle_click：　lock/eye/色見本クリックの処理（選択は動かさない）
+LoadedTreeView._on_selection_changed：　選択変更→sig_source_highlighted/sig_tree_highlighted
+LoadedTreeView._on_expanded        ：　フォルダの展開シグナル→三角の更新＋状態の記憶
+LoadedTreeView._on_collapsed       ：　フォルダの折り畳みシグナル→三角の更新＋状態の記憶
+LoadedTreeView._on_header_clicked  ：　列1＝全表示トグル、列3/4＝ソートfield/向きの切り替え
+LoadedTreeView._on_context_menu    ：　行の右クリック。選択は動かさずsig_context_menu_requestedを出す
+LoadedTreeView._on_item_changed    ：　個体名セルの編集確定。作り直し中は無視する（_building）
+
+_FolderCountDelegate                ：　フォルダ行だけ`option.rect`の右端に件数を右寄せで描く（§1.3）
+
+[シグナル]（`RightPanel`の同名シグナルへそのまま中継される）
+sig_source_visibility       ：　(source_id, visible)
+sig_tree_visibility         ：　(tree_id, visible)
+sig_source_lock_changed     ：　(source_id, locked)
+sig_tree_lock_changed       ：　(tree_id, locked)
+sig_source_color_changed    ：　(source_id, color[r,g,b])
+sig_tree_color_changed      ：　(tree_id, color[r,g,b])
+sig_source_highlighted      ：　source_id(int) | None
+sig_tree_highlighted        ：　tree_id(int) | None
+sig_all_visible             ：　bool（ヘッダーのeye列クリック）
+sig_tree_renamed            ：　(tree_id, new_name)
+sig_context_menu_requested  ：　(viewport, pos, is_source, ident) ―
+                               メニューの組み立ては呼び出し側（RightPanel._show_load_menu）
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PyQt5.QtCore import Qt, QModelIndex, QItemSelectionModel, QSize, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItem, QStandardItemModel
+from PyQt5.QtWidgets import QHeaderView, QStyledItemDelegate, QTreeView
+
+from core.panel_metrics import (
+    METRIC_DISTANCE, METRIC_PROG, MetricSpec, format_metric, loaded_metrics, metric_spec,
+    sorted_ids,
+)
+from ui.widgets import _load_icon, _load_svg_icon, _show_palette_popup
+
+_ITEM_INDENT = 14          # 子行の字下げ（旧 right_panel._ITEM_INDENT と同じ値）
+_TOGGLE_COL_WIDTH = 22
+COL_LOCK, COL_EYE, COL_SWATCH, COL_NAME, COL_METRIC = range(5)
+_TOGGLE_COLS = (COL_LOCK, COL_EYE, COL_SWATCH)
+
+_ROLE_KIND = Qt.UserRole + 1      # "source" / "tree" / _KIND_FOLDER
+_ROLE_IDENT = Qt.UserRole + 2
+_ROLE_OLD_NAME = Qt.UserRole + 3  # 改名前の表示名（空入力を元に戻すため）
+_ROLE_LABEL = Qt.UserRole + 4     # フォルダの三角抜きラベル（"Source"/"Tree"）
+_ROLE_COUNT = Qt.UserRole + 5     # フォルダの件数（delegateが右端に描く）
+_ROLE_LOCKED = Qt.UserRole + 6    # lock列の現在状態（bool）
+_ROLE_VISIBLE = Qt.UserRole + 7   # eye列の現在状態（bool）
+_ROLE_COLOR = Qt.UserRole + 8     # 色見本の現在色（list[float]、パレットポップアップのcurrent用）
+
+_KIND_FOLDER = "folder"
+
+_FOLDER_BG = QColor("#333")
+_FOLDER_FG = QColor("#ccc")
+_COUNT_FG = QColor("#888")
+_ITEM_FG = QColor("#ccc")
+
+# 選択のハイライト色はQt（Fusion）の既定（#308cc6、Active/Inactive同値）のまま。
+# QTreeView::item:selected は書かない（docs/loaded_panel_treeview_plan.md §1.4）。
+_QSS = """
+QTreeView { background-color: #1e1e1e; border: none; outline: none; }
+QTreeView::item { padding: 1px 0; }
+QHeaderView::section { background-color: #1e1e1e; color: #ccc; border: none;
+                        border-bottom: 1px solid #444; padding: 2px 4px; }
+"""
+
+
+class _FolderCountDelegate(QStyledItemDelegate):
+    """フォルダ行だけ、`super().paint()`の後に`option.rect`の右端へ件数を右寄せで描く
+    （span中はフォルダの項目だけが描画されるので、他の行では`_ROLE_COUNT`がNoneのまま
+    何もしない、§1.3）。"""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        count = index.data(_ROLE_COUNT)
+        if count is None:
+            return
+        painter.save()
+        painter.setPen(_COUNT_FG)
+        painter.drawText(option.rect.adjusted(0, 0, -6, 0),
+                          Qt.AlignRight | Qt.AlignVCenter, str(count))
+        painter.restore()
+
+
+class LoadedTreeView(QTreeView):
+    """ロード済みパネルの Source / Tree を1つの QTreeView で描く。"""
+
+    sig_source_visibility = pyqtSignal(int, bool)
+    sig_tree_visibility = pyqtSignal(int, bool)
+    sig_source_lock_changed = pyqtSignal(int, bool)
+    sig_tree_lock_changed = pyqtSignal(int, bool)
+    sig_source_color_changed = pyqtSignal(int, list)
+    sig_tree_color_changed = pyqtSignal(int, list)
+    sig_source_highlighted = pyqtSignal(object)
+    sig_tree_highlighted = pyqtSignal(object)
+    sig_all_visible = pyqtSignal(bool)
+    sig_tree_renamed = pyqtSignal(int, str)
+    sig_context_menu_requested = pyqtSignal(object, object, bool, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self._source_args: tuple | None = None   # (names, colors, metrics, locked, visible)
+        self._tree_args: tuple | None = None
+        self._metric_key: str = METRIC_PROG
+        self._distance_available: bool = False
+        self._sort_field: str = "name"
+        self._sort_ascending: bool = True
+        self._source_expanded: bool = True
+        self._tree_expanded: bool = True
+        self._all_visible_state: bool = True
+        self._building = False
+        self._syncing = False     # True の間はsig_*_highlightedを出さない（§4.7の6）
+
+        self._source_name_items: dict[int, QStandardItem] = {}
+        self._tree_name_items: dict[int, QStandardItem] = {}
+        self._source_folder_item: QStandardItem | None = None
+        self._tree_folder_item: QStandardItem | None = None
+
+        self._icon_lock_on = _load_icon("lock.png", QColor("#eee"))
+        self._icon_lock_off = _load_icon("lock.png", QColor("#444"))
+        self._icon_eye_on = _load_icon("eye.png", QColor("#eee"))
+        self._icon_eye_off = _load_icon("eye.png", QColor("#444"))
+        self._source_icon = _load_svg_icon("ti-cloud.svg", QColor("#ccc"), size=14)
+        self._tree_icon = _load_svg_icon("ti-tree.svg", QColor("#ccc"), size=14)
+        self._swatch_icon_cache: dict[tuple[int, int, int], QIcon] = {}
+
+        model = QStandardItemModel(self)
+        model.setColumnCount(5)   # ヘッダーの列モード設定より前に列を確保しておく必要がある
+        model.itemChanged.connect(self._on_item_changed)
+        self.setModel(model)
+        self.selectionModel().selectionChanged.connect(self._on_selection_changed)
+
+        self.setUniformRowHeights(True)
+        self.setRootIsDecorated(False)
+        self.setIndentation(_ITEM_INDENT)
+        self.setIconSize(QSize(14, 14))
+        self.setTextElideMode(Qt.ElideRight)
+        self.setSelectionMode(QTreeView.SingleSelection)
+        self.setSelectionBehavior(QTreeView.SelectRows)
+        self.setEditTriggers(QTreeView.DoubleClicked)   # 個体の名前セルだけ編集可
+        self.setExpandsOnDoubleClick(False)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setItemDelegate(_FolderCountDelegate(self))
+
+        header = self.header()
+        header.setMinimumSectionSize(20)      # 既定36pxのままだと22px列が作れない（§3.4の8）
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setStretchLastSection(False)
+        header.sectionClicked.connect(self._on_header_clicked)
+
+        self.expanded.connect(self._on_expanded)
+        self.collapsed.connect(self._on_collapsed)
+        self.customContextMenuRequested.connect(self._on_context_menu)
+
+        self.setStyleSheet(_QSS)
+
+    def _swatch_icon(self, color: list[float]) -> QIcon:
+        """色見本のQIcon。PALETTE_COLORSは有限なので色ごとにキャッシュする
+        （毎行QPixmapを描くと§3.1の速度が出ない）。"""
+        key = tuple(int(c * 255) for c in color[:3])
+        icon = self._swatch_icon_cache.get(key)
+        if icon is None:
+            pm = QPixmap(14, 14)
+            pm.fill(QColor(*key))
+            painter = QPainter(pm)
+            painter.setPen(QColor("#555"))
+            painter.drawRect(0, 0, 13, 13)
+            painter.end()
+            icon = QIcon(pm)
+            self._swatch_icon_cache[key] = icon
+        return icon
+
+    # ──────────────────────────────────────
+    # 公開API
+    # ──────────────────────────────────────
+
+    def set_sources(self, source_names: dict[int, str], source_colors: dict[int, list[float]],
+                     metrics: dict[int, dict[str, float | int | None]],
+                     source_locked: dict[int, bool],
+                     source_visible: dict[int, bool] | None = None):
+        self._source_args = (source_names, source_colors, metrics, source_locked, source_visible)
+        self.refresh()
+
+    def set_trees(self, tree_names: dict[int, str], tree_colors: dict[int, list[float]],
+                   metrics: dict[int, dict[str, float | int | None]],
+                   tree_locked: dict[int, bool],
+                   tree_visible: dict[int, bool] | None = None):
+        self._tree_args = (tree_names, tree_colors, metrics, tree_locked, tree_visible)
+        self.refresh()
+
+    def set_metric_key(self, key: str):
+        self._metric_key = key
+        self.refresh()
+
+    @property
+    def metric_key(self) -> str:
+        return self._metric_key
+
+    def set_distance_available(self, available: bool):
+        """C2Cの有無で⇅候補に「距離」を足す/外す。無くなったのに選択中ならProg.に戻す
+        （docs/c2c_panel_metric_plan.md、docs/loaded_panel_treeview_plan.md §4.4）。"""
+        self._distance_available = available
+        if not available and self._metric_key == METRIC_DISTANCE:
+            self._metric_key = METRIC_PROG
+        self.refresh()
+
+    @property
+    def metric_specs(self) -> tuple[MetricSpec, ...]:
+        return loaded_metrics(self._distance_available)
+
+    def row_count(self) -> int:
+        return len(self._source_name_items) + len(self._tree_name_items)
+
+    def edit_tree_name(self, tree_id: int):
+        """指定した個体の名前セルの編集を開始する（右クリックメニューの「名前を変更」用）。"""
+        item = self._tree_name_items.get(tree_id)
+        if item is None:
+            return
+        index = item.index()
+        self.setCurrentIndex(index)
+        self.edit(index)
+
+    def set_highlight(self, source_id: int | None, tree_id: int | None):
+        """外部（Identify）からの選択。シグナルは出さない（`_syncing`、§4.7の6）。
+        該当行が畳んだフォルダの中にあるときは先に開き、上端までスクロールする
+        （`scrollTo(PositionAtTop)`、末尾付近は現行の`_scroll_row_to_top`と同じく
+        スクロールバーの丸めで上端までは来ない、§3.4の4）。"""
+        self._syncing = True
+        try:
+            item = None
+            if source_id is not None:
+                item = self._source_name_items.get(source_id)
+            if tree_id is not None:
+                item = self._tree_name_items.get(tree_id)
+            if item is None:
+                self.selectionModel().clearSelection()
+                self.setCurrentIndex(QModelIndex())
+                return
+            parent = item.parent()
+            if parent is not None and not self.isExpanded(parent.index()):
+                self.setExpanded(parent.index(), True)
+                if parent is self._source_folder_item:
+                    self._source_expanded = True
+                elif parent is self._tree_folder_item:
+                    self._tree_expanded = True
+            index = item.index()
+            self.setCurrentIndex(index)
+            self.selectionModel().select(
+                index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+            self.scrollTo(index, QTreeView.PositionAtTop)
+        finally:
+            self._syncing = False
+
+    def refresh(self):
+        """モデルを作り直す。展開状態・選択（＝ハイライト）・スクロール位置を保つ。
+        `_syncing`で丸ごと挟むので、`model.clear()`や選択の復元が
+        `sig_*_highlighted`を誤って出すことはない（§4.7の6）。"""
+        self._building = True
+        self._syncing = True
+        try:
+            model = self.model()
+            scroll_val = self.verticalScrollBar().value()
+            sel = self.selected()
+
+            model.clear()
+            model.setColumnCount(5)
+            spec = metric_spec(self.metric_specs, self._metric_key)
+            model.setHorizontalHeaderLabels(["", "", "", "Name", spec.label])
+            model.horizontalHeaderItem(COL_METRIC).setToolTip(spec.tooltip)
+            eye_header_item = QStandardItem()
+            eye_header_item.setIcon(self._icon_eye_on if self._all_visible_state
+                                     else self._icon_eye_off)
+            model.setHorizontalHeaderItem(COL_EYE, eye_header_item)
+
+            header = self.header()
+            header.setSectionResizeMode(COL_LOCK, QHeaderView.Fixed)
+            header.resizeSection(COL_LOCK, _ITEM_INDENT + _TOGGLE_COL_WIDTH)
+            for c in (COL_EYE, COL_SWATCH):
+                header.setSectionResizeMode(c, QHeaderView.Fixed)
+                header.resizeSection(c, _TOGGLE_COL_WIDTH)
+            header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
+            header.setSectionResizeMode(COL_METRIC, QHeaderView.Interactive)
+
+            self._source_name_items = {}
+            self._tree_name_items = {}
+            root = model.invisibleRootItem()
+
+            src_names, src_colors, src_metrics, src_locked, src_visible = (
+                self._source_args or ({}, {}, {}, {}, None))
+            tree_names, tree_colors, tree_metrics, tree_locked, tree_visible = (
+                self._tree_args or ({}, {}, {}, {}, None))
+            src_display = {sid: Path(name).stem for sid, name in src_names.items()}
+
+            src_folder, src_blanks = self._build_folder(
+                "source", "Source", self._source_icon, self._source_expanded,
+                src_display, src_colors, src_metrics, src_locked, src_visible,
+                self._source_name_items)
+            tree_folder, tree_blanks = self._build_folder(
+                "tree", "Tree", self._tree_icon, self._tree_expanded,
+                tree_names, tree_colors, tree_metrics, tree_locked, tree_visible,
+                self._tree_name_items)
+            root.appendRow([src_folder] + src_blanks)
+            root.appendRow([tree_folder] + tree_blanks)
+            self.setFirstColumnSpanned(0, QModelIndex(), True)   # フォルダ名クリップ対策（§1.3）
+            self.setFirstColumnSpanned(1, QModelIndex(), True)
+
+            self._source_folder_item = src_folder
+            self._tree_folder_item = tree_folder
+            self.setExpanded(src_folder.index(), self._source_expanded)
+            self.setExpanded(tree_folder.index(), self._tree_expanded)
+
+            self.header().setSortIndicator(
+                COL_NAME if self._sort_field == "name" else COL_METRIC,
+                Qt.AscendingOrder if self._sort_ascending else Qt.DescendingOrder)
+
+            self._restore_selection(sel)
+            self.resizeColumnToContents(COL_METRIC)
+
+            self.updateGeometries()
+            self.verticalScrollBar().setValue(scroll_val)
+        finally:
+            self._building = False
+            self._syncing = False
+
+    # ──────────────────────────────────────
+    # 内部処理
+    # ──────────────────────────────────────
+
+    def _build_folder(self, kind: str, label: str, icon: QIcon, expanded: bool,
+                       display_names: dict[int, str], colors: dict[int, list[float]],
+                       metrics: dict[int, dict[str, float | int | None]],
+                       locked_map: dict[int, bool], visible_map: dict[int, bool] | None,
+                       name_items_out: dict[int, QStandardItem],
+                       ) -> tuple[QStandardItem, list[QStandardItem]]:
+        """1フォルダ分（Source or Tree）のQStandardItemツリーを組み、
+        (folder_item, blank_sibling_items) を返す。5列ぶんappendRowできるよう、
+        フォルダ項目には空の同背景アイテムを4つ添える（span中は描かれない）。"""
+        folder_item = QStandardItem()
+        folder_item.setFlags(Qt.ItemIsEnabled)
+        folder_item.setData(_KIND_FOLDER, _ROLE_KIND)
+        folder_item.setData(label, _ROLE_LABEL)
+        folder_item.setData(len(display_names), _ROLE_COUNT)
+        folder_item.setBackground(_FOLDER_BG)
+        folder_item.setForeground(_FOLDER_FG)
+        font = folder_item.font()
+        font.setBold(True)
+        folder_item.setFont(font)
+        folder_item.setIcon(icon)
+        self._set_folder_arrow(folder_item, expanded)
+
+        blanks = []
+        for _ in range(4):
+            blank = QStandardItem()
+            blank.setFlags(Qt.ItemIsEnabled)
+            blank.setBackground(_FOLDER_BG)
+            blanks.append(blank)
+
+        ordered_ids = sorted_ids(display_names, metrics, self._metric_key,
+                                  self._sort_field, self._sort_ascending)
+        for ident in ordered_ids:
+            display_name = display_names[ident]
+            locked = locked_map.get(ident, False)
+            visible = visible_map.get(ident, True) if visible_map is not None else True
+            color = colors[ident]
+
+            lock_item = QStandardItem()
+            lock_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            lock_item.setIcon(self._icon_lock_on if locked else self._icon_lock_off)
+            lock_item.setData(locked, _ROLE_LOCKED)
+
+            eye_item = QStandardItem()
+            eye_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            eye_item.setIcon(self._icon_eye_on if visible else self._icon_eye_off)
+            eye_item.setData(visible, _ROLE_VISIBLE)
+
+            swatch_item = QStandardItem()
+            swatch_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            swatch_item.setIcon(self._swatch_icon(color))
+            swatch_item.setData(list(color), _ROLE_COLOR)
+
+            name_item = QStandardItem(display_name)
+            name_item.setToolTip(display_name)
+            name_item.setForeground(_ITEM_FG)
+            name_item.setData(display_name, _ROLE_OLD_NAME)
+            flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+            if kind == "tree":
+                flags |= Qt.ItemIsEditable   # Sourceはダブルクリックしても編集できない
+            name_item.setFlags(flags)
+
+            metric_item = QStandardItem(format_metric(
+                self._metric_key, metrics.get(ident, {}).get(self._metric_key)))
+            metric_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            metric_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            metric_item.setForeground(_ITEM_FG)
+
+            for it in (lock_item, eye_item, swatch_item, name_item, metric_item):
+                it.setData(kind, _ROLE_KIND)
+                it.setData(ident, _ROLE_IDENT)
+
+            folder_item.appendRow([lock_item, eye_item, swatch_item, name_item, metric_item])
+            name_items_out[ident] = name_item
+
+        return folder_item, blanks
+
+    @staticmethod
+    def _set_folder_arrow(item: QStandardItem, expanded: bool):
+        label = item.data(_ROLE_LABEL)
+        item.setText(("▾ " if expanded else "▸ ") + label)
+
+    def _restore_selection(self, sel: tuple[str, int] | None):
+        if sel is None:
+            return
+        kind, ident = sel
+        items = self._source_name_items if kind == "source" else self._tree_name_items
+        item = items.get(ident)
+        if item is None:
+            return
+        index = item.index()
+        self.setCurrentIndex(index)
+        self.selectionModel().select(
+            index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+
+    def selected(self) -> tuple[str, int] | None:
+        """選択中の行を (kind, ident) で返す。フォルダ行や無選択ならNone。"""
+        sel_model = self.selectionModel()
+        if sel_model is None:
+            return None
+        rows = sel_model.selectedRows(COL_NAME)
+        if not rows:
+            return None
+        item = self.model().itemFromIndex(rows[0])
+        if item is None:
+            return None
+        kind = item.data(_ROLE_KIND)
+        if kind not in ("source", "tree"):
+            return None
+        return (kind, item.data(_ROLE_IDENT))
+
+    def _update_header_eye_icon(self):
+        item = self.model().horizontalHeaderItem(COL_EYE)
+        if item is not None:
+            item.setIcon(self._icon_eye_on if self._all_visible_state else self._icon_eye_off)
+
+    def mousePressEvent(self, event):
+        """§4.2の5段階の順で判定する。フォルダ判定をトグル列の判定より先に行う
+        （span中の`indexAt`は常に列0を返すため、§4.7の4）。"""
+        index = self.indexAt(event.pos())
+        if not index.isValid() or event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        kind_item = self.model().itemFromIndex(index.siblingAtColumn(0))
+        if kind_item is None:
+            super().mousePressEvent(event)
+            return
+        kind = kind_item.data(_ROLE_KIND)
+        if kind == _KIND_FOLDER:
+            self.setExpanded(index, not self.isExpanded(index))
+            return
+        if index.column() in _TOGGLE_COLS:
+            self._handle_toggle_click(index)
+            return
+        if self.selectionModel().isRowSelected(index.row(), index.parent()):
+            self.selectionModel().clearSelection()
+            self.setCurrentIndex(QModelIndex())
+            return
+        super().mousePressEvent(event)
+
+    def _handle_toggle_click(self, index):
+        """lock/eye/色見本クリックの処理。選択（＝3Dのハイライト）は動かさない
+        （呼び出し元の`mousePressEvent`が`super()`を呼ばないことで保証される、§4.7の8）。"""
+        kind_item = self.model().itemFromIndex(index.siblingAtColumn(0))
+        kind = kind_item.data(_ROLE_KIND)
+        ident = kind_item.data(_ROLE_IDENT)
+        item = self.model().itemFromIndex(index)
+        col = index.column()
+        if col == COL_LOCK:
+            locked = not item.data(_ROLE_LOCKED)
+            item.setData(locked, _ROLE_LOCKED)
+            item.setIcon(self._icon_lock_on if locked else self._icon_lock_off)
+            sig = self.sig_source_lock_changed if kind == "source" else self.sig_tree_lock_changed
+            sig.emit(ident, locked)
+        elif col == COL_EYE:
+            visible = not item.data(_ROLE_VISIBLE)
+            item.setData(visible, _ROLE_VISIBLE)
+            item.setIcon(self._icon_eye_on if visible else self._icon_eye_off)
+            sig = self.sig_source_visibility if kind == "source" else self.sig_tree_visibility
+            sig.emit(ident, visible)
+        elif col == COL_SWATCH:
+            current = item.data(_ROLE_COLOR)
+            sig = self.sig_source_color_changed if kind == "source" else self.sig_tree_color_changed
+            _show_palette_popup(
+                self.viewport(), lambda c, i=ident, s=sig: s.emit(i, c),
+                current=current, anchor_rect=self.visualRect(index))
+
+    def _on_selection_changed(self, *_args):
+        if self._syncing:
+            return
+        sel = self.selected()
+        if sel is None:
+            self.sig_source_highlighted.emit(None)   # main.py側でtree側も一緒にNoneになる
+            return
+        kind, ident = sel
+        if kind == "source":
+            self.sig_source_highlighted.emit(ident)
+        else:
+            self.sig_tree_highlighted.emit(ident)
+
+    def _on_expanded(self, index):
+        self._on_folder_toggled(index, True)
+
+    def _on_collapsed(self, index):
+        self._on_folder_toggled(index, False)
+
+    def _on_folder_toggled(self, index, expanded: bool):
+        item = self.model().itemFromIndex(index.siblingAtColumn(0))
+        if item is None or item.data(_ROLE_KIND) != _KIND_FOLDER:
+            return
+        self._set_folder_arrow(item, expanded)
+        if item is self._source_folder_item:
+            self._source_expanded = expanded
+        elif item is self._tree_folder_item:
+            self._tree_expanded = expanded
+
+    def _on_header_clicked(self, col: int):
+        if col == COL_EYE:
+            self._all_visible_state = not self._all_visible_state
+            self._update_header_eye_icon()
+            self.sig_all_visible.emit(self._all_visible_state)
+            return
+        if col == COL_NAME:
+            field = "name"
+        elif col == COL_METRIC:
+            field = "metric"
+        else:
+            return
+        if self._sort_field == field:
+            self._sort_ascending = not self._sort_ascending
+        else:
+            self._sort_field = field
+            self._sort_ascending = True
+        self.refresh()
+
+    def _on_context_menu(self, pos):
+        """行の右クリック。選択は動かさない（`docs/unload_plan.md` §3.2。
+        プロジェクト側は逆に選択するので、そちらのコードをコピーしてくるときの
+        落とし穴になる、§4.7の7）。"""
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return
+        item = self.model().itemFromIndex(index.siblingAtColumn(0))
+        if item is None or item.data(_ROLE_KIND) not in ("source", "tree"):
+            return
+        is_source = item.data(_ROLE_KIND) == "source"
+        ident = item.data(_ROLE_IDENT)
+        self.sig_context_menu_requested.emit(self.viewport(), pos, is_source, ident)
+
+    def _on_item_changed(self, item: QStandardItem):
+        """個体名セルの編集確定。モデルを作り直している最中（`_building`）は無視する
+        （§4.7の5。忘れると作り直しのたびに全個体ぶんのsig_tree_renamedが飛ぶ）。"""
+        if self._building:
+            return
+        if item.column() != COL_NAME or item.data(_ROLE_KIND) != "tree":
+            return
+        tree_id = item.data(_ROLE_IDENT)
+        old_name = item.data(_ROLE_OLD_NAME)
+        new_name = item.text().strip()
+        if not new_name:
+            self._building = True
+            item.setText(old_name)
+            self._building = False
+            return
+        if new_name == old_name:
+            return
+        item.setData(new_name, _ROLE_OLD_NAME)
+        item.setToolTip(new_name)
+        # イベントループに戻してから出す（呼び出し側がここでパネルを作り直すため）
+        QTimer.singleShot(0, lambda tid=tree_id, name=new_name: self.sig_tree_renamed.emit(tid, name))

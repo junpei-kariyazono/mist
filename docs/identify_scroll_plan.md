@@ -1,5 +1,9 @@
 # Identify でピックした行を自動スクロールで上端に出す
 
+> 本計画の`_scroll_row_to_top`（`QScrollArea`の垂直スクロールバー操作）は、
+> `docs/loaded_panel_treeview_plan.md`で`QTreeView`の`scrollTo(index,
+> QTreeView.PositionAtTop)`1行に置き換わった。以下は経緯の記録として残す。
+
 3D ビューで `Identify Point`（所属確認）を使って点をピックしたとき、
 **ロード済みパネルの該当行がスクロール領域の一番上に来る**ようにするための計画。
 

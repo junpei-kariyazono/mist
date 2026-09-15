@@ -1,5 +1,8 @@
 # 「ロード済み」パネルを「フォルダ＋アイテム」構造に変える
 
+> 本計画の行ウィジェット＋`QScrollArea`という本体は、`docs/loaded_panel_treeview_plan.md`で
+> `QTreeView`（`ui/loaded_tree.py: LoadedTreeView`）に置き換わった。以下は経緯の記録として残す。
+
 右パネル下段の「ロード済み」グループ（表示制御＝eye / lock / 色を集約したパネル。
 会話では「ディスプレイパネル」と呼ばれている）の中身を、`Source` / `Tree` の
 **2 つのフォルダ**と、その中にインデントして並ぶアイテム行に組み替え、

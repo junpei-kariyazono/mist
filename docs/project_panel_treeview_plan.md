@@ -38,7 +38,7 @@
 | ロード状態のドット | 子行の `DecorationRole` に**あらかじめ作った `QPixmap` 2枚**（緑/グレー）。**行ごとの `setStyleSheet` は 1 回も呼ばない** |
 | 名前のツールチップ | `Qt.ToolTipRole` にフル名（現行の `_stretch_name_label` と同じ情報） |
 | 選択（ハイライト） | **`QTreeView` の標準選択（`SingleSelection`）に載せる。左クリックでも選択される**（現行は右クリックのみ、§1.3）。右クリックは従来どおり、メニューを出す前にその行を選択する |
-| 選択の色 | 現行のハイライトと同じ `#2d3d2d`（QSS の `QTreeView::item:selected`） |
+| 選択の色 | 現行のハイライトと同じ `#2d3d2d`（QSS の `QTreeView::item:selected`） → 既定色に戻した（`docs/loaded_panel_treeview_plan.md` フェーズ1） |
 | 個体の改名 | 個体の名前セルだけ `ItemIsEditable`。ダブルクリックと右クリックメニューの「名前を変更」（`view.edit(index)`）から編集、Enter/フォーカス外れで確定、ESC で取り消し（`_InlineEditLabel` と同じ作法をビューの標準機能で得る） |
 | 改名の発火 | `model.itemChanged` を使い、**作り直し中は無視する**（`_building` フラグ、§4.8 の 3） |
 | 右クリックメニュー | 現行の `_show_load_menu` をそのまま使う（**メニューの中身・順序・条件は変えない**）。位置は `view.viewport().mapToGlobal(pos)` |
@@ -614,6 +614,7 @@ QHeaderView::section { background-color: #1e1e1e; color: #ccc; border: none;
   そこまでやれば `_make_list_row` / `_apply_row_highlight` / `_scroll_row_to_top` /
   `_column_header_margins` / `_FolderHeader` が全部消え、`ui/right_panel.py` は
   見出しとシグナルの中継だけになる
+  → `docs/loaded_panel_treeview_plan.md` で実施（delegateではなく独立3列、§1.1）
 - モデルを `QStandardItemModel` から自前の `QAbstractItemModel` に替える
   （目録の辞書を直接見る）。行数がもう 1 桁増えたら
 - 行を全部作り直すのをやめ、**変わった行だけ `setData` する**。
