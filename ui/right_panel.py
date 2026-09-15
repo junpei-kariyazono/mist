@@ -1166,9 +1166,23 @@ class RightPanel(QWidget):
 
     def _apply_row_highlight(self, rows: dict, highlighted_id: int | None):
         """行のハイライト背景を1箇所で組み立てる（ロード済みパネルのみ。全て読み込み済みのため
-        淡色表示は不要）。"""
+        淡色表示は不要）。
+
+        `setStyleSheet` はその行と子ウィジェット全体を、アプリ全体のQSS
+        （main.py の `QMainWindow, QWidget {...}` ＝全ウィジェットに当たる規則）に
+        対して再照合させるので、1行あたり0.2ms前後かかる。以前はハイライトを塗り直す
+        たびに**すべての行**へ呼んでいたため、行数に比例して重くなり（実測で300行=約57ms、
+        1000行=約230ms）、行を右クリックしてからメニューが出るまでの体感ラグになっていた。
+        いまのハイライト状態を行自身に憶えさせ、**状態が変わる行だけ**（＝多くて2行）に
+        呼ぶ。行を作り直した直後は属性が無い＝Falseなので、ハイライト中の1行だけが塗られ、
+        見た目の結果は従来と同じ。
+        """
         for rid, row in rows.items():
-            row.setStyleSheet("background-color: #2d3d2d;" if rid == highlighted_id else "")
+            want = (rid == highlighted_id)
+            if getattr(row, "_is_highlighted", False) is want:
+                continue
+            row._is_highlighted = want
+            row.setStyleSheet("background-color: #2d3d2d;" if want else "")
 
     def _scroll_row_to_top(self, rows: dict[int, QWidget], obj_id: int | None,
                            folder: _FolderHeader, items: QWidget) -> None:

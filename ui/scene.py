@@ -19,6 +19,8 @@ vispyを使った3D点群ビューア。
 PointCloudScene.set_layer       ：　点群レイヤーの内容を登録する（登録のみ。反映はcommit_layers）
 PointCloudScene.commit_layers   ：　登録済みレイヤーを静止用/LOD用の2組のMarkersへ反映
                                     （全set_layerの後に1回呼ぶ。同一内容ならアップロードをスキップ）
+PointCloudScene.flush_to_screen ：　予約済みのGPUアップロードと1フレーム描画を同期実行
+                                    （commit_layersは予約までで画面に出ない、docs/load_progress_plan.md）
 PointCloudScene.remove_layer    ：　指定レイヤーを削除
 PointCloudScene.clear_all_layers：　全レイヤーを非表示にする（再利用のためインスタンスは保持）
 PointCloudScene.discard_all_layers：　全レイヤーを破棄する（Markersと_layer_cacheごと。
@@ -298,6 +300,27 @@ class PointCloudScene:
         self._lod_active = False
         if self._lod_needed:
             self._apply_layer_visibility()
+
+    def flush_to_screen(self):
+        """予約済みのGPUアップロードと1フレーム分の描画を、その場で同期的に終わらせる。
+
+        `commit_layers()` は Markers に内容を渡すところまでで、実際の `glBufferData` は
+        走っていない ―― vispy の `gloo` はバッファ更新を GLIR キューに積むだけで
+        （`vispy/gloo/buffer.py: Buffer.set_data` は "deferred operation"）、
+        キューが流れるのは draw イベントの末尾
+        （`vispy/app/canvas.py`: `events.draw.connect(context.flush_commands, position='last')`）
+        だからである。その draw は `QOpenGLWidget.paintGL` から来るので、
+        Qt がイベントループに戻るまで**1 点も GPU に届かない**。
+
+        進行中ダイアログを閉じる前に画面を更新し終えたい経路
+        （ロード直後など、docs/load_progress_plan.md）のために、
+        `repaint()` で `paintGL` を同期実行してキューを流し切る。
+        `canvas.update()` では予約されるだけで足りない。
+
+        `canvas.native` を触るのはこのクラスの責務なので、main.py からは
+        このメソッド越しに呼ぶこと（世界観は他の公開APIと同じ）。
+        """
+        self.canvas.native.repaint()
 
     def remove_layer(self, layer_id: str):
         self._active_layers.discard(layer_id)

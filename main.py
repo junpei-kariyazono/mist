@@ -21,7 +21,8 @@ MistApp._close_current_project ：　開いているプロジェクトを閉じ�
 MistApp._open_with_prev_generation：　目録の参照先が欠けていたとき「1つ前の世代で開く / 中止」を尋ねる
                           （data_structure_v3.md §6.1 手順4）
 MistApp._regenerate_pointer   ：　project.jsonを失ったとき、連番最大の目録からの再生成を尋ねる（v3 §6.3）
-MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
+MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映し、
+                          その場で1フレーム描き切る（docs/load_progress_plan.md §1.2）
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）。行の右端の値は
                           core.panel_metrics.catalog_source_metrics/pool_metricsで組む
                           （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
@@ -872,6 +873,10 @@ class MistApp(QMainWindow):
 
         # 登録したレイヤーを静止用/LOD用バッファへ一括反映（操作中LODはscene側で完結）
         self.scene.commit_layers()
+        # commit_layersは予約までで、実際のGPUアップロードは次のpaintGLの中で起きる。
+        # 進行中ダイアログを閉じる前に画面を更新し終えるため、ここで同期的に1フレーム描く
+        # （docs/load_progress_plan.md §1.1）
+        self.scene.flush_to_screen()
 
     def _visible_point_count(self) -> int:
         return sum(len(v) for v in self.store.view_state["visible_indices"].values())
@@ -897,8 +902,12 @@ class MistApp(QMainWindow):
             dlg.close()
             QMessageBox.critical(self._dialog_parent(), "エラー", str(e))
             return
-        dlg.close()
+        # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
+        # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
+        dlg.setLabelText("表示を更新中...")
+        QApplication.processEvents()
         self._after_load_change(was_empty)
+        dlg.close()
         name = self.store.meta.sources[source_id].name
         self.panel.set_status(
             f"ソースを{'ロード' if load else 'アンロード'}しました: {name}"
@@ -925,8 +934,12 @@ class MistApp(QMainWindow):
             dlg.close()
             QMessageBox.critical(self._dialog_parent(), "エラー", str(e))
             return
-        dlg.close()
+        # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
+        # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
+        dlg.setLabelText("表示を更新中...")
+        QApplication.processEvents()
         self._after_load_change(was_empty)
+        dlg.close()
         name = self.store.meta.trees[tree_id].name
         self.panel.set_status(
             f"個体を{'ロード' if load else 'アンロード'}しました: {name}"
@@ -967,9 +980,12 @@ class MistApp(QMainWindow):
                 self.store.load_tree(tree_id)
             except Exception as e:
                 failed.append(f"{self.store.meta.trees[tree_id].name}: {e}")
-        dlg.close()
-
+        # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
+        # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
+        dlg.setLabelText("表示を更新中...")
+        QApplication.processEvents()
         self._after_load_change(was_empty)
+        dlg.close()
         if failed:
             QMessageBox.warning(self._dialog_parent(), "一部をロードできませんでした", "\n".join(failed))
         self.panel.set_status(f"{total - len(failed)} 件をロードしました")
@@ -1010,9 +1026,12 @@ class MistApp(QMainWindow):
                 self.store.unload_tree(tree_id)
             except ValueError as e:
                 failed.append(str(e))
-        dlg.close()
-
+        # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
+        # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
+        dlg.setLabelText("表示を更新中...")
+        QApplication.processEvents()
         self._after_load_change(was_empty)
+        dlg.close()
         if failed:
             QMessageBox.warning(self, "一部をアンロードできませんでした", "\n".join(failed))
         done = total - len(failed)

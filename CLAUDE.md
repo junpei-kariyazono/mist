@@ -1094,6 +1094,10 @@ with the selection subtracted by mask indexing. **The pools are already the buck
 per-source `argsort` + `np.unique` bucketing and the cross-source `vstack` are gone (docs §12.1);
 only the `sel` layer still concatenates (it is one layer by convention).
 
+`commit_layers()` は GPU アップロードを予約するだけで、画面に出るのは `flush_to_screen()`
+（＝`paintGL`）のとき。重い再描画を進行中ダイアログで覆いたい経路は `_redraw()` を呼んだ
+時点で描き終わっている（docs/load_progress_plan.md）。
+
 **Interaction LOD (dual pre-uploaded buffers, CloudCompare-style)** — display-only; selection/
 clip/export read TreeStore, never the display layers. `set_layer()` only *registers* a layer's
 content; `commit_layers()` (called once at the end of `_redraw`, after all `set_layer` calls —
