@@ -154,7 +154,7 @@ class MistApp(QMainWindow):
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
-        self._adjacent_distance = 5.0  # 隣接検索の検知距離(m)。セッション中は覚える（プロジェクトには保存しない）
+        self._adjacent_distance = 1.0  # 隣接検索の検知距離(m)。セッション中は覚える（プロジェクトには保存しない）
         self._c2c_results: dict[tuple[str, int], float | None] | None = None  # 直近のC2C結果
         self._c2c_target: tuple[str, int] | None = None                       # そのときの対象
                                         # （docs/c2c_panel_metric_plan.md §4.3。ロード構成が
