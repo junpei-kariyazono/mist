@@ -142,12 +142,22 @@ ui/
              (docs/project_panel_folder_plan.md, docs/loaded_panel_folder_plan.md):
              - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — reads only
                the `project.json` cache (`update_project_sources` / `update_project_trees`), so
-               unloaded rows still show unclassified% (Source) and a `_load_status_dot`
-               (green=loaded, gray=not). Individual (Tree) point counts are not shown here at
-               all anymore — moved to the Advance table (docs/advance_table_plan.md §4.1,
-               docs/project_panel_folder_plan.md §7). No eye/lock/color here (docs §11.2).
-               `_make_project_body` lays out one shared column header
-               (`_make_project_column_header`, Name/Prog.) fixed above the scroll area, then a
+               unloaded rows still show a value (Source) and a `_load_status_dot`
+               (green=loaded, gray=not). Which value the row's right end shows is chosen per-panel
+               from the header's **`⇅`** button (`_make_metric_button`/`_show_metric_menu`, an
+               icon-only 22×18px `QPushButton` left of `Advance`, exclusive-checked `QMenu` via
+               `QActionGroup`) — `Prog.` (unclassified%, the default) / `点数` (n_points) /
+               `未分類点数` (n_points-n_assigned), defined in `core/panel_metrics.py`
+               (`PROJECT_METRICS`, `MetricSpec`, `format_metric`) and passed in as a `metrics:
+               dict[int, dict[str, float|int|None]]` argument (`update_project_sources`/
+               `update_project_trees`, replacing the old `unclassified_pct` argument — Tree rows
+               now take `metrics` too instead of always omitting the value column,
+               docs/panel_metric_column_plan.md §4.1/§4.5). Individual (Tree) point counts are
+               reachable this way but the detailed Advance table remains the place for bbox/rev/
+               memory (docs/advance_table_plan.md §4.1, docs/project_panel_folder_plan.md §7). No
+               eye/lock/color here (docs §11.2). `_make_project_body` lays out one shared column
+               header (`_make_project_column_header`, Name/value-column — label follows the
+               selected metric, `Prog.` by default) fixed above the scroll area, then a
                `Source` `_FolderHeader` + its items container + a `Tree` `_FolderHeader` + its
                items container, all inside one `QScrollArea` set to
                `Qt.ScrollBarAlwaysOn` (a fixed-width scrollbar avoids the column misalignment a
@@ -164,17 +174,29 @@ ui/
                as nested under their folder. Row right-click is the ロード/アンロード menu
                (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
                The group header carries a fixed-height (18px, so it never changes the header's
-               collapsed height, §3.2) **"Advance"** button at its right end
-               (`sig_advance_requested` / `set_advance_enabled`, wired to `_GroupHeader`'s new
-               `right_widget` slot) — see "advance_table_dialog.py" below. Clicking it never
-               collapses the group, since the button consumes the mouse press before
-               `_ClickableRow` sees it (docs/advance_table_plan.md §3.1).
+               collapsed height, §3.2) **`⇅`** metric-picker button and **"Advance"** button at
+               its right end, in that order (`_GroupHeader`'s `right_widgets: list[QWidget]`
+               parameter, replacing the old single-widget `right_widget` — the two calls in this
+               file are the only callers, docs/panel_metric_column_plan.md §4.2), with `Advance`
+               staying rightmost (`sig_advance_requested` / `set_advance_enabled` — the latter now
+               also enables/disables the `⇅` button, since it shares the same "project open" gate)
+               — see "advance_table_dialog.py" below. Clicking either button never collapses the
+               group, since both consume the mouse press before `_ClickableRow` sees it
+               (docs/advance_table_plan.md §3.1); the 4px gap between the two buttons does still
+               fall through to the header and toggle the group, an accepted quirk
+               (docs/panel_metric_column_plan.md §3.2/§6).
                Sort state (`_sort_field`/`_sort_ascending`, no more `source`-prefixed names) is
                shared by both folders via the one header: `Name` sorts both folders by name;
-               `Prog.` sorts Source by unclassified% but Tree has no such value, so Tree stays
-               name-sorted and only the arrow direction follows `_sort_ascending`
-               (docs/project_panel_folder_plan.md §5). `_on_name_header_clicked`/
-               `_on_metric_header_clicked` → `_resort_project_rows` rebuilds both folders. Tree
+               the value column sorts Source by the selected metric, but Tree only has values for
+               `点数`/`未分類点数`(N/A) — when the selected metric has no values in a folder at all
+               (`Prog.` for Tree) that folder stays name-sorted and only the arrow direction
+               follows `_sort_ascending` (`_sorted_ids`, a shared staticmethod used by all four
+               `update_project_*`/`update_loaded_*` methods, docs/project_panel_folder_plan.md §5,
+               docs/panel_metric_column_plan.md §4.4). `_on_name_header_clicked`/
+               `_on_metric_header_clicked` (header sort) and `_on_project_metric_picked` (⇅ menu
+               selection) all funnel into `_rebuild_project_rows` (renamed from
+               `_resort_project_rows` since it now also handles a metric switch, not just
+               re-sorting) which rebuilds both folders. Tree
                rows use `_InlineEditLabel` for double-click rename (`sig_tree_renamed`), and the
                row's context menu also offers **"名前を変更"** (individual rows only, appended
                after a separator via `_show_load_menu`'s `on_rename`, docs/rename_tree_plan.md
@@ -183,9 +205,24 @@ ui/
              - "ロード済み" group (`_make_loaded_group` → `_make_loaded_body`) — the same
                folder-and-item structure as プロジェクト, sharing `_FolderHeader` and
                `_set_folder_expanded` with it (docs/loaded_panel_folder_plan.md §4.3). Row
-               content (`update_loaded_sources` / `update_loaded_trees`) is unchanged
-               (_LockToggle, _EyeToggle, _ColorSwatch, name, and the Source rows' unclassified%),
-               and still only ever receives rows for pools that are actually loaded (the caller in
+               content (`update_loaded_sources` / `update_loaded_trees`) is otherwise unchanged
+               (_LockToggle, _EyeToggle, _ColorSwatch, name), except the value column now takes a
+               `metrics` argument (same shape as the プロジェクト panel's, replacing the old
+               `unclassified_pct` argument) built from `core.panel_metrics.pool_metrics` —
+               `Prog.` (unclassified%, still the target's catalog value, unchanged by loading) or
+               `点数` (`len(pool.xyz)`, a live measurement so it reflects unsaved edits
+               immediately) chosen via its own `⇅` button
+               (`LOADED_METRICS` has no `未分類点数` entry — for a loaded Source pool that would
+               always equal `点数`, docs/panel_metric_column_plan.md §1.2). After a C2C
+               calculation (see the ロード済み Advance description below) the `⇅` menu grows a
+               third candidate, `距離` — `core.panel_metrics.loaded_metrics(distance_available)`
+               appends it to `LOADED_METRICS` rather than the fixed tuple itself growing a third
+               entry (`RightPanel._loaded_metric_specs()` calls it fresh each time), and it
+               disappears again — falling back to `Prog.` if it was selected — the moment the
+               loaded pool configuration changes (load/unload/create tree/close project,
+               docs/c2c_panel_metric_plan.md). This is the first candidate whose value comes from
+               outside the catalog/pool (a stashed callback result). The panel
+               still only ever receives rows for pools that are actually loaded (the caller in
                `main.py` filters by `is_source_loaded`/`is_tree_loaded`/`loaded_sources`/
                `loaded_trees` before calling) — no more dimmed/unloaded rows here, but each row does
                carry a right-click **unload** / "隣接ソース・個体もロード..." / (individual rows
@@ -194,7 +231,8 @@ ui/
                docs/rename_tree_plan.md §3.1) — right-clicking a loaded row never changes its highlight,
                since that highlight drives the 3D-view recolor and Identify (§3.2 of that doc).
                `_make_loaded_body` lays out one shared column header (`_make_loaded_column_header`,
-               lock-placeholder/eye/swatch-placeholder/Name/Prog.) fixed above a single
+               lock-placeholder/eye/swatch-placeholder/Name/value-column — label follows the
+               selected metric, `Prog.` by default) fixed above a single
                `QScrollArea` set to `Qt.ScrollBarAlwaysOn`, containing a `Source` `_FolderHeader` +
                `_loaded_source_items` + a `Tree` `_FolderHeader` + `_loaded_tree_items`
                (`_loaded_source_layout`/`_loaded_tree_layout` are the pre-existing attribute names,
@@ -205,20 +243,29 @@ ui/
                replacing the former separate `sig_source_all_visible`/`sig_tree_all_visible` — so
                `MistApp._on_all_visible` toggles both pools and redraws exactly once
                (docs/loaded_panel_folder_plan.md §4.7). Sort state
-               (`_loaded_sort_field`/`_loaded_sort_ascending`) is independent of プロジェクト's
-               `_sort_field`/`_sort_ascending` — clicking `Name`/`Prog.` here never moves the other
-               panel's rows and vice versa; `Prog.` sorts Source by unclassified% and Tree stays
-               name-sorted (only the arrow direction follows), same rule as プロジェクト (§5.1 of
-               that doc). This also fixes `update_loaded_trees`, which used to iterate
+               (`_loaded_sort_field`/`_loaded_sort_ascending`, and its own independent
+               `_loaded_metric_key`) is independent of プロジェクト's
+               `_sort_field`/`_sort_ascending`/`_project_metric_key` — clicking `Name`/the value
+               column here never moves the other panel's rows and vice versa, and picking a
+               metric from this panel's `⇅` never touches プロジェクト's selection; the value
+               column sorts Source by the selected metric and Tree stays name-sorted when the
+               selection has no Tree values (`Prog.`, since individuals have none — only the
+               arrow direction follows), same rule as プロジェクト via the shared `_sorted_ids`
+               helper (§5.1 of that doc, docs/panel_metric_column_plan.md §4.4).
+               `_on_loaded_name_header_clicked`/`_on_loaded_metric_header_clicked` (header sort)
+               and `_on_loaded_metric_picked` (⇅ menu selection) all funnel into
+               `_rebuild_loaded_rows` (renamed from `_resort_loaded_rows`). This also fixes
+               `update_loaded_trees`, which used to iterate
                `tree_names.items()` in dict-insertion order — it's name-sorted now.
                Below the scroll area sits a **"すべてアンロード"** button
                (`sig_unload_all_requested`, disabled when nothing is loaded — `RightPanel` judges
                this from its own row-dict sizes, no new count-passing API from `main.py`) — see
                "Lazy loading" below for what pressing it does. The ロード済み group's header also
-               carries its own fixed-height (18px) **"Advance"** button
+               carries its own fixed-height (18px) `⇅` metric-picker button and **"Advance"**
+               button, in that order, right of the eye/name/value column
                (`sig_loaded_advance_requested`), sharing the same enabled/disabled condition as
                "すべてアンロード" (`_update_loaded_buttons_enabled`, renamed from
-               `_update_unload_all_enabled` since it now judges both buttons) — see
+               `_update_unload_all_enabled` since it now judges all three) — see
                "loaded_table_dialog.py" below. The LAS export button lives in
                `LeftPanel`, not here (see "Export"). `RightPanel` keeps the `QScrollArea` itself as
                `self._loaded_scroll` (one, not per-section, since Source/Tree share it) so
@@ -384,6 +431,13 @@ ui/
              `core.cloud_distance.min_distance_to_many` inside a `_show_busy` (opened before the
              KD-tree is built, since building it over a multi-million-point source can itself
              take seconds) that advances a `(done/total)` label via the `on_progress` callback.
+             `_compute_c2c_distances`'s return value is also stashed into `MistApp._c2c_results`/
+             `_c2c_target` (finally-block-safe: the `try`'s `return` was moved so the stash
+             happens after `busy.close()` but before returning) — this is how the same result
+             also reaches the ロード済みパネル's `⇅` `距離` candidate described above, with no
+             new signal (docs/c2c_panel_metric_plan.md §2.1). `_on_loaded_advance_requested`
+             refreshes both right-panel halves right after `dlg.exec_()` returns, only if a
+             result was stashed — never while the modal is still up.
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and

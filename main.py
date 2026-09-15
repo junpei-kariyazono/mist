@@ -22,8 +22,18 @@ MistApp._open_with_prev_generation：　目録の参照先が欠けていたと�
                           （data_structure_v3.md §6.1 手順4）
 MistApp._regenerate_pointer   ：　project.jsonを失ったとき、連番最大の目録からの再生成を尋ねる（v3 §6.3）
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映
-MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）
-MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）
+MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）。行の右端の値は
+                          core.panel_metrics.catalog_source_metrics/pool_metricsで組む
+                          （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
+                          直近のC2C結果があれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）
+MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）。行の右端の値は
+                          core.panel_metrics.catalog_tree_metrics/pool_metricsで組む
+                          （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
+                          直近のC2C結果があれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）
+MistApp._loaded_distances     ：　直近のC2C結果をkindで絞り(距離の辞書, 対象ident)にする
+                          （docs/c2c_panel_metric_plan.md §4.3）
+MistApp._invalidate_c2c       ：　プールの構成が変わったら直近のC2C結果を捨てる
+                          （docs/c2c_panel_metric_plan.md §1.1・§2.5）
 MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー範囲をbboxから更新
 MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loaded→projectの順にフォールバック）
 MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定（docs/rename_tree_plan.md §3.2）
@@ -51,7 +61,8 @@ MistApp._on_loaded_advance_requested：　ロード済みAdvanceテーブルを�
 MistApp._on_object_visibility_requested：　(kind, ident) を表示切替へ振り分けパネルも同期
                           （ロード済みAdvanceテーブルからの表示切替要求、同 §4.4）
 MistApp._compute_c2c_distances：　ロード済みAdvanceテーブルのC2C（点群間距離）を計算。
-                          10%ストライド間引きしてから計算する（docs/c2c_distance_plan.md §5.4/§12）
+                          10%ストライド間引きしてから計算する（docs/c2c_distance_plan.md §5.4/§12）。
+                          結果を控えてパネルの「距離」列にも出す（docs/c2c_panel_metric_plan.md §2.1）
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
@@ -104,6 +115,7 @@ from core.tree_store import (
 )
 from core.las_io import save_las
 from core.format_utils import clamp_height_range
+from core.panel_metrics import catalog_source_metrics, catalog_tree_metrics, pool_metrics
 from core import project_store as ps
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
@@ -142,6 +154,10 @@ class MistApp(QMainWindow):
         self._highlighted_tree_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
         self._adjacent_distance = 5.0  # 隣接検索の検知距離(m)。セッション中は覚える（プロジェクトには保存しない）
+        self._c2c_results: dict[tuple[str, int], float | None] | None = None  # 直近のC2C結果
+        self._c2c_target: tuple[str, int] | None = None                       # そのときの対象
+                                        # （docs/c2c_panel_metric_plan.md §4.3。ロード構成が
+                                        # 変わると_invalidate_c2cで捨てる）
 
         self._setup_ui()
 
@@ -435,6 +451,8 @@ class MistApp(QMainWindow):
         self.panel.reset_identify_button()
 
         self.scene.discard_all_layers()         # Markersと_layer_cacheごと捨てる（§2.4）
+        self._invalidate_c2c()                  # プロジェクトを閉じるので距離も捨てる
+                                                 # （docs/c2c_panel_metric_plan.md §2.5）
         self.right_panel.set_highlight(None, None)
         self.panel.set_hide_button_enabled(False)
         self.panel.set_project_open(False)
@@ -1046,6 +1064,11 @@ class MistApp(QMainWindow):
                                  distance_fn=self._compute_c2c_distances)
         dlg.sig_visibility_requested.connect(self._on_object_visibility_requested)
         dlg.exec_()
+        if self._c2c_results is not None:      # ダイアログ内で計算した距離をパネルへ出す
+                                                # （モーダルの裏では反映しない、
+                                                # docs/c2c_panel_metric_plan.md §4.3）
+            self._refresh_source_panel()
+            self._refresh_tree_panel()
 
     def _compute_c2c_distances(self, kind: str, ident: int) -> dict[tuple[str, int], float | None]:
         """ロード済みAdvanceテーブルのC2C計算（docs/c2c_distance_plan.md §5.4）。
@@ -1056,6 +1079,9 @@ class MistApp(QMainWindow):
         数百万点の点群だとKD木構築・箱マスクが実機で数秒かかることが分かったための
         高速化フォローアップ（計画§12。間引きは点群の部分集合を作るだけなので、
         返る距離は真の最短距離以上にしかならない）。
+
+        結果を `self._c2c_results`/`self._c2c_target` に控え、ロード済みパネルの
+        「距離」列（⇅から選べる）にも出す（docs/c2c_panel_metric_plan.md §2.1・§4.3）。
         """
         target = (self.store.loaded_sources[ident].xyz if kind == "source"
                   else self.store.loaded_trees[ident].xyz)
@@ -1074,10 +1100,13 @@ class MistApp(QMainWindow):
             def on_progress(done: int, tot: int):
                 busy.setLabelText(f"点群間距離を計算中... ({done}/{tot})")
                 QApplication.processEvents()
-            return min_distance_to_many(target, others, on_progress=on_progress,
-                                         step=DEFAULT_DOWNSAMPLE_STEP)
+            results = min_distance_to_many(target, others, on_progress=on_progress,
+                                            step=DEFAULT_DOWNSAMPLE_STEP)
         finally:
             busy.close()
+        self._c2c_results = results          # パネルの「距離」列の出所（docs/c2c_panel_metric_plan.md §2.1）
+        self._c2c_target = (kind, ident)
+        return results
 
     def _on_object_visibility_requested(self, kind: str, ident: int, visible: bool):
         """(kind, ident) を既存の表示切替ハンドラへ振り分け、パネルのeyeも合わせる。
@@ -1093,12 +1122,23 @@ class MistApp(QMainWindow):
             self._on_tree_visibility(ident, visible)
             self._refresh_tree_panel()
 
+    def _invalidate_c2c(self):
+        """プールの構成が変わったらC2Cの結果を捨てる（docs/c2c_panel_metric_plan.md §1.1）。
+
+        残すと「どの時点の距離か」を説明できない値がパネルに出続ける。
+        パネルを作り直す前に呼ぶこと（後だと1回ぶん古い値が出る）。
+        """
+        self._c2c_results = None
+        self._c2c_target = None
+
     def _after_load_change(self, was_empty: bool):
         """ロード/アンロード後の共通処理。
 
         プールの構成が変わると行番号がずれるため選択は捨てる（§11.5）。
         何もロードされていない状態から最初の1つをロードしたときだけカメラを合わせる。
+        プールの構成が変わるので直近のC2C結果も捨てる（docs/c2c_panel_metric_plan.md §2.5）。
         """
+        self._invalidate_c2c()
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._refresh_source_panel()
@@ -1131,33 +1171,64 @@ class MistApp(QMainWindow):
         self._refresh_tree_panel()
         self._redraw()
 
+    def _loaded_distances(self, kind: str) -> tuple[dict[int, float | None] | None, int | None]:
+        """直近のC2C結果を kind で絞り、(距離の辞書, 対象ident) にして返す。
+
+        結果は (kind, ident) キーなので、必ずここで kind を落としてからパネルへ渡す ――
+        ソースと個体はID空間が別で、素のidentでは衝突する
+        （docs/c2c_panel_metric_plan.md §4.4の5）。
+        """
+        if self._c2c_results is None:
+            return None, None
+        dists = {ident: d for (k, ident), d in self._c2c_results.items() if k == kind}
+        target = self._c2c_target[1] if self._c2c_target[0] == kind else None
+        return dists, target
+
     def _refresh_source_panel(self):
-        """右パネルのソース一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。"""
+        """右パネルのソース一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。
+        行の右端に出す値（既定Prog.、見出しの⇅で切替可）は core.panel_metrics で組む ―
+        プロジェクト側は目録（TreeStore.meta）とunclassified_percent()から、ロード済み側は
+        プールの実測点数len(pool.xyz)から（docs/panel_metric_column_plan.md §4.5）。
+        ロード済み側には直近のC2C結果があれば「距離」も渡す
+        （docs/c2c_panel_metric_plan.md §4.3。プロジェクト側は触らない）。"""
+        pct = self.store.unclassified_percent()          # 現行は同じものを2回呼んでいる
         self.right_panel.update_project_sources(
             self.store.source_names,
-            self.store.unclassified_percent(),
+            catalog_source_metrics(self.store.meta, pct),
             {sid: self.store.is_source_loaded(sid) for sid in self.store.meta.sources},
         )
+        self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
         loaded_ids = set(self.store.loaded_sources)
+        dists, target = self._loaded_distances("source")
         self.right_panel.update_loaded_sources(
             {sid: name for sid, name in self.store.source_names.items() if sid in loaded_ids},
             self.store.source_colors,
-            self.store.unclassified_percent(),
+            pool_metrics({sid: len(p.xyz) for sid, p in self.store.loaded_sources.items()}, pct,
+                         distances=dists, target_ident=target),
             self.store.view_state["source_locked"],
             self.store.view_state["source_visible"],
         )
         self.right_panel.set_advance_enabled(bool(self.store.meta.sources))
 
     def _refresh_tree_panel(self):
-        """右パネルの個体一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。"""
+        """右パネルの個体一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。
+        個体はProg.を持たないので、pool_metricsにunclassified_pctは渡さない
+        （docs/panel_metric_column_plan.md §4.5）。
+        ロード済み側には直近のC2C結果があれば「距離」も渡す
+        （docs/c2c_panel_metric_plan.md §4.3。プロジェクト側は触らない）。"""
         self.right_panel.update_project_trees(
             self.store.tree_names,
+            catalog_tree_metrics(self.store.meta),
             {tid: self.store.is_tree_loaded(tid) for tid in self.store.meta.trees},
         )
+        self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
         loaded_ids = set(self.store.loaded_trees)
+        dists, target = self._loaded_distances("tree")
         self.right_panel.update_loaded_trees(
             {tid: name for tid, name in self.store.tree_names.items() if tid in loaded_ids},
             self.store.tree_colors,
+            pool_metrics({tid: len(p.xyz) for tid, p in self.store.loaded_trees.items()},
+                         distances=dists, target_ident=target),
             self.store.view_state["tree_locked"],
             self.store.view_state["tree_visible"],
         )
@@ -1278,6 +1349,7 @@ class MistApp(QMainWindow):
 
         dlg = self._show_busy("個体を作成中...")
         self.store.create_tree(name, self._selected_as_indices())
+        self._invalidate_c2c()   # 未分類プールから点が抜けるので距離も捨てる（§2.5）
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
