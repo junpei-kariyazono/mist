@@ -17,7 +17,7 @@ from core.panel_metrics import (
     DISTANCE_TARGET, LOADED_METRICS, METRIC_DISTANCE, METRIC_POINTS, METRIC_PROG,
     METRIC_UNASSIGNED, PROJECT_METRICS,
     catalog_source_metrics, catalog_tree_metrics, format_metric, loaded_metrics,
-    metric_spec, pool_metrics,
+    metric_spec, pool_metrics, sorted_ids,
 )
 
 
@@ -220,3 +220,62 @@ def test_loaded_metrics_toggle():
     assert len(with_distance) == 3
     assert with_distance[0].key == METRIC_PROG
     assert with_distance[-1].key == METRIC_DISTANCE
+
+
+# ──────────────────────────────────────
+# 14. sorted_ids：sort_field="name" 昇順・降順（旧RightPanel._sorted_ids、
+# docs/project_panel_treeview_plan.md §4.10の1）
+# ──────────────────────────────────────
+
+def test_sorted_ids_by_name_ascending_and_descending():
+    names = {1: "b", 2: "a", 3: "c"}
+    assert sorted_ids(names, {}, METRIC_PROG, "name", True) == [2, 1, 3]
+    assert sorted_ids(names, {}, METRIC_PROG, "name", False) == [3, 1, 2]
+
+
+# ──────────────────────────────────────
+# 15. sorted_ids：sort_field="metric" で全行が値を持つ場合（§4.10の2）
+# ──────────────────────────────────────
+
+def test_sorted_ids_by_metric_all_present():
+    names = {1: "a", 2: "b", 3: "c"}
+    metrics = {1: {METRIC_POINTS: 300}, 2: {METRIC_POINTS: 100}, 3: {METRIC_POINTS: 200}}
+    assert sorted_ids(names, metrics, METRIC_POINTS, "metric", True) == [2, 3, 1]
+    assert sorted_ids(names, metrics, METRIC_POINTS, "metric", False) == [1, 3, 2]
+
+
+# ──────────────────────────────────────
+# 16. sorted_ids：sort_field="metric"で全行が値なし → 名前順のまま向きだけ従う（§4.10の3）
+# ──────────────────────────────────────
+
+def test_sorted_ids_by_metric_all_missing_falls_back_to_name():
+    names = {1: "b", 2: "a", 3: "c"}
+    metrics = {1: {METRIC_PROG: None}, 2: {METRIC_PROG: None}, 3: {METRIC_PROG: None}}
+    assert sorted_ids(names, metrics, METRIC_PROG, "metric", True) == [2, 1, 3]
+    assert sorted_ids(names, metrics, METRIC_PROG, "metric", False) == [3, 1, 2]
+
+
+# ──────────────────────────────────────
+# 17. sorted_ids：値あり・なしが混ざる → 値なしは昇順・降順どちらでも末尾、
+# その中は名前順（§4.10の4）
+# ──────────────────────────────────────
+
+def test_sorted_ids_missing_values_sink_to_bottom_in_name_order():
+    names = {1: "z", 2: "a", 3: "y", 4: "b"}
+    metrics = {
+        1: {METRIC_DISTANCE: None}, 2: {METRIC_DISTANCE: 5.0},
+        3: {METRIC_DISTANCE: None}, 4: {METRIC_DISTANCE: 2.0},
+    }
+    # present（値あり）は向きに従う。missing（値なし＝id1,3）はどちら向きでも末尾、
+    # その中は名前順（"y" < "z" なので id3 → id1）。
+    assert sorted_ids(names, metrics, METRIC_DISTANCE, "metric", True) == [4, 2, 3, 1]
+    assert sorted_ids(names, metrics, METRIC_DISTANCE, "metric", False) == [2, 4, 3, 1]
+
+
+# ──────────────────────────────────────
+# 18. sorted_ids：空の辞書で落ちない（§4.10の5）
+# ──────────────────────────────────────
+
+def test_sorted_ids_empty_does_not_crash():
+    assert sorted_ids({}, {}, METRIC_PROG, "name", True) == []
+    assert sorted_ids({}, {}, METRIC_PROG, "metric", True) == []

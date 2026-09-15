@@ -136,75 +136,62 @@ ui/
              and "Invert" emits sig_invert_selection (invert the current selection); "keep only the
              selection" is done as Invert→Hide. Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
-  right_panel.py - RightPanel: right sidebar, 2 groups (docs §11.1). Both the プロジェクト and
-             ロード済み groups are a single QScrollArea (no inner QSplitter) under one shared
-             column header, each holding Source/Tree as collapsible folders
-             (docs/project_panel_folder_plan.md, docs/loaded_panel_folder_plan.md):
-             - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — reads only
-               the `project.json` cache (`update_project_sources` / `update_project_trees`), so
-               unloaded rows still show a value (Source) and a `_load_status_dot`
-               (green=loaded, gray=not). Which value the row's right end shows is chosen per-panel
-               from the header's **`⇅`** button (`_make_metric_button`/`_show_metric_menu`, an
-               icon-only 22×18px `QPushButton` left of `Advance`, exclusive-checked `QMenu` via
-               `QActionGroup`) — `Prog.` (unclassified%, the default) / `点数` (n_points) /
-               `未分類点数` (n_points-n_assigned), defined in `core/panel_metrics.py`
-               (`PROJECT_METRICS`, `MetricSpec`, `format_metric`) and passed in as a `metrics:
-               dict[int, dict[str, float|int|None]]` argument (`update_project_sources`/
-               `update_project_trees`, replacing the old `unclassified_pct` argument — Tree rows
-               now take `metrics` too instead of always omitting the value column,
-               docs/panel_metric_column_plan.md §4.1/§4.5). Individual (Tree) point counts are
-               reachable this way but the detailed Advance table remains the place for bbox/rev/
-               memory (docs/advance_table_plan.md §4.1, docs/project_panel_folder_plan.md §7). No
-               eye/lock/color here (docs §11.2). `_make_project_body` lays out one shared column
-               header (`_make_project_column_header`, Name/value-column — label follows the
-               selected metric, `Prog.` by default) fixed above the scroll area, then a
-               `Source` `_FolderHeader` + its items container + a `Tree` `_FolderHeader` + its
-               items container, all inside one `QScrollArea` set to
-               `Qt.ScrollBarAlwaysOn` (a fixed-width scrollbar avoids the column misalignment a
-               show/hide bar would otherwise cause, docs/project_panel_folder_plan.md §3.2).
-               `_FolderHeader` (a `_ClickableRow`, distinct from `_GroupHeader` used by the two
-               top-level groups) shows a `▾`/`▸` arrow, an icon, and a row count
-               (`set_count`); clicking it calls `_toggle_source_folder`/`_toggle_tree_folder` →
-               `_set_folder_expanded`, which just toggles the items container's visibility — no
-               `maximumHeight` pinning needed here (unlike `_set_group_expanded`) since the
-               parent is a plain `QVBoxLayout`, not a `QSplitter`. `_project_source_layout` /
-               `_project_tree_layout` are the same attribute names as before the folder rewrite
-               (now living inside each folder's items container) so row-building code is
-               unchanged. `_make_project_row` indents rows by `_ITEM_INDENT` (14px) so they read
-               as nested under their folder. Row right-click is the ロード/アンロード menu
-               (`_show_load_menu` → `sig_source_load_requested` / `sig_tree_load_requested`).
-               The group header carries a fixed-height (18px, so it never changes the header's
-               collapsed height, §3.2) **`⇅`** metric-picker button and **"Advance"** button at
-               its right end, in that order (`_GroupHeader`'s `right_widgets: list[QWidget]`
-               parameter, replacing the old single-widget `right_widget` — the two calls in this
-               file are the only callers, docs/panel_metric_column_plan.md §4.2), with `Advance`
-               staying rightmost (`sig_advance_requested` / `set_advance_enabled` — the latter now
-               also enables/disables the `⇅` button, since it shares the same "project open" gate)
-               — see "advance_table_dialog.py" below. Clicking either button never collapses the
-               group, since both consume the mouse press before `_ClickableRow` sees it
-               (docs/advance_table_plan.md §3.1); the 4px gap between the two buttons does still
-               fall through to the header and toggle the group, an accepted quirk
-               (docs/panel_metric_column_plan.md §3.2/§6).
-               Sort state (`_sort_field`/`_sort_ascending`, no more `source`-prefixed names) is
-               shared by both folders via the one header: `Name` sorts both folders by name;
-               the value column sorts Source by the selected metric, but Tree only has values for
-               `点数`/`未分類点数`(N/A) — when the selected metric has no values in a folder at all
-               (`Prog.` for Tree) that folder stays name-sorted and only the arrow direction
-               follows `_sort_ascending` (`_sorted_ids`, a shared staticmethod used by all four
-               `update_project_*`/`update_loaded_*` methods, docs/project_panel_folder_plan.md §5,
-               docs/panel_metric_column_plan.md §4.4). `_on_name_header_clicked`/
-               `_on_metric_header_clicked` (header sort) and `_on_project_metric_picked` (⇅ menu
-               selection) all funnel into `_rebuild_project_rows` (renamed from
-               `_resort_project_rows` since it now also handles a metric switch, not just
-               re-sorting) which rebuilds both folders. Tree
-               rows use `_InlineEditLabel` for double-click rename (`sig_tree_renamed`), and the
-               row's context menu also offers **"名前を変更"** (individual rows only, appended
-               after a separator via `_show_load_menu`'s `on_rename`, docs/rename_tree_plan.md
-               §3.1) which starts the same inline edit — rename only touches the catalog, never
-               the npy files (v3 §5.6), so it works whether or not the individual is loaded.
-             - "ロード済み" group (`_make_loaded_group` → `_make_loaded_body`) — the same
-               folder-and-item structure as プロジェクト, sharing `_FolderHeader` and
-               `_set_folder_expanded` with it (docs/loaded_panel_folder_plan.md §4.3). Row
+  right_panel.py - RightPanel: right sidebar, 2 groups (docs §11.1).
+             - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — the body is
+               a single `ui/project_tree.py: ProjectTreeView` (`QTreeView` + `QStandardItemModel`,
+               2 columns: Name / value), not a `QScrollArea` of row widgets
+               (docs/project_panel_treeview_plan.md). Rewriting all rows on every
+               load/unload/create-tree/rename used to cost 6.4s for a 2202-source project
+               (row-widget `QScrollArea` geometry propagation, §3.2 of that doc); the tree
+               view rebuilds the same 2202 rows in a few dozen ms (~7ms measured on Linux
+               offscreen per the plan doc, ~30ms on a Windows dev machine — see the plan's §10
+               follow-up for the measured numbers) — either way about two orders of magnitude
+               faster. `_make_project_body` just constructs
+               `ProjectTreeView` and wires its 5 outgoing signals
+               (`sig_source_load_requested`/`sig_tree_load_requested`/
+               `sig_adjacent_load_requested`/`sig_tree_renamed`/`sig_tree_unassign_requested`)
+               straight through to `RightPanel`'s own same-named signals, plus
+               `sig_context_menu_requested` → `RightPanel._on_project_context_menu` (menu
+               assembly stays in `_show_load_menu`, unchanged in content/order/conditions —
+               `ProjectTreeView` only selects the row and reports what was clicked). `RightPanel`'s
+               public API is unchanged: `update_project_sources`/`update_project_trees` just
+               forward to `ProjectTreeView.set_sources`/`set_trees`, and `main.py` needed zero
+               changes for this rewrite. `ProjectTreeView` owns everything about how the panel
+               looks and behaves: reads only the `project.json` cache (so unloaded rows still
+               show a value), the `⇅`-selected metric (`set_metric_key`,
+               `core.panel_metrics.PROJECT_METRICS`/`format_metric`), Source/Tree as two
+               top-level "folder" items (`▾`/`▸` drawn as the first two characters of the
+               folder item's own text, since `setRootIsDecorated(False)` — the standard branch
+               indicator would leave the folder row's `#333` background missing its left 14px,
+               docs/project_panel_treeview_plan.md §1.5), row sort order (`core.panel_metrics.
+               sorted_ids`, called from Python — deliberately not a `QSortFilterProxyModel` or
+               `view.setSortingEnabled`, since the "missing values sink to the bottom" /
+               "an all-missing folder stays name-sorted" rules don't fit a plain
+               `lessThan`, §1.2 of that doc), the loaded-status dot (two pre-built `QIcon`s set
+               via `DecorationRole`, never a per-row `setStyleSheet`), individual rename
+               (double-click or the context menu's "名前を変更" → `edit_tree_name` → the tree
+               view's own inline cell editor; confirmation is `model.itemChanged`, guarded by a
+               `_building` flag so a model rebuild is never misread as 2202 renames, and the
+               resulting `sig_tree_renamed` is emitted via `QTimer.singleShot(0, ...)` so the
+               caller's own rebuild never runs from inside the `itemChanged` handler), and
+               left-click selection (the view's standard `SingleSelection`/`SelectRows` — unlike
+               the old row-widget panel, a left click now selects too, not just right-click;
+               still cosmetic only, not linked to the 3D view). Rebuilding the model
+               (`refresh()`) preserves folder expand/collapse state, the selected row, and the
+               scroll position across the rebuild (the old panel always jumped back to the top).
+               No eye/lock/color here (docs §11.2) — Advance remains the place for bbox/rev/
+               memory (docs/advance_table_plan.md §4.1). The group header itself is unchanged:
+               `_GroupHeader` still carries the fixed-height (18px) **`⇅`** metric-picker button
+               (`_make_metric_button`/`_show_metric_menu`) and **"Advance"** button
+               (`sig_advance_requested`/`set_advance_enabled`, docs/panel_metric_column_plan.md
+               §4.2-§4.6) — only the body beneath it changed.
+             - "ロード済み" group (`_make_loaded_group` → `_make_loaded_body`) — still the
+               row-widget + `QScrollArea` design (`_FolderHeader`/`_set_folder_expanded`,
+               docs/loaded_panel_folder_plan.md §4.3), deliberately **not** converted to a
+               `QTreeView` alongside プロジェクト — each row carries eye/lock/color-swatch
+               widgets a `QStandardItemModel` row can't hold without a `QStyledItemDelegate`,
+               and the row count here is small (only loaded objects), so the payoff is much
+               smaller (docs/project_panel_treeview_plan.md §8, left for a future pass). Row
                content (`update_loaded_sources` / `update_loaded_trees`) is otherwise unchanged
                (_LockToggle, _EyeToggle, _ColorSwatch, name), except the value column now takes a
                `metrics` argument (same shape as the プロジェクト panel's, replacing the old
@@ -244,14 +231,17 @@ ui/
                `MistApp._on_all_visible` toggles both pools and redraws exactly once
                (docs/loaded_panel_folder_plan.md §4.7). Sort state
                (`_loaded_sort_field`/`_loaded_sort_ascending`, and its own independent
-               `_loaded_metric_key`) is independent of プロジェクト's
-               `_sort_field`/`_sort_ascending`/`_project_metric_key` — clicking `Name`/the value
-               column here never moves the other panel's rows and vice versa, and picking a
+               `_loaded_metric_key`) is independent of プロジェクト's own sort state
+               (`_sort_field`/`_sort_ascending`, now attributes of `ProjectTreeView`, plus
+               `RightPanel._project_metric_key` for the ⇅ menu's checkmark) — clicking `Name`/the
+               value column here never moves the other panel's rows and vice versa, and picking a
                metric from this panel's `⇅` never touches プロジェクト's selection; the value
                column sorts Source by the selected metric and Tree stays name-sorted when the
                selection has no Tree values (`Prog.`, since individuals have none — only the
-               arrow direction follows), same rule as プロジェクト via the shared `_sorted_ids`
-               helper (§5.1 of that doc, docs/panel_metric_column_plan.md §4.4).
+               arrow direction follows), same rule as プロジェクト via the shared
+               `core.panel_metrics.sorted_ids` helper (moved from `RightPanel._sorted_ids`,
+               docs/project_panel_treeview_plan.md §4.5, §5.1 of the loaded-panel doc,
+               docs/panel_metric_column_plan.md §4.4).
                `_on_loaded_name_header_clicked`/`_on_loaded_metric_header_clicked` (header sort)
                and `_on_loaded_metric_picked` (⇅ menu selection) all funnel into
                `_rebuild_loaded_rows` (renamed from `_resort_loaded_rows`). This also fixes
@@ -297,8 +287,25 @@ ui/
              so `outer` itself shrinks once both groups are capped, and without a stretch=0 sink
              after it, Qt's box layout centers the now-tiny splitter in the panel instead of
              pinning it to the top (docs/panel_collapse_plan.md §10).
+  project_tree.py - ProjectTreeView(QTreeView): the プロジェクト group's body (`QStandardItemModel`,
+             2 columns). See the "プロジェクト" bullet under right_panel.py above for the full
+             behavior; this entry is just the file pointer
+             (docs/project_panel_treeview_plan.md). Public API: `set_sources`/`set_trees`
+             (replace the panel's data and rebuild), `set_metric_key`/`metric_key` (the ⇅
+             selection), `selected()` (`(kind, ident) | None`, used internally to restore
+             selection across a rebuild), `edit_tree_name(tree_id)` (right-click "名前を変更"),
+             `refresh()` (rebuild now). Everything else is private: `_build_folder` constructs one
+             folder's `QStandardItem` subtree — every child added via `appendRow` — before the
+             folder item itself is attached to the model; attaching it first and adding children
+             one at a time afterward is what makes the row-widget version slow, not
+             `QStandardItemModel` itself. `_on_item_changed` is the
+             rename-commit handler, gated by `_building` so a `refresh()` is never misread as
+             the user renaming every row. `_on_context_menu` selects the clicked row (`QTreeView`'s
+             own selection, so a right-click always shows the standard blue-ish highlight
+             regardless of what was selected before) then emits `sig_context_menu_requested` —
+             menu assembly itself stays in `RightPanel._show_load_menu`.
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _EyeToggle, _LockToggle,
-             _load_status_dot, _stretch_name_label, _load_icon, _load_svg_icon, _make_list_row,
+             _stretch_name_label, _load_icon, _load_svg_icon, _make_list_row,
              _clear_layout, _make_separator, _ClickableLabel, _ClickableRow, _InlineEditLabel,
              _keep_cell_widgets_positioned)
              used by both side panels. _load_svg_icon uses QSvgRenderer + CompositionMode_SourceIn
@@ -307,8 +314,7 @@ ui/
              rows can sit indented under a `_FolderHeader`, docs/loaded_panel_folder_plan.md §4.1);
              clicking empty space in the row (outside the lock/eye/swatch/label
              children, which consume their own clicks) also fires the row's `clicked` signal, used
-             for highlighting. _load_status_dot is the small green/gray dot the project panel uses
-             to show load state per row. _keep_cell_widgets_positioned(table, col) connects a
+             for highlighting. _keep_cell_widgets_positioned(table, col) connects a
              QTableWidget's header `sectionResized` signals to immediately reposition any
              `setCellWidget`-placed widget in `col` to its current `visualRect` — without it, real
              cell widgets (not `QTableWidgetItem`s) visibly lag behind an interactive column/row

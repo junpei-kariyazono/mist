@@ -25,6 +25,9 @@ pool_metrics            ：　ロード済みプールの実測点数からpoint
 loaded_metrics          ：　ロード済みパネルの⇅候補。直近のC2C結果があるときだけ
                           「距離」を末尾に足す（docs/c2c_panel_metric_plan.md §4.1）
 format_metric           ：　値を列見出し・行に出す文字列へ整形する（"12.3%" / "5.2M pt" / "対象" / ""）
+sorted_ids              ：　行の並び順（旧RightPanel._sorted_ids。プロジェクト/ロード済み
+                          計4箇所の呼び出しで共有するためここへ移設、
+                          docs/project_panel_treeview_plan.md §4.5）
 """
 
 from __future__ import annotations
@@ -161,3 +164,28 @@ def format_metric(key: str, value: float | int | None) -> str:
     if key == METRIC_DISTANCE:
         return "対象" if value == DISTANCE_TARGET else f"{value:.3f} m"
     return ""
+
+
+def sorted_ids(display_names: dict[int, str],
+                metrics: dict[int, dict[str, float | int | None]],
+                metric_key: str, sort_field: str, ascending: bool) -> list[int]:
+    """行の並び順。`metric`指定でも、そのフォルダが選択中のプロパティの値を
+    1件も持たないとき（Prog.のTreeなど）は名前順のまま向きだけ従う
+    （docs/panel_metric_column_plan.md §1、両パネル4箇所の呼び出しで共通化）。
+
+    値がある行と無い行が混ざるとき（距離：0点プールは値なし、
+    docs/c2c_panel_metric_plan.md §4.2）、値の無い行は昇順・降順どちらでも
+    末尾に固定し、その中は名前順にする ―― 測れなかった行が「いちばん近い」
+    位置に紛れて誤読されるのを防ぐ。既存のプロパティ（全行が値なし／全行が
+    値あり）ではこの分岐を通っても結果は変わらない。
+    """
+    ids = list(display_names)
+    if sort_field == "metric":
+        values = {i: metrics.get(i, {}).get(metric_key) for i in ids}
+        if any(v is not None for v in values.values()):
+            present = sorted((i for i in ids if values[i] is not None),
+                              key=lambda i: values[i], reverse=not ascending)
+            missing = sorted((i for i in ids if values[i] is None),
+                              key=lambda i: display_names[i])
+            return present + missing
+    return sorted(ids, key=lambda i: display_names[i], reverse=not ascending)

@@ -60,6 +60,8 @@ MIST/
     ├── left_panel.py    # 左サイドパネル（プロジェクト操作・選択・クリップ・高さフィルタ）
     ├── right_panel.py   # 右サイドパネル（プロジェクト一覧・ロード済み一覧。行の右端に出す値は
                          # 見出しの⇅ボタンでProg./点数などに切り替えられる）
+    ├── project_tree.py  # プロジェクト一覧の本体（QTreeView＋QStandardItemModel。
+                         # 行ウィジェット方式より2桁速い）
     ├── export_dialog.py # LASエクスポート対象選択ダイアログ
     ├── adjacent_load_dialog.py # 隣接ソース・個体の一括ロード選択ダイアログ
     ├── advance_table_dialog.py # ソース・個体の詳細一覧テーブル（プロジェクトパネルのAdvanceボタン）

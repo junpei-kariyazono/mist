@@ -2,17 +2,18 @@
 right_panel.py
 ===============
 右サイドパネル（設計書 §11.1 の2グループ構成。「プロジェクト」「ロード済み」とも
-共通ヘッダー＋Source/Treeの2フォルダ構造で、内側にQSplitterは無い）。
+共通ヘッダー＋Source/Treeの2フォルダ構造）。
 
 ┌─ ▾ プロジェクト ─ [⇅][Advance] ┐ project.json のキャッシュだけで描画する（§11.2）。
-│      Name           Prog.   │   共通の列ヘッダー1本（スクロールしても上端に固定）。
-│ ─────────────────────────── │   未ロードでも値が出る（既定はProg.＝未分類%。見出しの
-│ ■ ▾ Source              57  │   ⇅で点数/未分類点数にも切り替えられる、
-│      ● src_001    12.3%     │   docs/panel_metric_column_plan.md）。操作はロード/
-│      ○ src_002     Done     │   アンロード・リネーム（個体行のみ、右クリックの
-│ ■ ▾ Tree               248  │   「名前を変更」からも可）。Source/Treeは1つの
-│      ● tree_001             │   QScrollAreaに縦に並ぶフォルダで、フォルダ見出しを
-│      ○ tree_002             │   クリックすると中身だけ折り畳める
+│      Name           Prog.   │   本体は `ui/project_tree.py` の `ProjectTreeView`
+│ ─────────────────────────── │   （QTreeView＋QStandardItemModel、2202行で7ms、
+│ ■ ▾ Source              57  │   docs/project_panel_treeview_plan.md）。未ロードでも
+│      ● src_001    12.3%     │   値が出る（既定はProg.＝未分類%。見出しの⇅で点数/
+│      ○ src_002     Done     │   未分類点数にも切り替えられる、
+│ ■ ▾ Tree               248  │   docs/panel_metric_column_plan.md）。操作はロード/
+│      ● tree_001             │   アンロード・リネーム（個体行のみ、右クリックの
+│      ○ tree_002             │   「名前を変更」からも可）。Source/Treeフォルダの
+│                              │   見出しをクリックすると中身だけ折り畳める
 │                              │   （グループ見出しの折り畳みとは別物、§4.5）。
 ├─ ▾ ロード済み ── [⇅][Advance] ┤   いまメモリにあるプールだけを表示する
 │ 🔒 👁 ■  Name        Prog.  │   （docs/loaded_panel_folder_plan.md）。共通ヘッダー1本
@@ -20,18 +21,20 @@ right_panel.py
 │ ■ ▾ Source               3  │   見出しの⇅でProg./点数を切り替えられる（点数は
 │      🔒 👁 ■ src_001 12.3%  │   プールの実測、docs/panel_metric_column_plan.md。
                                  ※ C2Cを計算した後は⇅に「距離」が増える、
-                                 docs/c2c_panel_metric_plan.md）。
-│ ■ ▾ Tree                 12 │   Source/Treeの2フォルダに分かれ、行ごとの
-│      🔒 👁 ■ tree_001       │   eye/lock/色/リネーム/ハイライトはここに集約する。
-│      🔒 👁 ■ tree_002       │   Sourceが未分類プール、Treeが個体プールに対応する。
-│  [すべてアンロード]        │   行の右クリックでもアンロードできる（隣接ロードも
-└───────────────────────────┘   同じメニューから）。見出しの`Advance`はいまロード
+                                 docs/c2c_panel_metric_plan.md）。行ウィジェット＋
+│ ■ ▾ Tree                 12 │   QScrollArea方式のまま（§8に持ち越し）。
+│      🔒 👁 ■ tree_001       │   Source/Treeの2フォルダに分かれ、行ごとの
+│      🔒 👁 ■ tree_002       │   eye/lock/色/リネーム/ハイライトはここに集約する。
+│  [すべてアンロード]        │   Sourceが未分類プール、Treeが個体プールに対応する。
+└───────────────────────────┘   行の右クリックでもアンロードできる（隣接ロードも
+                                 同じメニューから）。見出しの`Advance`はいまロード
                                  されているプールの実測値（点数・bboxの寸法と中心）を
                                  一覧するテーブルを開く（docs/loaded_advance_table_plan.md）。
 
-2グループはQSplitter(縦)。両グループとも内側は素のQVBoxLayout（QSplitterではない）―
-「プロジェクト」はdocs/project_panel_folder_plan.md §4.3、「ロード済み」は
-docs/loaded_panel_folder_plan.md §4.3で内側QSplitterを廃止した。各グループの見出し
+2グループはQSplitter(縦)。「ロード済み」グループの内側は素のQVBoxLayout（QSplitterでは
+ない）― docs/loaded_panel_folder_plan.md §4.3で内側QSplitterを廃止した。「プロジェクト」
+グループの内側は`ProjectTreeView`そのもの（QTreeView自身がスクロール・展開を持つので
+QScrollAreaは無い、docs/project_panel_treeview_plan.md §4.1）。各グループの見出し
 （`▾`/`▸`）はクリックで折り畳み・展開できる（docs/panel_collapse_plan.md）。折り畳み状態は
 アプリ再起動で保存されない。両方を折り畳んだ場合は見出し2本が上端に固定され、残りの空白は
 下に集まる（`_setup_ui`末尾の`addStretch()`が担う。QSplitterは子のmaximumHeightを自身の
@@ -45,18 +48,19 @@ Qtのボックスレイアウトが中央に配置してしまう、docs/panel_c
 [内部処理：UI構築（RightPanel内部）]
 RightPanel._setup_ui               ：　パネル全体のレイアウト構築（2グループ×QSplitter）
 RightPanel._make_project_group     ：　「プロジェクト」グループの作成（見出し＋_make_project_body）
-RightPanel._make_project_body      ：　共通の列ヘッダー1本＋Source/Treeの2フォルダを1つの
-                                      QScrollAreaに縦に並べる（内側QSplitterは廃止、
-                                      docs/project_panel_folder_plan.md §4.3）
-RightPanel._make_project_column_header：　Source/Tree共通の列ヘッダー（Name/値列（既定Prog.、
-                                      見出しの⇅で切替可）、スクロール領域の外・上端に固定。
-                                      左右マージンは共通ヘルパー`_column_header_margins`で
-                                      算出、§4.4、docs/panel_metric_column_plan.md）
-RightPanel._toggle_source_folder   ：　Sourceフォルダの折り畳み/展開（§4.5）
-RightPanel._toggle_tree_folder     ：　Treeフォルダの折り畳み/展開（§4.5）
-RightPanel._set_folder_expanded    ：　フォルダの中身の表示切替（staticmethod。
-                                      親が素のQVBoxLayoutなのでmaximumHeight固定は不要
-                                      ―_set_group_expandedとは別物、§4.5）
+RightPanel._make_project_body      ：　`ProjectTreeView`を1つ作り、5本のシグナルを中継して
+                                      返すだけ（本体の実装は`ui/project_tree.py`、
+                                      docs/project_panel_treeview_plan.md §4.2）
+RightPanel._on_project_context_menu：　`ProjectTreeView.sig_context_menu_requested`の受け皿。
+                                      行の選択はビュー自身が済ませている（§1.3）ので、
+                                      ここでは`_show_load_menu`の組み立てだけを行う
+                                      （旧`_on_project_row_context_menu`、
+                                      docs/project_panel_treeview_plan.md §4.2）
+RightPanel._set_folder_expanded    ：　（ロード済みパネル用）フォルダの中身の表示切替
+                                      （staticmethod。親が素のQVBoxLayoutなので
+                                      maximumHeight固定は不要―_set_group_expandedとは
+                                      別物、§4.5。プロジェクト側の折り畳みは
+                                      `ProjectTreeView`が自分で持つ）
 RightPanel._make_loaded_group      ：　「ロード済み」グループ（Source/Tree、下部の全アンロードボタン含む）の作成
 RightPanel._make_loaded_body       ：　共通の列ヘッダー1本＋Source/Treeの2フォルダを1つの
                                       QScrollAreaに縦に並べる（内側QSplitterは廃止、
@@ -95,17 +99,12 @@ RightPanel._set_group_expanded      ：　グループ本体の表示切替と�
 RightPanel._scroll_row_to_top       ：　指定した行がロード済みパネルの上端に来るまでスクロール
                                       （畳んだフォルダは自動で開く。Identify用、
                                       docs/identify_scroll_plan.md、docs/loaded_panel_folder_plan.md §4.8）
-RightPanel._sorted_ids              ：　行の並び順（staticmethod）。metricソートでも選択中の
-                                      プロパティの値を1件も持たないフォルダは名前順のまま
-                                      向きだけ従う（プロジェクト/ロード済み計4箇所で共有、
-                                      docs/panel_metric_column_plan.md §4.4）。値の無い行は
-                                      末尾に固定する（その中は名前順、
-                                      docs/c2c_panel_metric_plan.md §4.2）
 RightPanel._on_project_metric_picked：　見出しの⇅メニューでプロジェクトパネルの表示プロパティを
-                                      切り替える（docs/panel_metric_column_plan.md §4.3）
-RightPanel._rebuild_project_rows    ：　ヘッダークリック・プロパティ切替でSource/Tree両フォルダを
-                                      並べ替え直す・作り直す（旧_resort_project_rowsを改名、
-                                      docs/panel_metric_column_plan.md §4.4）
+                                      切り替える（`ProjectTreeView.set_metric_key`に委譲、
+                                      docs/panel_metric_column_plan.md §4.3）
+
+並び順（旧`RightPanel._sorted_ids`）は`core.panel_metrics.sorted_ids`に移設した
+（プロジェクト/ロード済み計4箇所で共有、docs/project_panel_treeview_plan.md §4.5）。
 
 [モジュール関数]
 _column_header_margins             ：　列ヘッダーの左右マージンを行側のマージン・インデント・
@@ -143,10 +142,12 @@ sig_advance_requested   ：　「プロジェクト」見出し右端の「Advan
 sig_loaded_advance_requested：　「ロード済み」見出し右端の「Advance」ボタン押下
                           （docs/loaded_advance_table_plan.md §4.2）
 
-プロジェクトパネルの行は右クリックした時点でその行を選択状態にする（ファイル管理ソフト同様の見た目のみの
-ハイライトで、ロード済みパネルの左クリックハイライトや3Dビューには連動しない）。別の行を右クリックする
-まで維持され、メニューをキャンセルしても消えない。ロード済みパネルの行の右クリックではハイライトを
-変えない（ロード済みパネルのハイライトは3Dビューの強調とIdentifyに連動しているため、docs/unload_plan.md §3.2）。
+プロジェクトパネルの行は`QTreeView`の標準選択に載っており、左クリックでも選択され上下キーで
+移動できる（ファイル管理ソフト同様の見た目のみの選択で、ロード済みパネルの左クリックハイライトや
+3Dビューには連動しない、docs/project_panel_treeview_plan.md §1.3）。右クリックはまずその行を
+選択してからメニューを出し、メニューをキャンセルしても選択は残る。ロード済みパネルの行の右クリックでは
+ハイライトを変えない（ロード済みパネルのハイライトは3Dビューの強調とIdentifyに連動しているため、
+docs/unload_plan.md §3.2）。
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 RightPanel.update_project_sources：　プロジェクトパネルのSourceフォルダを再構築（全ソース、未ロードも含む）。
@@ -199,12 +200,13 @@ from PyQt5.QtGui import QColor
 
 from ui.widgets import (
     _make_separator, _ColorSwatch, _show_palette_popup, _make_list_row, _clear_layout,
-    _EyeToggle, _LockToggle, _ClickableLabel, _InlineEditLabel, _ClickableRow,
-    _load_svg_icon, _load_status_dot, _stretch_name_label,
+    _EyeToggle, _LockToggle, _ClickableLabel, _ClickableRow,
+    _load_svg_icon,
 )
+from ui.project_tree import ProjectTreeView
 from core.panel_metrics import (
     METRIC_DISTANCE, METRIC_PROG, MetricSpec, PROJECT_METRICS, format_metric,
-    loaded_metrics, metric_spec,
+    loaded_metrics, metric_spec, sorted_ids,
 )
 
 
@@ -308,33 +310,14 @@ def _column_header_margins(row_margin: int, scrollbar_width: int) -> tuple[int, 
 
     ヘッダーはスクロール領域の外、行はその中にあるので、行側のマージンとインデント、
     それに常時表示の縦スクロールバーの幅を足し戻して初めて列が揃う
-    （docs/project_panel_folder_plan.md §3.2、docs/loaded_panel_folder_plan.md §3.3）。
-    `row_margin` は行のレイアウトの左右マージン ―`_make_project_row` は 2、
-    `_make_list_row` は 0。
+    （docs/loaded_panel_folder_plan.md §3.3）。`row_margin` は行のレイアウトの
+    左右マージン ―ロード済みパネルの`_make_list_row`は0。プロジェクトパネルは
+    `ProjectTreeView`（QHeaderView自身がヘッダーを持つ）に置き換わったため、
+    このヘルパーはロード済みパネルの列ヘッダーからのみ呼ばれる
+    （docs/project_panel_treeview_plan.md §4.2）。
     """
     return (_CONTENT_MARGIN + row_margin + _ITEM_INDENT,
             _CONTENT_MARGIN + row_margin + scrollbar_width)
-
-
-def _make_project_row(loaded: bool, label: QWidget, name: str, extra_texts: list[str]) -> QWidget:
-    """プロジェクトパネルの行（ロード状態ドット＋名前＋補足テキスト列）。
-
-    eye/lock/色見本は持たない（プロジェクトパネルは表示制御を持たない、§11.2）。
-    フォルダの中に見えるよう左マージンに`_ITEM_INDENT`ぶん字下げする（§4.2）。
-    """
-    row = _ClickableRow()
-    layout = QHBoxLayout(row)
-    layout.setContentsMargins(2 + _ITEM_INDENT, 0, 2, 0)
-    layout.setSpacing(4)
-    layout.addWidget(_load_status_dot(loaded))
-    _stretch_name_label(label, name)
-    layout.addWidget(label, 1)
-    for text in extra_texts:
-        lbl = QLabel(text)
-        lbl.setStyleSheet("color: #ccc; padding-right: 4px;")
-        layout.addWidget(lbl)
-    row.name_label = label   # 右クリックメニューからの改名で使う（§4.3）
-    return row
 
 
 class RightPanel(QWidget):
@@ -367,15 +350,7 @@ class RightPanel(QWidget):
         self._highlighted_tree_id: int | None = None
         self._outer_sizes_before_collapse: list[int] | None = None
 
-        # プロジェクトパネル
-        self._project_source_rows: dict[int, QWidget] = {}
-        self._project_tree_rows: dict[int, QWidget] = {}
-        self._highlighted_project_source_id: int | None = None
-        self._highlighted_project_tree_id: int | None = None
-        self._last_project_tree_args: tuple | None = None
-        self._sort_field: str = "name"  # "name" / "metric"
-        self._sort_ascending: bool = True
-        self._last_project_source_args: tuple | None = None
+        # プロジェクトパネル（並び順・展開状態・選択・スクロール位置はProjectTreeViewが持つ）
         self._project_metric_key: str = METRIC_PROG   # 行の右端に出すプロパティ（§4.3）
 
         # ロード済みパネル
@@ -439,107 +414,17 @@ class RightPanel(QWidget):
         return container
 
     def _make_project_body(self) -> QWidget:
-        """プロジェクトグループの中身。共通の列ヘッダー1本と、Source/Treeの2フォルダを
-        1つのスクロール領域に縦に流す（内側QSplitterは廃止、docs/project_panel_folder_plan.md §4.3）。"""
-        container = QWidget()
-        v = QVBoxLayout(container)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(2)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        # 列ヘッダーとの列ズレを消すためバー幅を一定にする（§3.2）
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-
-        # ヘッダーはスクロール領域の外・上端に固定する。右マージンにバー幅を足すので
-        # スクロール領域を先に作ってから組む（§3.2）
-        v.addWidget(self._make_project_column_header(
-            scroll.verticalScrollBar().sizeHint().width()))
-        v.addWidget(_make_separator())
-
-        inner = QWidget()
-        iv = QVBoxLayout(inner)
-        iv.setContentsMargins(_CONTENT_MARGIN, 2, _CONTENT_MARGIN, 2)
-        iv.setSpacing(2)
-
-        self._project_source_folder = _FolderHeader("Source", "ti-cloud.svg")
-        self._project_source_folder.clicked.connect(self._toggle_source_folder)
-        self._project_source_items = QWidget()
-        self._project_source_layout = QVBoxLayout(self._project_source_items)
-        self._project_source_layout.setContentsMargins(0, 0, 0, 0)
-        self._project_source_layout.setSpacing(2)
-
-        self._project_tree_folder = _FolderHeader("Tree", "ti-tree.svg")
-        self._project_tree_folder.clicked.connect(self._toggle_tree_folder)
-        self._project_tree_items = QWidget()
-        self._project_tree_layout = QVBoxLayout(self._project_tree_items)
-        self._project_tree_layout.setContentsMargins(0, 0, 0, 0)
-        self._project_tree_layout.setSpacing(2)
-
-        iv.addWidget(self._project_source_folder)
-        iv.addWidget(self._project_source_items)
-        iv.addWidget(self._project_tree_folder)
-        iv.addWidget(self._project_tree_items)
-        iv.addStretch()          # 行が少ないときフォルダを上端へ寄せる（§3.1）
-
-        scroll.setWidget(inner)
-        v.addWidget(scroll, stretch=1)
-        return container
-
-    def _make_project_column_header(self, scrollbar_width: int) -> QWidget:
-        """Source/Tree共通の列ヘッダー（スクロール領域の外・上端に固定）。
-
-        左右のマージンは、アイテム行の名前ラベル／値ラベル（既定`Prog.`、見出しの⇅で
-        点数などに切替可、docs/panel_metric_column_plan.md）の端に0pxで揃うよう
-        共通ヘルパー`_column_header_margins`から組み立てる（§3.2、docs/loaded_panel_
-        folder_plan.md §4.4）。右端はスクロールバーの幅ぶん内側へ寄せる
-        （バーは常時表示なので幅は変わらない）。
-        """
-        header = QWidget()
-        h = QHBoxLayout(header)
-        left, right = _column_header_margins(2, scrollbar_width)   # 行マージンは2（_make_project_row）
-        h.setContentsMargins(left, 0, right, 0)
-        h.setSpacing(4)
-        dot_ph = QWidget()
-        dot_ph.setFixedSize(10, 10)      # ロード状態ドットの位置
-        h.addWidget(dot_ph)
-        self._project_name_header = _ClickableLabel("Name")
-        self._project_name_header.setStyleSheet("color: #ccc;")
-        self._project_name_header.clicked.connect(self._on_name_header_clicked)
-        h.addWidget(self._project_name_header, 1)
-        self._project_metric_header = _ClickableLabel("Prog.")
-        self._project_metric_header.setStyleSheet("color: #ccc; padding-right: 4px;")
-        self._project_metric_header.clicked.connect(self._on_metric_header_clicked)
-        h.addWidget(self._project_metric_header)
-        self._update_project_header_labels()
-        return header
-
-    def _update_project_header_labels(self):
-        arrow = " ▴" if self._sort_ascending else " ▾"
-        spec = metric_spec(PROJECT_METRICS, self._project_metric_key)
-        name_text = "Name" + (arrow if self._sort_field == "name" else "")
-        metric_text = spec.label + (arrow if self._sort_field == "metric" else "")
-        self._project_name_header.setText(name_text)
-        self._project_metric_header.setText(metric_text)
-        self._project_metric_header.setToolTip(spec.tooltip)
-        self._btn_project_metric.setToolTip(f"行に表示する値を選ぶ（いま: {spec.label}）")
-
-    def _on_name_header_clicked(self):
-        if self._sort_field == "name":
-            self._sort_ascending = not self._sort_ascending
-        else:
-            self._sort_field = "name"
-            self._sort_ascending = True
-        self._rebuild_project_rows()
-
-    def _on_metric_header_clicked(self):
-        if self._sort_field == "metric":
-            self._sort_ascending = not self._sort_ascending
-        else:
-            self._sort_field = "metric"
-            self._sort_ascending = True
-        self._rebuild_project_rows()
+        """プロジェクトグループの中身。`ProjectTreeView` 1つでSource/Treeの2フォルダを
+        描く（行ウィジェット＋QScrollArea方式から置き換え、
+        docs/project_panel_treeview_plan.md §4.2）。5本のシグナルをそのまま中継する。"""
+        self._project_view = ProjectTreeView()
+        self._project_view.sig_source_load_requested.connect(self.sig_source_load_requested)
+        self._project_view.sig_tree_load_requested.connect(self.sig_tree_load_requested)
+        self._project_view.sig_adjacent_load_requested.connect(self.sig_adjacent_load_requested)
+        self._project_view.sig_tree_renamed.connect(self.sig_tree_renamed)
+        self._project_view.sig_tree_unassign_requested.connect(self.sig_tree_unassign_requested)
+        self._project_view.sig_context_menu_requested.connect(self._on_project_context_menu)
+        return self._project_view
 
     def _on_project_metric_picked(self, key: str):
         """見出しの⇅メニューでプロジェクトパネルの表示プロパティを切り替える
@@ -548,24 +433,7 @@ class RightPanel(QWidget):
         if key == self._project_metric_key:
             return
         self._project_metric_key = key
-        self._rebuild_project_rows()
-
-    def _rebuild_project_rows(self):
-        """ヘッダーのクリック、またはプロパティの切り替えで、Source/Tree両方の
-        フォルダを並べ替え直す・作り直す（旧_resort_project_rowsを改名、
-        docs/panel_metric_column_plan.md §4.4）。"""
-        self._update_project_header_labels()
-        if self._last_project_source_args is not None:
-            self.update_project_sources(*self._last_project_source_args)
-        self._render_project_trees()
-
-    def _toggle_source_folder(self):
-        self._set_folder_expanded(self._project_source_folder, self._project_source_items,
-                                   not self._project_source_items.isVisible())
-
-    def _toggle_tree_folder(self):
-        self._set_folder_expanded(self._project_tree_folder, self._project_tree_items,
-                                   not self._project_tree_items.isVisible())
+        self._project_view.set_metric_key(key)
 
     @staticmethod
     def _set_folder_expanded(folder: _FolderHeader, items: QWidget, expanded: bool):
@@ -578,119 +446,40 @@ class RightPanel(QWidget):
         items.setVisible(expanded)
         folder.set_expanded(expanded)
 
-    @staticmethod
-    def _sorted_ids(display_names: dict[int, str],
-                     metrics: dict[int, dict[str, float | int | None]],
-                     metric_key: str, sort_field: str, ascending: bool) -> list[int]:
-        """行の並び順。`metric`指定でも、そのフォルダが選択中のプロパティの値を
-        1件も持たないとき（Prog.のTreeなど）は名前順のまま向きだけ従う
-        （docs/panel_metric_column_plan.md §1、両パネル4箇所の呼び出しで共通化）。
-
-        値がある行と無い行が混ざるとき（距離：0点プールは値なし、
-        docs/c2c_panel_metric_plan.md §4.2）、値の無い行は昇順・降順どちらでも
-        末尾に固定し、その中は名前順にする ―― 測れなかった行が「いちばん近い」
-        位置に紛れて誤読されるのを防ぐ。既存のプロパティ（全行が値なし／全行が
-        値あり）ではこの分岐を通っても結果は変わらない。
-        """
-        ids = list(display_names)
-        if sort_field == "metric":
-            values = {i: metrics.get(i, {}).get(metric_key) for i in ids}
-            if any(v is not None for v in values.values()):
-                present = sorted((i for i in ids if values[i] is not None),
-                                  key=lambda i: values[i], reverse=not ascending)
-                missing = sorted((i for i in ids if values[i] is None),
-                                  key=lambda i: display_names[i])
-                return present + missing
-        return sorted(ids, key=lambda i: display_names[i], reverse=not ascending)
-
     def update_project_sources(self, source_names: dict[int, str],
                                 metrics: dict[int, dict[str, float | int | None]],
                                 source_loaded: dict[int, bool]):
         """プロジェクトパネルのSource一覧を再構築する。project.jsonのキャッシュのみで描画する
         （プールは読まない）ため、未ロードでも値が出る。行の右端に出す値は見出しの⇅で
-        選んだプロパティ（既定はProg.）に従う（docs/panel_metric_column_plan.md）。"""
-        self._last_project_source_args = (source_names, metrics, source_loaded)
-        _clear_layout(self._project_source_layout)
-        self._project_source_rows = {}
-        display_names = {sid: Path(name).stem for sid, name in source_names.items()}
-        ordered_ids = self._sorted_ids(display_names, metrics, self._project_metric_key,
-                                        self._sort_field, self._sort_ascending)
-        for source_id in ordered_ids:
-            display_name = display_names[source_id]
-            loaded = source_loaded.get(source_id, False)
-            metric_text = format_metric(
-                self._project_metric_key, metrics.get(source_id, {}).get(self._project_metric_key))
-            label = QLabel(display_name)
-            row = _make_project_row(loaded, label, display_name, [metric_text])
-            row.setContextMenuPolicy(Qt.CustomContextMenu)
-            row.customContextMenuRequested.connect(
-                lambda pos, sid=source_id, r=row: self._on_project_row_context_menu(
-                    r, pos, True, sid, source_loaded.get(sid, False),
-                    lambda load: self.sig_source_load_requested.emit(sid, load),
-                )
-            )
-            self._project_source_rows[source_id] = row
-            self._project_source_layout.addWidget(row)
-        self._project_source_folder.set_count(len(ordered_ids))
-        self._refresh_project_row_styles()
+        選んだプロパティ（既定はProg.）に従う（docs/panel_metric_column_plan.md）。
+        実体は`ProjectTreeView.set_sources`に委譲する（docs/project_panel_treeview_plan.md §4.2）。"""
+        self._project_view.set_sources(source_names, metrics, source_loaded)
 
     def update_project_trees(self, tree_names: dict[int, str],
                               metrics: dict[int, dict[str, float | int | None]],
                               tree_loaded: dict[int, bool]):
         """プロジェクトパネルのTreeフォルダを再構築する。行の右端に出す値は
         プロジェクトパネル共通の選択（`_project_metric_key`）に従う ― 既定のProg.では
-        個体に値が無いので空欄になる（docs/panel_metric_column_plan.md §1）。"""
-        self._last_project_tree_args = (tree_names, metrics, tree_loaded)
-        self._render_project_trees()
+        個体に値が無いので空欄になる（docs/panel_metric_column_plan.md §1）。
+        実体は`ProjectTreeView.set_trees`に委譲する（docs/project_panel_treeview_plan.md §4.2）。"""
+        self._project_view.set_trees(tree_names, metrics, tree_loaded)
 
-    def _render_project_trees(self):
-        if self._last_project_tree_args is None:
-            return
-        tree_names, metrics, tree_loaded = self._last_project_tree_args
-        ordered_ids = self._sorted_ids(tree_names, metrics, self._project_metric_key,
-                                        self._sort_field, self._sort_ascending)
-
-        _clear_layout(self._project_tree_layout)
-        self._project_tree_rows = {}
-        for tree_id in ordered_ids:
-            name = tree_names[tree_id]
-            loaded = tree_loaded.get(tree_id, False)
-            metric_text = format_metric(
-                self._project_metric_key, metrics.get(tree_id, {}).get(self._project_metric_key))
-            label = _InlineEditLabel(name)
-            label.name_changed.connect(lambda new, tid=tree_id: self.sig_tree_renamed.emit(tid, new))
-            row = _make_project_row(loaded, label, name, [metric_text])
-            row.setContextMenuPolicy(Qt.CustomContextMenu)
-            row.customContextMenuRequested.connect(
-                lambda pos, tid=tree_id, r=row: self._on_project_row_context_menu(
-                    r, pos, False, tid, tree_loaded.get(tid, False),
-                    lambda load: self.sig_tree_load_requested.emit(tid, load),
-                )
-            )
-            self._project_tree_rows[tree_id] = row
-            self._project_tree_layout.addWidget(row)
-        self._project_tree_folder.set_count(len(ordered_ids))
-        self._refresh_project_row_styles()
-
-    def _on_project_row_context_menu(self, row: QWidget, pos, is_source: bool, obj_id: int,
-                                      loaded: bool, on_chosen):
-        """プロジェクトパネルの行を右クリックした際、ファイル管理ソフト同様にその行を選択状態
-        (ハイライト)にしてからロード/アンロードメニューを出す。ハイライトは別の行を右クリック
-        するまで維持される（メニューをキャンセルしても消えない）。"""
-        if is_source:
-            self._highlighted_project_source_id = obj_id
-            self._highlighted_project_tree_id = None
-        else:
-            self._highlighted_project_tree_id = obj_id
-            self._highlighted_project_source_id = None
-        self._refresh_project_row_styles()
+    def _on_project_context_menu(self, row_widget: QWidget, pos, is_source: bool, obj_id: int,
+                                  loaded: bool):
+        """`ProjectTreeView.sig_context_menu_requested`の受け皿。行の選択はビュー自身が
+        済ませている（§1.3）ので、ここではメニューの組み立てだけを行う
+        （旧`_on_project_row_context_menu`、docs/project_panel_treeview_plan.md §4.2）。"""
         kind = "source" if is_source else "tree"
-        on_rename = None if is_source else (lambda r=row: r.name_label.start_edit())
+        sig = self.sig_source_load_requested if is_source else self.sig_tree_load_requested
+        on_rename = None if is_source else (
+            lambda tid=obj_id: self._project_view.edit_tree_name(tid))
         on_unassign = None if is_source else (
             lambda i=obj_id: self.sig_tree_unassign_requested.emit(i))
-        self._show_load_menu(row, pos, loaded, on_chosen,
-                              lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
-                              on_rename, on_unassign)
+        self._show_load_menu(
+            row_widget, pos, loaded,
+            lambda load, s=sig, i=obj_id: s.emit(i, load),
+            lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
+            on_rename, on_unassign)
 
     def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen, on_adjacent,
                          on_rename=None, on_unassign=None):
@@ -723,10 +512,6 @@ class RightPanel(QWidget):
             on_rename()
         elif act_unassign is not None and chosen is act_unassign:
             on_unassign()
-
-    def _refresh_project_row_styles(self):
-        self._apply_row_highlight(self._project_source_rows, self._highlighted_project_source_id)
-        self._apply_row_highlight(self._project_tree_rows, self._highlighted_project_tree_id)
 
     # ──────────────────────────────────────
     # ロード済みパネル（§11.2: eye/lock/色/リネーム/ハイライト）
@@ -1012,8 +797,8 @@ class RightPanel(QWidget):
         _clear_layout(self._loaded_source_layout)
         self._loaded_source_rows = {}
         display_names = {sid: Path(name).stem for sid, name in source_names.items()}
-        ordered_ids = self._sorted_ids(display_names, metrics, self._loaded_metric_key,
-                                        self._loaded_sort_field, self._loaded_sort_ascending)
+        ordered_ids = sorted_ids(display_names, metrics, self._loaded_metric_key,
+                                  self._loaded_sort_field, self._loaded_sort_ascending)
         for source_id in ordered_ids:
             lock = _LockToggle(checked=source_locked.get(source_id, False))
             lock.toggled.connect(
@@ -1059,8 +844,8 @@ class RightPanel(QWidget):
         self._last_loaded_tree_args = (tree_names, tree_colors, metrics, tree_locked, tree_visible)
         _clear_layout(self._loaded_tree_layout)
         self._loaded_tree_rows = {}
-        ordered_ids = self._sorted_ids(tree_names, metrics, self._loaded_metric_key,
-                                        self._loaded_sort_field, self._loaded_sort_ascending)
+        ordered_ids = sorted_ids(tree_names, metrics, self._loaded_metric_key,
+                                  self._loaded_sort_field, self._loaded_sort_ascending)
         for tree_id in ordered_ids:
             name = tree_names[tree_id]
             lock = _LockToggle(checked=tree_locked.get(tree_id, False))

@@ -12,7 +12,6 @@ _load_icon       ：　assets/配下のPNGアイコンを読み込み、UIに合
 _load_svg_icon   ：　assets/配下のSVGアイコンを読み込み、指定色で塗ったQIconを返す
 _EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
 _LockToggle      ：　鍵アイコンでロック状態を切り替えるトグルボタン(QPushButton)
-_load_status_dot ：　ロード状態を示す丸インジケータ(QLabel)。プロジェクトパネルの行頭に使う
 _stretch_name_label：　名前ラベルを行幅に合わせて伸縮させ、フル名をツールチップに出す
 _make_list_row   ：　ロックトグル＋表示トグル＋ラベル＋色見本を横並びにした行(QWidget)を生成
                   （indent引数で左マージンを字下げできる。既定0、
@@ -312,17 +311,6 @@ class _ClickableRow(QWidget):
         if event.button() == Qt.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
-
-
-def _load_status_dot(loaded: bool) -> QLabel:
-    """ロード状態を示す小さな丸インジケータ（プロジェクトパネルの行頭、§11.2）。
-    ロード済み=緑の塗りつぶし、未ロード=グレー。"""
-    dot = QLabel()
-    dot.setFixedSize(10, 10)
-    color = "#4caf50" if loaded else "#555"
-    dot.setStyleSheet(f"background-color: {color}; border-radius: 5px;")
-    dot.setToolTip("ロード済み" if loaded else "未ロード")
-    return dot
 
 
 def _stretch_name_label(label: QWidget, full_text: str):
