@@ -280,6 +280,11 @@ class PointCloudScene:
         ストライドは据え置かれ、残りのレイヤーは`cached[0] is xyz`で短絡して
         アップロードが1件も起きない。下げるのは`_on_stride_settle`（整定タイマー）だけ。
 
+        `edge_width=0` は省略できない。vispy の既定は 1.0 で、頂点シェーダが
+        `total_size = size + 4*(edge_width + 1.5*antialias)` としているため、渡さないと
+        `size=1.5` でも 5.5px の点が描かれる（1点あたりのフラグメントが約13倍）。
+        `face_color` と `edge_color` は同色なので、その縁は元から一度も見えていない。
+
         内容・ストライドともに前回アップロードと同一のレイヤーは再アップロードしない。
         MistApp._redraw() の最後（全 set_layer 呼び出しの後）に1回呼ぶこと。
         """
@@ -296,10 +301,12 @@ class PointCloudScene:
                 continue  # 内容もストライドも前回と同一 → アップロード不要
 
             m = self._get_or_create_marker(self._markers, layer_id)
-            m.set_data(xyz[::static_step], face_color=rgba, edge_color=rgba, size=point_size)
+            m.set_data(xyz[::static_step], face_color=rgba, edge_color=rgba,
+                       size=point_size, edge_width=0)
             if self._lod_needed:
                 lod = self._get_or_create_marker(self._lod_markers, layer_id)
-                lod.set_data(xyz[::lod_step], face_color=rgba, edge_color=rgba, size=point_size)
+                lod.set_data(xyz[::lod_step], face_color=rgba, edge_color=rgba,
+                             size=point_size, edge_width=0)
             self._layer_cache[layer_id] = (xyz, rgba, point_size, static_step, lod_step)
 
         self._apply_layer_visibility()

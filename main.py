@@ -135,7 +135,9 @@ from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
 
 CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
-POINT_SIZE = 0.5
+# 点の直径（画面上のpx）。ui/scene.py: commit_layers が edge_width=0 を渡すので
+# この値がそのまま gl_PointSize になる（渡さないと vispy 既定の縁1.0pxで +4px される）
+POINT_SIZE = 1.5
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 _EXPORT_CHUNK = 1_000_000  # エクスポート時にxyz.npyから拾うチャンクの点数
 _DUP_PREVIEW = 10  # 同名インポート警告ダイアログの本文に並べる最大件数
