@@ -181,10 +181,12 @@ ui/
                scroll position across the rebuild (the old panel always jumped back to the top).
                No eye/lock/color here (docs §11.2) — Advance remains the place for bbox/rev/
                memory (docs/advance_table_plan.md §4.1). The group header itself is unchanged:
-               `_GroupHeader` still carries the fixed-height (18px) **`⇅`** metric-picker button
-               (`_make_metric_button`/`_show_metric_menu`) and **"Advance"** button
-               (`sig_advance_requested`/`set_advance_enabled`, docs/panel_metric_column_plan.md
-               §4.2-§4.6) — only the body beneath it changed.
+               `_GroupHeader` still carries two 22×18px icon buttons, both built by
+               `_make_icon_button(icon_filename, tooltip)`: the **`⇅`** metric-picker
+               (`ti-arrows-sort.svg`, menu in `_show_metric_menu`) and **Advance**
+               (`ti-table.svg` — it opens a table; the word "Advance" survives only as the
+               tooltip prefix, `sig_advance_requested`/`set_advance_enabled`,
+               docs/panel_metric_column_plan.md §4.2-§4.6) — only the body beneath it changed.
              - "ロード済み" group (`_make_loaded_group` → `_make_loaded_body`) — the body is
                a single `ui/loaded_tree.py: LoadedTreeView` (`QTreeView` + `QStandardItemModel`,
                5 columns: lock / eye / color-swatch / Name / value), not a row-widget +
@@ -272,7 +274,7 @@ ui/
              implementation_plan.md carryover note).
              Both groups' headers (`_GroupHeader`) are a clickable row with a `▾`/`▸` triangle on
              the left; clicking anywhere on the header toggles that group's body (the single
-             QScrollArea, and for ロード済み the "すべてアンロード" button too) in and out. Collapsing
+             QScrollArea, and for ロード済み the "Unload All" button too) in and out. Collapsing
              fixes the container's `maximumHeight` to the header's height so the outer QSplitter
              actually shrinks (`_set_group_expanded`, docs/panel_collapse_plan.md); expanding clears
              it back to `QWIDGETSIZE_MAX`. Collapse state is not persisted. A trailing
@@ -288,7 +290,12 @@ ui/
              (replace the panel's data and rebuild), `set_metric_key`/`metric_key` (the ⇅
              selection), `selected()` (`(kind, ident) | None`, used internally to restore
              selection across a rebuild), `edit_tree_name(tree_id)` (right-click "名前を変更"),
-             `refresh()` (rebuild now). Everything else is private: `_build_folder` constructs one
+             `refresh()` (rebuild now — also called once from `__init__`, so the column header
+             (`Name`/the ⇅ metric) and the count-0 `▾ Source`/`▾ Tree` folder rows are on screen
+             from app startup, before any project is open, instead of only appearing with the
+             first `set_sources`/`set_trees`; `_source_args`/`_tree_args` fall back to empty
+             dicts, making startup look exactly like the state right after `Close Project`).
+             Everything else is private: `_build_folder` constructs one
              folder's `QStandardItem` subtree — every child added via `appendRow` — before the
              folder item itself is attached to the model; attaching it first and adding children
              one at a time afterward is what makes the row-widget version slow, not
@@ -307,7 +314,10 @@ ui/
              if `距離` was selected and disappears), `set_highlight(source_id, tree_id)` (external
              selection from Identify — never emits `sig_*_highlighted`), `edit_tree_name(tree_id)`
              (right-click "名前を変更"), `row_count()`, `refresh()` (rebuild now, preserving
-             expand/selection/scroll state). Unlike `ProjectTreeView`, selection here drives the
+             expand/selection/scroll state; also called once from `__init__` for the same
+             startup-header reason as `ProjectTreeView` — safe there because the whole method is
+             wrapped in `_syncing`, so wiring `selectionChanged` before it can't emit a stray
+             `sig_*_highlighted`). Unlike `ProjectTreeView`, selection here drives the
              3D view, so `mousePressEvent` is overridden to run a 5-step check in a specific
              order — invalid index → folder row (toggle expand) → lock/eye/swatch column (handle
              the toggle, never call `super()`) → already-selected row (clear selection, no
@@ -374,7 +384,7 @@ ui/
              red above 2 GB without blocking.
              Returns (source_ids, tree_ids, distance) or None if cancelled.
   advance_table_dialog.py - AdvanceTableDialog: modal dialog (shown from the project panel
-             header's "Advance" button, docs/advance_table_plan.md) listing every source/
+             header's Advance button (the `ti-table.svg` icon), docs/advance_table_plan.md) listing every source/
              individual in two `QTabWidget` tabs (each a `QTableWidget`, tab title carries the
              row count). Row data comes from `core.object_table.build_source_rows`/
              `build_tree_rows` (catalog-only, no .npy reads, so unloaded rows render with the
@@ -422,7 +432,7 @@ ui/
              doesn't close the dialog (Qt would otherwise route Enter to it as the implicit
              default button).
   loaded_table_dialog.py - LoadedTableDialog: modal dialog (shown from the ロード済み group
-             header's "Advance" button, docs/loaded_advance_table_plan.md), listing the
+             header's Advance button (the `ti-table.svg` icon), docs/loaded_advance_table_plan.md), listing the
              currently-loaded sources/individuals in two `QTabWidget` tabs. Row data comes from
              `core.object_table.build_loaded_rows`, which measures `TreeStore.loaded_sources`/
              `loaded_trees`' `xyz` directly (never the catalog's cached bbox, never a `.npy`
@@ -545,7 +555,9 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   Loading is additive (nothing already loaded is ever unloaded); one failure doesn't stop the
   rest — failures are collected and shown in a single `QMessageBox.warning` at the end, then the
   usual `_after_load_change` runs once for the whole batch.
-- The ロード済み group's **"すべてアンロード"** button (`sig_unload_all_requested`, disabled when
+- The ロード済み group's **"Unload All"** button (icon-left, 16px `assets/download-x.svg` — a
+  hand-drawn icon, not Tabler: their `download` tray with the arrow swapped for an ×;
+  `sig_unload_all_requested`, disabled when
   nothing is loaded) → `MistApp._on_unload_all_requested`: confirms once with a count-bearing
   `QMessageBox.question` (default Cancel), then unloads every loaded source, then every loaded
   individual (`unload_source` never fails; a dirty individual's `unload_tree` `ValueError` is
@@ -560,7 +572,7 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
 
 Loading or unloading changes pool row numbers, so `MistApp._after_load_change` clears the
 selection, refreshes both lists, and resets the camera only when the first pool is loaded into an
-otherwise empty scene — including after "すべてアンロード", which never resets the camera since it
+otherwise empty scene — including after "Unload All", which never resets the camera since it
 never goes from empty to non-empty.
 
 ### Project persistence

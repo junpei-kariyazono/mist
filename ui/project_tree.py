@@ -102,8 +102,12 @@ _ITEM_FG = QColor("#ccc")
 _QSS = """
 QTreeView { background-color: #1e1e1e; border: none; outline: none; }
 QTreeView::item { padding: 1px 0; }
-QHeaderView::section { background-color: #1e1e1e; color: #ccc; border: none;
+/* 列ヘッダーの背景は Source/Tree のフォルダ行と同じグレー（_FOLDER_BG = #333）にする。
+   列間の区切りは border-right（最後の列だけは右端に線が残らないよう外す）。 */
+QHeaderView::section { background-color: #333; color: #ccc; border: none;
+                        border-right: 1px solid #444;
                         border-bottom: 1px solid #444; padding: 2px 4px; }
+QHeaderView::section:last, QHeaderView::section:only-one { border-right: none; }
 """
 
 
@@ -168,6 +172,12 @@ class ProjectTreeView(QTreeView):
         self.customContextMenuRequested.connect(self._on_context_menu)
 
         self.setStyleSheet(_QSS)
+
+        # 起動直後（まだset_sources/set_treesが来ていない状態）でも、列ヘッダーと
+        # 件数0のSource/Treeフォルダ行を出しておく。_source_args/_tree_argsがNoneでも
+        # refresh()は空の辞書にフォールバックするので、プロジェクトを閉じた直後
+        # （main.py: _close_current_project）とまったく同じ見た目になる
+        self.refresh()
 
     @staticmethod
     def _make_dot_icon(color: str) -> QIcon:

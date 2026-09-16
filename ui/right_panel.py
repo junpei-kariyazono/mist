@@ -24,7 +24,7 @@ right_panel.py
 │ ■ ▾ Tree                 12 │   docs/loaded_panel_treeview_plan.md）。見出しの⇅で
 │      🔒 👁 ■ tree_001       │   Prog./点数を切り替えられる（点数はプールの実測、
 │      🔒 👁 ■ tree_002       │   docs/panel_metric_column_plan.md。※ C2Cを計算した後は
-│  [すべてアンロード]        │   ⇅に「距離」が増える、docs/c2c_panel_metric_plan.md）。
+│  [Unload All]              │   ⇅に「距離」が増える、docs/c2c_panel_metric_plan.md）。
 └───────────────────────────┘   Source/Treeの2フォルダに分かれ、行ごとの
                                  eye/lock/色/リネーム/ハイライトはビュー自身が持つ。
                                  行の左クリックが選択＝3Dビューのハイライトに直結する
@@ -76,12 +76,13 @@ RightPanel._on_loaded_metric_picked：　見出しの⇅メニューでロード
                                       `LoadedTreeView.set_metric_key`に委譲する
                                       （docs/panel_metric_column_plan.md §4.3、
                                       docs/loaded_panel_treeview_plan.md §4.4）
-RightPanel._update_loaded_buttons_enabled：　ロード済みが0件なら「すべてアンロード」と見出しの
+RightPanel._update_loaded_buttons_enabled：　ロード済みが0件なら「Unload All」と見出しの
                                       「Advance」・⇅をまとめて無効化する
                                       （`LoadedTreeView.row_count()`で判定、
                                       docs/loaded_advance_table_plan.md §4.2、
                                       docs/panel_metric_column_plan.md §4.4）
-RightPanel._make_metric_button      ：　見出しのAdvanceの左隣に置く⇅ボタンを作る（22×18px固定、
+RightPanel._make_icon_button        ：　見出しの右端に並べるアイコンボタンを作る（⇅とAdvanceの
+                                      2種類、どちらも22×18px固定、
                                       docs/panel_metric_column_plan.md §4.3）
 RightPanel._show_metric_menu        ：　⇅ボタンのプロパティ選択メニュー（排他チェック、
                                       docs/panel_metric_column_plan.md §4.3）
@@ -124,7 +125,7 @@ sig_source_load_requested：　ソースのロード/アンロード要求 (sour
 sig_tree_load_requested  ：　個体のロード/アンロード要求 (tree_id, load)。プロジェクト行／ロード済み行の右クリックから
 sig_adjacent_load_requested：　隣接ソース・個体もロード要求 (kind, ident)。kindは"source"/"tree"。
                           プロジェクト行／ロード済み行の右クリックから（docs/adjacent_load_plan.md §3.3）
-sig_unload_all_requested：　「ロード済み」下部の「すべてアンロード」ボタン押下（docs/unload_plan.md）
+sig_unload_all_requested：　「ロード済み」下部の「Unload All」ボタン押下（docs/unload_plan.md）
 sig_advance_requested   ：　「プロジェクト」見出し右端の「Advance」ボタン押下
                           （docs/advance_table_plan.md §4.2）
 sig_loaded_advance_requested：　「ロード済み」見出し右端の「Advance」ボタン押下
@@ -225,7 +226,7 @@ class _GroupHeader(_ClickableRow):
     def __init__(self, text: str, expanded: bool = True,
                  right_widgets: list[QWidget] | None = None):
         super().__init__()          # _ClickableRow が WA_StyledBackground を立てる
-        self.setStyleSheet("background-color: #16324a; border-top: 1px solid #4a9eff;")
+        self.setStyleSheet("background-color: #16324a;")
         self.setCursor(Qt.PointingHandCursor)
         h = QHBoxLayout(self)
         h.setContentsMargins(6, 5, 6, 5)
@@ -307,17 +308,16 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self._btn_project_metric = self._make_metric_button("行に表示する値を選ぶ")
+        self._btn_project_metric = self._make_icon_button("ti-arrows-sort.svg", "行に表示する値を選ぶ")
         self._btn_project_metric.setEnabled(False)    # プロジェクトを開くまで無効（Advanceと同条件）
         self._btn_project_metric.clicked.connect(
             lambda: self._show_metric_menu(self._btn_project_metric, PROJECT_METRICS,
                                             self._project_metric_key, self._on_project_metric_picked))
-        self._btn_advance = QPushButton("Advance")
-        self._btn_advance.setFixedHeight(18)          # 見出しの高さを変えない（§3.2）
-        self._btn_advance.setFocusPolicy(Qt.NoFocus)  # 「すべてアンロード」と同じ作法
+        # Advanceは一覧表を開くのでテーブルアイコン。ラベルが消えるぶん機能名は
+        # ツールチップの先頭に残す
+        self._btn_advance = self._make_icon_button(
+            "ti-table.svg", "Advance: ソース・個体の詳細を一覧する")
         self._btn_advance.setEnabled(False)           # プロジェクトを開くまで無効
-        self._btn_advance.setToolTip("ソース・個体の詳細を一覧する")
-        self._btn_advance.setStyleSheet("padding: 0 6px;")
         self._btn_advance.clicked.connect(self.sig_advance_requested.emit)
         self._project_header = _GroupHeader(
             "プロジェクト", right_widgets=[self._btn_project_metric, self._btn_advance])
@@ -431,17 +431,14 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self._btn_loaded_metric = self._make_metric_button("行に表示する値を選ぶ")
+        self._btn_loaded_metric = self._make_icon_button("ti-arrows-sort.svg", "行に表示する値を選ぶ")
         self._btn_loaded_metric.setEnabled(False)     # ロード済み0件では無効（Advanceと同条件）
         self._btn_loaded_metric.clicked.connect(
             lambda: self._show_metric_menu(self._btn_loaded_metric, self._loaded_view.metric_specs,
                                             self._loaded_view.metric_key, self._on_loaded_metric_picked))
-        self._btn_loaded_advance = QPushButton("Advance")
-        self._btn_loaded_advance.setFixedHeight(18)          # 見出しの高さを変えない（§3.1）
-        self._btn_loaded_advance.setFocusPolicy(Qt.NoFocus)
+        self._btn_loaded_advance = self._make_icon_button(
+            "ti-table.svg", "Advance: ロード済みのソース・個体の実測値を一覧する")
         self._btn_loaded_advance.setEnabled(False)           # ロード済み0件では無効
-        self._btn_loaded_advance.setToolTip("ロード済みのソース・個体の実測値を一覧する")
-        self._btn_loaded_advance.setStyleSheet("padding: 0 6px;")
         self._btn_loaded_advance.clicked.connect(self.sig_loaded_advance_requested.emit)
         self._loaded_header = _GroupHeader(
             "ロード済み", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance])
@@ -457,7 +454,12 @@ class RightPanel(QWidget):
         btn_row = QWidget()
         btn_layout = QHBoxLayout(btn_row)
         btn_layout.setContentsMargins(4, 4, 4, 4)
-        self._btn_unload_all = QPushButton("すべてアンロード")
+        self._btn_unload_all = QPushButton("Unload All")
+        # アイコンはテキストの左（Qt既定の並び）。assets/download-x.svg は自作 ―
+        # Tablerのdownloadのトレイはそのまま、矢印を×に差し替えたもの
+        self._btn_unload_all.setIcon(_load_svg_icon("download-x.svg", QColor("#ddd"), size=16))
+        self._btn_unload_all.setIconSize(QSize(16, 16))
+        self._btn_unload_all.setStyleSheet("spacing: 6px;")   # アイコンと文字の間隔（LeftPanelと同値）
         self._btn_unload_all.setFocusPolicy(Qt.NoFocus)
         self._btn_unload_all.setEnabled(False)
         self._btn_unload_all.clicked.connect(self.sig_unload_all_requested.emit)
@@ -521,7 +523,7 @@ class RightPanel(QWidget):
             self._outer_sizes_before_collapse = None
 
     def _update_loaded_buttons_enabled(self):
-        """ロード済みが0件なら下部の「すべてアンロード」と見出しの「Advance」・⇅を無効化する。
+        """ロード済みが0件なら下部の「Unload All」と見出しの「Advance」・⇅を無効化する。
         3つとも有効条件が同じなので1箇所にまとめる（docs/loaded_advance_table_plan.md §4.2、
         docs/panel_metric_column_plan.md §4.4）。"""
         enabled = self._loaded_view.row_count() > 0
@@ -529,15 +531,15 @@ class RightPanel(QWidget):
         self._btn_loaded_advance.setEnabled(enabled)
         self._btn_loaded_metric.setEnabled(enabled)
 
-    def _make_metric_button(self, tooltip: str) -> QPushButton:
-        """行の右端に出す値を選ぶボタン（見出しのAdvanceの左隣、
-        docs/panel_metric_column_plan.md §4.3）。高さはAdvanceと同じ18px固定
-        ― 見出しの高さを変えないため（§3.1）。"""
+    def _make_icon_button(self, icon_filename: str, tooltip: str) -> QPushButton:
+        """見出しの右端に並べるアイコンボタン（⇅＝表示プロパティ選択、
+        テーブル＝Advance、docs/panel_metric_column_plan.md §4.3）。
+        22x18の固定サイズ ― 見出しの高さを変えないため（§3.1）。"""
         btn = QPushButton()
-        btn.setIcon(_load_svg_icon("ti-arrows-sort.svg", QColor("#ccc"), size=14))
+        btn.setIcon(_load_svg_icon(icon_filename, QColor("#ccc"), size=14))
         btn.setIconSize(QSize(14, 14))
         btn.setFixedSize(22, 18)
-        btn.setFocusPolicy(Qt.NoFocus)      # 「すべてアンロード」「Advance」と同じ作法
+        btn.setFocusPolicy(Qt.NoFocus)      # 「Unload All」と同じ作法
         btn.setStyleSheet("padding: 0;")
         btn.setToolTip(tooltip)
         return btn

@@ -122,8 +122,14 @@ _ITEM_FG = QColor("#ccc")
 _QSS = """
 QTreeView { background-color: #1e1e1e; border: none; outline: none; }
 QTreeView::item { padding: 1px 0; }
-QHeaderView::section { background-color: #1e1e1e; color: #ccc; border: none;
-                        border-bottom: 1px solid #444; padding: 2px 4px; }
+/* 列ヘッダーの背景は Source/Tree のフォルダ行と同じグレー（_FOLDER_BG = #333）にする。
+   列間の区切りは border-right（最後の列だけは右端に線が残らないよう外す）。
+   横paddingを4px→3pxに詰めているのは、22px幅のlock/eye/色見本列で
+   14pxのアイコンが border-right のぶん欠けないようにするため。 */
+QHeaderView::section { background-color: #333; color: #ccc; border: none;
+                        border-right: 1px solid #444;
+                        border-bottom: 1px solid #444; padding: 2px 3px; }
+QHeaderView::section:last, QHeaderView::section:only-one { border-right: none; }
 """
 
 
@@ -217,6 +223,12 @@ class LoadedTreeView(QTreeView):
         self.customContextMenuRequested.connect(self._on_context_menu)
 
         self.setStyleSheet(_QSS)
+
+        # 起動直後（まだset_sources/set_treesが来ていない状態）でも、列ヘッダー
+        # （lock/eye/色＋Name/値）と件数0のSource/Treeフォルダ行を出しておく。
+        # refresh()は全体を_syncingで挟むのでsig_*_highlightedは飛ばない
+        # （プロジェクトを閉じた直後とまったく同じ見た目になる）
+        self.refresh()
 
     def _swatch_icon(self, color: list[float]) -> QIcon:
         """色見本のQIcon。PALETTE_COLORSは有限なので色ごとにキャッシュする

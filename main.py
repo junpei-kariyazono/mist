@@ -398,7 +398,7 @@ class MistApp(QMainWindow):
         `pending` / `dirty_trees` ごと編集が消えるため、同 §3.3）。
 
         ロード済みプールがあるときだけ確認を出す（ロードのやり直しが高いため。
-        「すべてアンロード」と同じ判断、docs/unload_plan.md §11.5）。
+        「Unload All」と同じ判断、docs/unload_plan.md §11.5）。
 
         閉じたあとの状態は `MistApp.__init__` 直後と同一にする（同 §2.3）。
         シーンは `clear_all_layers()` ではなく `discard_all_layers()` で捨てる ——
@@ -991,7 +991,7 @@ class MistApp(QMainWindow):
         self.panel.set_status(f"{total - len(failed)} 件をロードしました")
 
     def _on_unload_all_requested(self):
-        """ロード済みパネル下部の「すべてアンロード」から呼ばれる。
+        """ロード済みパネル下部の「Unload All」から呼ばれる。
 
         ソース→個体の順に降ろす。未保存の個体は TreeStore 側で拒否されるので、
         その個体だけロード済みのまま残し、最後にまとめて警告する（docs/unload_plan.md §11.5）。
@@ -1008,7 +1008,7 @@ class MistApp(QMainWindow):
         if tree_ids:
             parts.append(f"個体 {len(tree_ids)} 件")
         answer = QMessageBox.question(
-            self, "すべてアンロード",
+            self, "Unload All",
             f"{'・'.join(parts)}をアンロードします。よろしいですか？\n"
             "ロードし直すには再度ロードが必要です。",
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
