@@ -24,8 +24,10 @@ Python側で任せ、`QSortFilterProxyModel` も `view.setSortingEnabled` も使
 
 ロード状態のドットは `__init__` で作った `QIcon` 2枚（緑/グレー）を子行の
 `DecorationRole` に載せるだけで、行ごとの `setStyleSheet` は1回も呼ばない。
-フォルダ行の三角（▾/▸）はフォルダ項目のテキストの先頭に置き、`expanded`/
-`collapsed` シグナルで更新する（§1.5）。
+フォルダ行の三角（▾/▸）は `_FolderArrowDelegate` が左端の固定幅ガターに描く
+（アイコン→三角→名前ではなく、三角→アイコン→名前の順にするため）。`expanded`/
+`collapsed` シグナルは三角の状態そのものではなく再描画のトリガーとして使う
+（§1.5）。
 
 個体の改名は名前セル（Treeの行のみ編集可）のダブルクリック／右クリックメニューの
 「名前を変更」（`edit_tree_name`）から `QTreeView` 標準のインライン編集で行う。
@@ -54,7 +56,8 @@ ProjectTreeView.refresh            ：　モデルを作り直す（展開状態
 [内部処理]
 ProjectTreeView._build_folder      ：　1フォルダ分（Source or Tree）のQStandardItemツリーを組む。
                                       子を全部appendRowしてから返す（モデルへはまだ挿していない）
-ProjectTreeView._set_folder_arrow  ：　フォルダ項目のテキストの先頭の▾/▸を書き換える
+_FolderArrowDelegate               ：　フォルダ行だけ、左端の固定幅ガターに▾/▸を描いてから
+                                      super().paint()する（モジュールレベルのクラス）
 ProjectTreeView._restore_selection ：　refresh()前に控えた選択をモデル作り直し後に復元する
 ProjectTreeView._on_row_clicked    ：　行クリック。フォルダ行ならどこをクリックしても開閉する
 ProjectTreeView._on_expanded       ：　フォルダの展開シグナル → 三角の更新＋状態の記憶
@@ -77,9 +80,9 @@ from __future__ import annotations
 
 import os.path
 
-from PyQt5.QtCore import Qt, QItemSelectionModel, QTimer, pyqtSignal
+from PyQt5.QtCore import Qt, QItemSelectionModel, QRect, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItem, QStandardItemModel
-from PyQt5.QtWidgets import QHeaderView, QTreeView
+from PyQt5.QtWidgets import QHeaderView, QStyledItemDelegate, QStyleOptionViewItem, QTreeView
 
 from core.panel_metrics import PROJECT_METRICS, format_metric, metric_spec, sorted_ids
 from ui.widgets import _load_svg_icon
@@ -90,7 +93,6 @@ _ROLE_KIND = Qt.UserRole + 1       # "source" / "tree" / _KIND_FOLDER
 _ROLE_IDENT = Qt.UserRole + 2      # source_id / tree_id（フォルダ項目には無い）
 _ROLE_LOADED = Qt.UserRole + 3     # bool（フォルダ項目には無い）
 _ROLE_OLD_NAME = Qt.UserRole + 4   # 改名前の表示名（空入力を元に戻すため）
-_ROLE_LABEL = Qt.UserRole + 5      # フォルダ項目の三角抜きのラベル（"Source"/"Tree"）
 
 _KIND_FOLDER = "folder"
 
@@ -109,6 +111,30 @@ QHeaderView::section { background-color: #333; color: #ccc; border: none;
                         border-bottom: 1px solid #444; padding: 2px 4px; }
 QHeaderView::section:last, QHeaderView::section:only-one { border-right: none; }
 """
+
+
+class _FolderArrowDelegate(QStyledItemDelegate):
+    """フォルダ行だけ、三角（▾/▸）を左端の_ITEM_INDENT幅ガターに描いてから
+    super().paint()する。ガターぶんの背景も_FOLDER_BGで塗る（setRootIsDecorated(False)
+    の理由と同じく、ネイティブの余白が_FOLDER_BGの外に出ないようにするため、§1.5）。"""
+
+    def paint(self, painter, option, index):
+        if index.data(_ROLE_KIND) != _KIND_FOLDER or index.column() != 0:
+            super().paint(painter, option, index)
+            return
+
+        painter.save()
+        painter.fillRect(option.rect, _FOLDER_BG)
+        expanded = self.parent().isExpanded(index)
+        arrow_rect = QRect(option.rect.left(), option.rect.top(),
+                            _ITEM_INDENT, option.rect.height())
+        painter.setPen(_FOLDER_FG)
+        painter.drawText(arrow_rect, Qt.AlignCenter, "▾" if expanded else "▸")
+        painter.restore()
+
+        opt = QStyleOptionViewItem(option)
+        opt.rect = option.rect.adjusted(_ITEM_INDENT, 0, 0, 0)
+        super().paint(painter, opt, index)
 
 
 class ProjectTreeView(QTreeView):
@@ -150,12 +176,13 @@ class ProjectTreeView(QTreeView):
         self.setModel(model)
 
         self.setUniformRowHeights(True)        # 行高を一定にして描画を軽くする（§3.3）
-        self.setRootIsDecorated(False)         # 三角はフォルダ項目のテキストで出す（§1.5）
+        self.setRootIsDecorated(False)         # 三角はdelegateが左端ガターに描く（§1.5）
         self.setIndentation(_ITEM_INDENT)      # 子行の字下げは現行と同じ14px
         self.setSelectionMode(QTreeView.SingleSelection)
         self.setSelectionBehavior(QTreeView.SelectRows)
         self.setEditTriggers(QTreeView.DoubleClicked)   # 個体の名前セルだけ編集可
         self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setItemDelegate(_FolderArrowDelegate(self))
         self.setExpandsOnDoubleClick(False)    # フォルダはシングルクリックで開閉する
 
         header = self.header()
@@ -267,10 +294,10 @@ class ProjectTreeView(QTreeView):
 
             # フォルダ項目はモデルに挿す前に子を全部appendRowする（§4.7の1）
             src_folder, src_count = self._build_folder(
-                "source", "Source", self._source_icon, self._source_expanded,
+                "source", "Source", self._source_icon,
                 src_display, src_metrics, src_loaded, self._source_name_items)
             tree_folder, tree_count = self._build_folder(
-                "tree", "Tree", self._tree_icon, self._tree_expanded,
+                "tree", "Tree", self._tree_icon,
                 tree_names, tree_metrics, tree_loaded, self._tree_name_items)
             root.appendRow([src_folder, src_count])
             root.appendRow([tree_folder, tree_count])
@@ -296,7 +323,7 @@ class ProjectTreeView(QTreeView):
     # 内部処理
     # ──────────────────────────────────────
 
-    def _build_folder(self, kind: str, label: str, icon: QIcon, expanded: bool,
+    def _build_folder(self, kind: str, label: str, icon: QIcon,
                        display_names: dict[int, str],
                        metrics: dict[int, dict[str, float | int | None]],
                        loaded_map: dict[int, bool],
@@ -307,21 +334,19 @@ class ProjectTreeView(QTreeView):
         folder_item = QStandardItem()
         folder_item.setFlags(Qt.ItemIsEnabled)      # 選択・編集不可（フォルダ行はクリックで開閉のみ）
         folder_item.setData(_KIND_FOLDER, _ROLE_KIND)
-        folder_item.setData(label, _ROLE_LABEL)
         folder_item.setBackground(_FOLDER_BG)
         folder_item.setForeground(_FOLDER_FG)
         font = folder_item.font()
         font.setBold(True)
         folder_item.setFont(font)
         folder_item.setIcon(icon)
+        folder_item.setText(label)
 
         count_item = QStandardItem(str(len(display_names)))
         count_item.setFlags(Qt.ItemIsEnabled)
         count_item.setBackground(_FOLDER_BG)
         count_item.setForeground(_COUNT_FG)
         count_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-        self._set_folder_arrow(folder_item, expanded)
 
         ordered_ids = sorted_ids(display_names, metrics, self._metric_key,
                                   self._sort_field, self._sort_ascending)
@@ -349,11 +374,6 @@ class ProjectTreeView(QTreeView):
             name_items_out[ident] = name_item
 
         return folder_item, count_item
-
-    @staticmethod
-    def _set_folder_arrow(item: QStandardItem, expanded: bool):
-        label = item.data(_ROLE_LABEL)
-        item.setText(("▾ " if expanded else "▸ ") + label)
 
     def _restore_selection(self, sel: tuple[str, int] | None):
         if sel is None:
@@ -386,7 +406,7 @@ class ProjectTreeView(QTreeView):
         item = self.model().itemFromIndex(index.siblingAtColumn(0))
         if item is None or item.data(_ROLE_KIND) != _KIND_FOLDER:
             return
-        self._set_folder_arrow(item, expanded)
+        self.viewport().update()   # delegateが描く三角を新しい開閉状態で塗り直す
         if item is self._source_folder_item:
             self._source_expanded = expanded
         elif item is self._tree_folder_item:
