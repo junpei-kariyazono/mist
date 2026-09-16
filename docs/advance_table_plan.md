@@ -167,6 +167,10 @@ class TreeEntry:     name, ref, n_points, sources: dict[int,int], bbox
 
 個体が数百件でも一括構築で足りる。遅延生成・仮想化は要らない。
 
+この実測は行アイテムを並べる時間だけで、`setCellWidget`（操作列のボタン）と
+`resize*ToContents` を含んでいない。実際の構築時間（個体2000件で1.5秒）は
+`docs/advance_open_speed_plan.md` §2 を見ること。
+
 ### 3.6 モーダルの上にモーダルを重ねられる
 
 `QDialog.exec_()` の最中に `QProgressDialog`（`_show_busy` 相当）を出すと、親が

@@ -18,7 +18,11 @@ _EyeToggle       ：　目アイコンで表示/非表示を切り替えるト�
 _ClickableRow    ：　非操作領域のクリックで`clicked`を発火する行(QWidget)。
                   `right_panel._GroupHeader`が使う
 _keep_cell_widgets_positioned：　setCellWidgetで置いた実ウィジェットを、ヘッダーの
-                  ドラッグリサイズ中も現在位置に追従させる
+                  ドラッグリサイズ中も現在位置に追従させる。
+                  いまの利用者は`ui/loaded_table_dialog.py`のeye列だけ
+                  （`ui/advance_table_dialog.py`の操作列はデリゲート描画に変わり
+                  実ウィジェットが無くなったため呼ばなくなった、
+                  docs/advance_open_speed_plan.md）
 """
 
 from __future__ import annotations

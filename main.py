@@ -54,7 +54,8 @@ MistApp._on_source_load_requested：　ソースのロード / アンロード
 MistApp._on_tree_load_requested  ：　個体のロード / アンロード
 MistApp._on_adjacent_load_requested：　隣接ソース・個体をまとめてロード（docs/adjacent_load_plan.md）
 MistApp._on_unload_all_requested：　ロード済みを全てアンロード（docs/unload_plan.md）
-MistApp._on_advance_requested ：　Advanceテーブルを開く（docs/advance_table_plan.md）
+MistApp._on_advance_requested ：　Advanceテーブルを開く（docs/advance_table_plan.md）。
+                          構築中はbusyを被せる（docs/advance_open_speed_plan.md §6.7）
 MistApp._on_object_load_requested：　(kind, ident) をソース／個体のロードへ振り分ける
                           （Advanceテーブルからのロード要求、docs/advance_table_plan.md §4.5）
 MistApp._on_loaded_advance_requested：　ロード済みAdvanceテーブルを開く
@@ -1046,8 +1047,16 @@ class MistApp(QMainWindow):
 
         ダイアログはロードを自分では行わず、シグナルで既存のハンドラへ委ねる。
         直結なので `emit()` が戻った時点でロードと `_after_load_change` は終わっている。
+
+        目録が大きいとテーブルの構築に時間が要る（個体2000件で実測
+        docs/advance_open_speed_plan.md §2.3）。`_on_loaded_advance_requested` と同じく
+        組み終えるまで busy を被せ、押してから何も起きない時間を作らない。
         """
-        dlg = AdvanceTableDialog(self, self.store)
+        busy = self._show_busy("集計中...")
+        try:
+            dlg = AdvanceTableDialog(self, self.store)
+        finally:
+            busy.close()
         dlg.sig_load_requested.connect(self._on_object_load_requested)
         dlg.sig_adjacent_load_requested.connect(self._on_adjacent_load_requested)
         dlg.exec_()

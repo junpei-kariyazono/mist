@@ -9,17 +9,20 @@ advance_table_dialog.py
 隣接ロードの実処理はここには書かず、`sig_load_requested` / `sig_adjacent_load_requested`
 を出して `main.py` の既存ハンドラへ委ねる（計画§4.5）。シグナルは直結（同期）なので
 `emit()` から戻った時点でロードと右パネルの更新は完了しており、`_refresh_states` が
-●・未保存・ボタンのアイコンだけを貼り替える（行は作り直さない、目録は変わらないため、§4.4）。
+●・未保存・操作列の状態だけを貼り替える（行は作り直さない、目録は変わらないため、§4.4）。
 
 数値列は `_NumItem` で生値を保持して比較する（`format_point_count` 等の表記文字列を
-そのまま文字列比較すると壊れるため、計画§3.3）。行右端の2ボタンのクロージャは
-行番号ではなく `source_id` / `tree_id` で束縛する（ソートで行が動くため、計画§3.4）。
+そのまま文字列比較すると壊れるため、計画§3.3）。行右端の2ボタンの識別子は
+行番号ではなく `_IdentItem` が持つ `(kind, ident)`（`source_id` / `tree_id`）で
+束縛する（ソートでアイテムごと動くため、計画§3.4）。
 
-操作列のボタンは実ウィジェット（`setCellWidget`）なので、列/行境界のドラッグリサイズ中は
-Qt内部の遅延更新のせいで位置がリアルタイムに追従しない（ドラッグが終わった瞬間に
-スナップする）。`_build_source_tab`/`_build_tree_tab` の末尾で
-`ui.widgets._keep_cell_widgets_positioned(table, col)` をヘッダーの `sectionResized`
-に直結して回避している（同じ理由で `ui/loaded_table_dialog.py` のeyeセルにも使う）。
+操作列は `_ActionDelegate` が描画する。実ウィジェット（`setCellWidget`）を1つも作らないので
+構築時間が行数に比例しない（個体2000件で実測1.5秒→0.19秒、docs/advance_open_speed_plan.md）。
+配色（背景・枠線・角丸・hover/pressed）は `main.py` の `_setup_ui` が張るアプリ全体
+スタイルシートの値を `_BTN_*` 定数に写して自前で描く（デリゲートの描画にはスタイルシートが
+効かないため、同計画§5.1）。行高は `resizeRowsToContents()` の代わりに先頭1行の実測値を
+全行へ固定する（`_freeze_row_height`）。列幅は `resizeColumnsToContents()` を残すが
+`setResizeContentsPrecision(_RESIZE_SAMPLE_ROWS)` で走査を先頭50行に絞る。
 
 列は目録の生フィールドを全部出すのではなく絞ってある：`ID`・`rev`（識別子だが日常の
 判断には使わない）と `個体`（Sourceのみ。実質`n_trees`の再掲）は表示しない。
@@ -46,22 +49,25 @@ AdvanceTableDialog._make_search_bar    ：　タブの上に置く検索バー�
 AdvanceTableDialog._apply_filter       ：　検索語に一致しない行をsetRowHiddenで隠す
 AdvanceTableDialog._update_tab_labels  ：　絞り込み中のヒット件数をタブ名に反映する
 AdvanceTableDialog._action_icons       ：　ロード/アンロード/隣接ボタンのQIconをキャッシュして返す
-AdvanceTableDialog._make_action_cell   ：　行右端のロード/アンロード・隣接…ボタンのセルを作る（アイコン表示）
 AdvanceTableDialog._on_load_clicked    ：　ロード/アンロードボタン押下（sig_load_requestedを出す）
 AdvanceTableDialog._on_adjacent_clicked：　隣接…ボタン押下（sig_adjacent_load_requestedを出す）
-AdvanceTableDialog._refresh_states     ：　●・未保存・ボタンのアイコンだけを現在のstoreに合わせる
+AdvanceTableDialog._refresh_states     ：　●・未保存・操作列の状態だけを現在のstoreに合わせる
 AdvanceTableDialog._update_summary     ：　下部の要約ラベル（件数・全点数・全ロード時メモリ）を更新する
+_IdentItem            ：　操作列のセル。(kind, ident)とロード状態だけを持つ（実ウィジェットなし）
+_ActionDelegate       ：　操作列の2ボタンを描画するQStyledItemDelegate
+_freeze_row_height    ：　全行を先頭1行の実測高さで固定する（resizeRowsToContentsの代わり）
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon
+from PyQt5.QtCore import QEvent, QRect, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPen
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTabWidget,
+    QToolTip, QVBoxLayout, QWidget,
 )
 
 from core.format_utils import format_point_count
@@ -69,7 +75,7 @@ from core.object_table import build_source_rows, build_tree_rows, format_bytes
 from core.text_match import matches_query
 from core.tree_store import TreeStore
 from ui.adjacent_load_dialog import _MEMORY_WARN_BYTES
-from ui.widgets import _keep_cell_widgets_positioned, _load_svg_icon
+from ui.widgets import _load_svg_icon
 
 _LOADED_COLOR = QColor("#4caf50")
 _UNLOADED_COLOR = QColor("#888")
@@ -83,10 +89,33 @@ _TREE_COLUMNS = ["", "未保存", "Name", "点数", "由来", "主な由来",
 
 _SOURCE_NAME_COL = _SOURCE_COLUMNS.index("Name")   # 1
 _TREE_NAME_COL = _TREE_COLUMNS.index("Name")       # 2
+_SOURCE_ACTION_COL = _SOURCE_COLUMNS.index("操作")   # 11
+_TREE_ACTION_COL = _TREE_COLUMNS.index("操作")       # 12
 # 目録の名前の生値（拡張子つき、§3.4）。Qt.UserRoleは避ける —
 # ui/loaded_table_dialog.py がNameセルのUserRoleにident（別の意味）を入れているため
 # （docs/advance_search_plan.md §3.4）。
 _RAW_NAME_ROLE = Qt.UserRole + 1
+
+# 操作列のアイテムが持つ値。_RAW_NAME_ROLE（=UserRole+1、検索用の名前）と衝突させない。
+_IDENT_ROLE = Qt.UserRole + 2    # (kind, ident)。並べ替えでアイテムごと動く（advance_open_speed_plan.md §5.7）
+_LOADED_ROLE = Qt.UserRole + 3   # bool。ロード/アンロードのアイコンを選ぶ
+
+# ボタン1つぶんの寸法。現行の_make_action_cell（setFixedWidth(24)/setFixedHeight(18)、
+# レイアウトのcontentsMargins(2,0,2,0)/spacing(2)）と同じ値にしてある。
+_BTN_W, _BTN_H, _BTN_GAP, _BTN_PAD = 24, 18, 2, 2
+
+# ボタンの配色。main.py の _setup_ui が張るアプリ全体スタイルシートの QPushButton 規則から
+# 写した値である（デリゲートの描画にはスタイルシートが効かないため、docs/advance_open_speed_plan.md §5.1）。
+# 片方を変えたらもう片方も変えること。
+_BTN_BG = "#2d2d2d"
+_BTN_BG_HOVER = "#3a3a3a"
+_BTN_BG_PRESSED = "#444"
+_BTN_BORDER = "#555"
+_BTN_RADIUS = 3
+
+# 列幅を決めるときに走査する行数。既定は1000行で、行数に比例して重くなる
+# （docs/advance_open_speed_plan.md §2.2）。
+_RESIZE_SAMPLE_ROWS = 50
 
 # QTableWidgetの既定パレットは明るい配色のままなので、アプリのダークテーマ
 # （main.pyのグローバルスタイル・right_panel.pyの_section_labelと同系統）に合わせる。
@@ -120,12 +149,175 @@ class _NumItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
+class _IdentItem(QTableWidgetItem):
+    """操作列のセル。表示は空で、(kind, ident) とロード状態だけを持つ。
+
+    実ウィジェットを置かない代わりに、行に紐づく識別子をここに持たせる
+    （並べ替えでアイテムごと動くので、行番号に依存しない。
+    docs/advance_open_speed_plan.md §5.7）。
+    見出しクリックでの並べ替えは ident 昇順＝目録の順に戻す動きになる。
+    """
+
+    def __init__(self, kind: str, ident: int, loaded: bool):
+        super().__init__("")
+        self.setData(_IDENT_ROLE, (kind, ident))
+        self.setData(_LOADED_ROLE, loaded)
+
+    def __lt__(self, other):
+        if isinstance(other, _IdentItem):
+            return self.data(_IDENT_ROLE)[1] < other.data(_IDENT_ROLE)[1]
+        return super().__lt__(other)
+
+
+class _ActionDelegate(QStyledItemDelegate):
+    """操作列の2ボタンを「描画」で済ませるデリゲート。
+
+    行数ぶんの QPushButton を作ると、個体2000件で本物の子ウィジェットが6000個になり、
+    さらに main.py のアプリ全体スタイルシートの QPushButton 規則がその1つ1つに
+    解決される。実測でダイアログ構築の8割がここだった（docs/advance_open_speed_plan.md §2）。
+    描画なら可視行ぶんしか走らないので、行数に比例しない。
+
+    見た目・当たり判定・ツールチップ・hover/pressed は自前で持つ。スタイルシートは
+    デリゲートの描画には効かないため、配色は _BTN_* 定数に写してある（同計画§5.1）。
+    """
+
+    def __init__(self, table: QTableWidget, on_load, on_adjacent):
+        super().__init__(table)
+        self._table = table
+        self._on_load = on_load
+        self._on_adjacent = on_adjacent
+        self._hover: tuple[int, int] | None = None    # (row, 0=ロード / 1=隣接)
+        self._pressed: tuple[int, int] | None = None
+        table.setMouseTracking(True)              # ボタン非押下の MouseMove を受け取る
+        table.viewport().installEventFilter(self)  # Leave で hover を落とす（§5.2）
+        table.horizontalHeader().sortIndicatorChanged.connect(
+            lambda *_: self._clear_hover())        # 並べ替えで行番号の意味が変わる
+
+    # ── 幾何 ──────────────────────────────
+
+    @staticmethod
+    def _button_rects(rect: QRect) -> tuple[QRect, QRect]:
+        """セルの矩形から、2つのボタンの矩形を作る（左=ロード、右=隣接）。"""
+        y = rect.y() + (rect.height() - _BTN_H) // 2
+        x = rect.x() + _BTN_PAD
+        return (QRect(x, y, _BTN_W, _BTN_H),
+                QRect(x + _BTN_W + _BTN_GAP, y, _BTN_W, _BTN_H))
+
+    def _hit(self, rect: QRect, pos) -> int | None:
+        """pos がどちらのボタンの上か。どちらでもなければ None。"""
+        for i, r in enumerate(self._button_rects(rect)):
+            if r.contains(pos):
+                return i
+        return None
+
+    def sizeHint(self, option, index):
+        return QSize(_BTN_PAD * 2 + _BTN_W * 2 + _BTN_GAP, _BTN_H + 6)
+
+    # ── 描画 ──────────────────────────────
+
+    def paint(self, painter: QPainter, option, index):
+        super().paint(painter, option, index)   # 背景・選択色・グリッドは既定のまま
+        icon_load, icon_unload, icon_adjacent = AdvanceTableDialog._action_icons()
+        icons = (icon_unload if index.data(_LOADED_ROLE) else icon_load, icon_adjacent)
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        for i, rect in enumerate(self._button_rects(option.rect)):
+            key = (index.row(), i)
+            bg = (_BTN_BG_PRESSED if self._pressed == key
+                  else _BTN_BG_HOVER if self._hover == key
+                  else _BTN_BG)
+            painter.setPen(QPen(QColor(_BTN_BORDER)))
+            painter.setBrush(QColor(bg))
+            painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), _BTN_RADIUS, _BTN_RADIUS)
+            icons[i].paint(painter, rect.adjusted(5, 2, -5, -2))
+        painter.restore()
+
+    # ── 入力 ──────────────────────────────
+
+    def _clear_hover(self):
+        if self._hover is not None or self._pressed is not None:
+            self._hover = self._pressed = None
+            self._table.viewport().update()
+
+    def eventFilter(self, obj, event):
+        """テーブルの外へ抜けたときに hover を焼き付かせない（§5.2）。"""
+        if event.type() in (QEvent.Leave, QEvent.WindowDeactivate):
+            self._clear_hover()
+        return False
+
+    def editorEvent(self, event, model, option, index):
+        etype = event.type()
+
+        if etype == QEvent.MouseMove:
+            hit = self._hit(option.rect, event.pos())
+            key = None if hit is None else (index.row(), hit)
+            if key != self._hover:
+                self._hover = key
+                self._table.viewport().update()
+            return False
+
+        if etype == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            hit = self._hit(option.rect, event.pos())
+            if hit is None:
+                return False            # セルの余白は従来どおり行選択に通す
+            self._pressed = (index.row(), hit)
+            self._table.viewport().update()
+            return True                 # ボタンの上は握り潰す＝行を選択しない（§5.3）
+
+        if etype == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            pressed, self._pressed = self._pressed, None
+            self._table.viewport().update()
+            hit = self._hit(option.rect, event.pos())
+            if hit is None or pressed != (index.row(), hit):
+                return False            # 押した所と離した所が違う＝取り消し
+            kind, ident = index.data(_IDENT_ROLE)   # 呼ぶ前に取り出す（§5.4）
+            if hit == 0:
+                self._on_load(kind, ident)
+            else:
+                self._on_adjacent(kind, ident)
+            return True
+
+        return False
+
+    def helpEvent(self, event, view, option, index):
+        """ボタンごとのツールチップ。セル単位の ToolTipRole では左右を出し分けられない。"""
+        if event.type() == QEvent.ToolTip:
+            hit = self._hit(option.rect, event.pos())
+            if hit is None:
+                QToolTip.hideText()
+            elif hit == 0:
+                QToolTip.showText(
+                    event.globalPos(),
+                    "アンロード" if index.data(_LOADED_ROLE) else "ロード", view)
+            else:
+                QToolTip.showText(
+                    event.globalPos(), "隣接ソース・個体も含めてロード...", view)
+            return True
+        return super().helpEvent(event, view, option, index)
+
+
+def _freeze_row_height(table: QTableWidget) -> None:
+    """全行を「先頭1行を測った高さ」で固定する。
+
+    resizeRowsToContents() は全行×全列の sizeHint を取るので行数に比例する
+    （個体3000件で約240ms、docs/advance_open_speed_plan.md §2.2）。この表の行はどれも
+    1行テキストで高さが揃っているので、1行だけ実測して既定の行高にすれば見た目は変わらない。
+    値をハードコードしないのはフォント設定やDPIで変わるため（同計画§5.6）。
+    """
+    header = table.verticalHeader()
+    height = (table.sizeHintForRow(0) if table.rowCount()
+              else header.defaultSectionSize())
+    header.setSectionResizeMode(QHeaderView.Fixed)
+    header.setDefaultSectionSize(max(height, _BTN_H + 6))
+
+
 class AdvanceTableDialog(QDialog):
 
     sig_load_requested = pyqtSignal(str, int, bool)     # (kind, ident, True=ロード)
     sig_adjacent_load_requested = pyqtSignal(str, int)  # (kind, ident)
 
-    # 行数ぶん呼ばれる_make_action_cellで毎回SVGをレンダリングしないよう、
+    # 行数ぶん呼ばれる_ActionDelegate.paintで毎回SVGをレンダリングしないよう、
     # QIconはクラス変数に遅延生成してキャッシュする（widgets._EyeToggle等と同じパターン）。
     _ICON_LOAD: QIcon | None = None
     _ICON_UNLOAD: QIcon | None = None
@@ -140,10 +332,10 @@ class AdvanceTableDialog(QDialog):
         self._tree_rows = build_tree_rows(store.meta)
 
         self._source_dot_items: dict[int, _NumItem] = {}
-        self._source_action_cells: dict[int, QWidget] = {}
+        self._source_action_items: dict[int, _IdentItem] = {}
         self._tree_dot_items: dict[int, _NumItem] = {}
         self._tree_dirty_items: dict[int, _NumItem] = {}
-        self._tree_action_cells: dict[int, QWidget] = {}
+        self._tree_action_items: dict[int, _IdentItem] = {}
 
         layout = QVBoxLayout(self)
 
@@ -185,6 +377,10 @@ class AdvanceTableDialog(QDialog):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setAlternatingRowColors(True)
         table.setStyleSheet(_TABLE_STYLE)
+        table.horizontalHeader().setResizeContentsPrecision(_RESIZE_SAMPLE_ROWS)  # §3
+        table.setItemDelegateForColumn(
+            _SOURCE_ACTION_COL,
+            _ActionDelegate(table, self._on_load_clicked, self._on_adjacent_clicked))
 
         for row, r in enumerate(self._source_rows):
             loaded = self._store.is_source_loaded(r.source_id)
@@ -207,15 +403,14 @@ class AdvanceTableDialog(QDialog):
             table.setItem(row, 8, _NumItem(f"{r.center_x:.1f}", r.center_x))
             table.setItem(row, 9, _NumItem(f"{r.center_y:.1f}", r.center_y))
             table.setItem(row, 10, _NumItem(format_bytes(r.est_bytes), r.est_bytes))
-            cell = self._make_action_cell("source", r.source_id, loaded)
-            table.setCellWidget(row, 11, cell)
-            self._source_action_cells[r.source_id] = cell
+            action = _IdentItem("source", r.source_id, loaded)
+            table.setItem(row, _SOURCE_ACTION_COL, action)
+            self._source_action_items[r.source_id] = action
 
         table.resizeColumnsToContents()
-        table.resizeRowsToContents()
+        _freeze_row_height(table)                 # resizeRowsToContents() の代わり（§6.4）
         table.horizontalHeader().setStretchLastSection(False)
         table.setSortingEnabled(True)  # 行を入れ終えてから立てる（Qtの定石、計画§4.4）
-        _keep_cell_widgets_positioned(table, 11)  # 操作列のボタンをドラッグ中も追従させる
         return table
 
     def _build_tree_tab(self) -> QTableWidget:
@@ -225,6 +420,10 @@ class AdvanceTableDialog(QDialog):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setAlternatingRowColors(True)
         table.setStyleSheet(_TABLE_STYLE)
+        table.horizontalHeader().setResizeContentsPrecision(_RESIZE_SAMPLE_ROWS)  # §3
+        table.setItemDelegateForColumn(
+            _TREE_ACTION_COL,
+            _ActionDelegate(table, self._on_load_clicked, self._on_adjacent_clicked))
 
         for row, r in enumerate(self._tree_rows):
             loaded = self._store.is_tree_loaded(r.tree_id)
@@ -256,15 +455,14 @@ class AdvanceTableDialog(QDialog):
             table.setItem(row, 9, _NumItem(f"{r.center_x:.1f}", r.center_x))
             table.setItem(row, 10, _NumItem(f"{r.center_y:.1f}", r.center_y))
             table.setItem(row, 11, _NumItem(format_bytes(r.est_bytes), r.est_bytes))
-            cell = self._make_action_cell("tree", r.tree_id, loaded)
-            table.setCellWidget(row, 12, cell)
-            self._tree_action_cells[r.tree_id] = cell
+            action = _IdentItem("tree", r.tree_id, loaded)
+            table.setItem(row, _TREE_ACTION_COL, action)
+            self._tree_action_items[r.tree_id] = action
 
         table.resizeColumnsToContents()
-        table.resizeRowsToContents()
+        _freeze_row_height(table)                 # resizeRowsToContents() の代わり（§6.4）
         table.horizontalHeader().setStretchLastSection(False)
         table.setSortingEnabled(True)
-        _keep_cell_widgets_positioned(table, 12)  # 操作列のボタンをドラッグ中も追従させる
         return table
 
     def _make_search_bar(self) -> QWidget:
@@ -319,36 +517,6 @@ class AdvanceTableDialog(QDialog):
             cls._ICON_ADJACENT = _load_svg_icon("ti-arrow-right-double.svg", color)
         return cls._ICON_LOAD, cls._ICON_UNLOAD, cls._ICON_ADJACENT
 
-    def _make_action_cell(self, kind: str, ident: int, loaded: bool) -> QWidget:
-        """行の右端のボタン2つ。クロージャは行番号ではなくIDで束縛する（§3.4）。"""
-        icon_load, icon_unload, icon_adjacent = self._action_icons()
-
-        cell = QWidget()
-        h = QHBoxLayout(cell)
-        h.setContentsMargins(2, 0, 2, 0)
-        h.setSpacing(2)
-        btn_load = QPushButton("")
-        btn_load.setIcon(icon_unload if loaded else icon_load)
-        btn_load.setIconSize(QSize(14, 14))
-        btn_load.setFixedHeight(18)
-        btn_load.setFixedWidth(24)
-        btn_load.setToolTip("アンロード" if loaded else "ロード")
-        btn_load.setFocusPolicy(Qt.NoFocus)
-        btn_load.clicked.connect(lambda _=False, k=kind, i=ident: self._on_load_clicked(k, i))
-        btn_adj = QPushButton("")
-        btn_adj.setIcon(icon_adjacent)
-        btn_adj.setIconSize(QSize(14, 14))
-        btn_adj.setFixedHeight(18)
-        btn_adj.setFixedWidth(24)
-        btn_adj.setFocusPolicy(Qt.NoFocus)
-        btn_adj.setToolTip("隣接ソース・個体も含めてロード...")
-        btn_adj.clicked.connect(
-            lambda _=False, k=kind, i=ident: self._on_adjacent_clicked(k, i))
-        h.addWidget(btn_load)
-        h.addWidget(btn_adj)
-        cell.btn_load = btn_load        # ロード後にアイコンを貼り替えるため保持（§4.4）
-        return cell
-
     # ──────────────────────────────────────
     # 押したあとの更新（シグナルは直結＝同期、§4.4）
     # ──────────────────────────────────────
@@ -364,29 +532,25 @@ class AdvanceTableDialog(QDialog):
         self._refresh_states()
 
     def _refresh_states(self):
-        """ロード状態の列・未保存の列・ボタンのアイコンだけを現在のstoreに合わせる。
+        """ロード状態の列・未保存の列・操作列の状態だけを現在のstoreに合わせる。
         目録は変わらないので行の作り直し・並べ替え・スクロール位置の復元は要らない。
         検索の絞り込みも呼ばない — 名前は変わらないので絞り込み結果も変わらない
-        （docs/advance_search_plan.md §4.4）。"""
-        icon_load, icon_unload, _ = self._action_icons()
-
+        （docs/advance_search_plan.md §4.4）。
+        操作列はアイテムの _LOADED_ROLE を書き替えるだけで、デリゲートが次の描画で
+        アイコンを選び直す（docs/advance_open_speed_plan.md §5.8）。"""
         for sid, dot in self._source_dot_items.items():
             loaded = self._store.is_source_loaded(sid)
             dot._value = 1 if loaded else 0
             dot.setForeground(_LOADED_COLOR if loaded else _UNLOADED_COLOR)
             dot.setToolTip("ロード済み" if loaded else "未ロード")
-            btn_load = self._source_action_cells[sid].btn_load
-            btn_load.setIcon(icon_unload if loaded else icon_load)
-            btn_load.setToolTip("アンロード" if loaded else "ロード")
+            self._source_action_items[sid].setData(_LOADED_ROLE, loaded)
 
         for tid, dot in self._tree_dot_items.items():
             loaded = self._store.is_tree_loaded(tid)
             dot._value = 1 if loaded else 0
             dot.setForeground(_LOADED_COLOR if loaded else _UNLOADED_COLOR)
             dot.setToolTip("ロード済み" if loaded else "未ロード")
-            btn_load = self._tree_action_cells[tid].btn_load
-            btn_load.setIcon(icon_unload if loaded else icon_load)
-            btn_load.setToolTip("アンロード" if loaded else "ロード")
+            self._tree_action_items[tid].setData(_LOADED_ROLE, loaded)
 
             dirty = self._store.is_tree_dirty(tid)
             dirty_item = self._tree_dirty_items[tid]
@@ -394,6 +558,8 @@ class AdvanceTableDialog(QDialog):
             dirty_item._value = 1 if dirty else 0
             dirty_item.setToolTip("未保存の変更があるためアンロードできません" if dirty else "")
 
+        self._source_table.viewport().update()
+        self._tree_table.viewport().update()
         self._update_summary()
 
     def _update_summary(self):

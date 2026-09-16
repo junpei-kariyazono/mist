@@ -353,9 +353,12 @@ ui/
              cell widgets (not `QTableWidgetItem`s) visibly lag behind an interactive column/row
              drag-resize and only snap into place once the drag ends, because `QTableView`'s own
              internal geometry update for cell/editor widgets is deferred via a 0ms `QTimer` that
-             a continuous drag never lets fire until the drag stops. Used by
-             `ui/advance_table_dialog.py`'s action-button column and `ui/loaded_table_dialog.py`'s
-             eye-toggle column.
+             a continuous drag never lets fire until the drag stops. Its only current caller
+             is `ui/loaded_table_dialog.py`'s eye-toggle column — `ui/advance_table_dialog.py`'s
+             action column stopped using it once that column moved off `setCellWidget` onto
+             `_ActionDelegate` (a delegate paints from the current `visualRect` on every call,
+             so it always tracks a drag with no separate positioning code needed,
+             docs/advance_open_speed_plan.md).
   new_project_dialog.py - NewProjectDialog: modal dialog (shown from LeftPanel's "New Project"
              button, docs/project_open_close_plan.md §11) built the same way as
              export_dialog.py (a static `get_new_project_folder(parent)` returns the chosen
@@ -401,22 +404,47 @@ ui/
              would sort wrong as a string). Both tables get a `_TABLE_STYLE` stylesheet (dark
              background/alternate-row/header colors matching the app's `#2d2d2d`/`#333` tones)
              since `QTableWidget`'s default alternating-row palette is light and unreadable
-             against the app's dark theme. Each row's rightmost cell holds two buttons (ロード/アンロード,
-             隣接…) whose closures are bound to `source_id`/`tree_id`, not the row index, since
-             sorting moves rows around. The dialog never loads/unloads anything itself — it
-             emits `sig_load_requested(kind, ident, load)` / `sig_adjacent_load_requested(kind,
-             ident)`, which `MistApp._on_advance_requested` wires to the existing
-             `_on_object_load_requested` → `_on_source_load_requested`/`_on_tree_load_requested`
-             and `_on_adjacent_load_requested` handlers. Those signals are direct connections
-             (synchronous), so by the time `emit()` returns the load and `_after_load_change`
-             have already happened; `_refresh_states` then only repaints the ●/未保存 columns
-             and the ロード/アンロード button text for every row — it never rebuilds rows, so
+             against the app's dark theme. Each row's rightmost cell holds two buttons
+             (ロード/アンロード, 隣接…), drawn by `_ActionDelegate` (a `QStyledItemDelegate`
+             set on the `操作` column via `setItemDelegateForColumn`) instead of real
+             `setCellWidget` widgets — building one row's-worth of real `QPushButton`s per
+             row made the dialog's construction time scale with row count (individuals
+             2000 → ~1.5s), since `main.py`'s app-wide `QPushButton` stylesheet rule gets
+             resolved for every one of them; a delegate only paints visible rows, so
+             construction no longer scales with row count (docs/advance_open_speed_plan.md).
+             The cell carries no widget at all — `_IdentItem` (a plain `QTableWidgetItem`
+             subclass) holds `(kind, ident)` in `_IDENT_ROLE = Qt.UserRole + 2` and the
+             loaded flag in `_LOADED_ROLE = Qt.UserRole + 3`, so identity is bound to the
+             item (moves with it on sort) rather than to a per-row closure. Because the
+             action column now has real items, clicking its header sorts by `ident` ascending
+             (`_IdentItem.__lt__`) — previously a no-op since the cell had no item at all.
+             The delegate paints its own background/border/hover/pressed colors from
+             `_BTN_*` module constants copied from `main.py`'s `_setup_ui` stylesheet (a
+             delegate's `paint` isn't reached by Qt stylesheets, so the two must be kept in
+             sync by hand) and hit-tests clicks itself (`editorEvent` swallows
+             `MouseButtonPress`/`MouseButtonRelease` inside a button's rect so the row isn't
+             also selected), and shows per-button tooltips via `helpEvent`. Row height is no
+             longer `resizeRowsToContents()` (also O(rows)) but `_freeze_row_height`, which
+             measures only row 0 and applies that height to every row via
+             `QHeaderView.Fixed` + `setDefaultSectionSize`; column width still uses
+             `resizeColumnsToContents()` but with `setResizeContentsPrecision(50)` so it only
+             scans the first 50 rows instead of Qt's default 1000. The dialog never
+             loads/unloads anything itself — it emits `sig_load_requested(kind, ident, load)`
+             / `sig_adjacent_load_requested(kind, ident)`, which `MistApp._on_advance_requested`
+             wires to the existing `_on_object_load_requested` → `_on_source_load_requested`/
+             `_on_tree_load_requested` and `_on_adjacent_load_requested` handlers (that
+             handler also wraps the dialog's construction itself in `_show_busy("集計中...")`,
+             since building it is what's slow, docs/advance_open_speed_plan.md §6.7). Those
+             signals are direct connections (synchronous), so by the time `emit()` returns
+             the load and `_after_load_change` have already happened; `_refresh_states` then
+             only repaints the ●/未保存 columns and rewrites the action items' `_LOADED_ROLE`
+             (the delegate picks the icon on the next paint) — it never rebuilds rows, so
              sort order and scroll position survive a load/unload done from inside the dialog.
              A search bar (`docs/advance_search_plan.md`) sits **once, above the `QTabWidget`**
              and applies to both tabs at once (typing filters Source and Tree simultaneously).
              It delegates matching to `core.text_match.matches_query` (NFKC normalization +
              casefold, whitespace-split AND across tokens) and only ever calls `setRowHidden` —
-             rows are never rebuilt, so sort order/scroll position/the action-cell closures
+             rows are never rebuilt, so sort order/scroll position/the action items' identity
              survive a search like a sort does. The `Name` cell carries the catalog's raw name
              (extension included for Source) in `_RAW_NAME_ROLE = Qt.UserRole + 1` (not plain
              `UserRole`, since `loaded_table_dialog.py` already uses that role on its own `Name`
