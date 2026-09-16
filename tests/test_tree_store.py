@@ -1197,3 +1197,54 @@ def test_unassign_tree_keeps_data_for_one_generation_then_collects_it(built_proj
     store.create_tree("after", {})
     store.save()
     assert not tree_data_dir.exists()  # 参照されなくなり回収された
+
+
+# ──────────────────────────────────────
+# 表示トグルの高速化（docs/visibility_toggle_perf_plan.md §5.6）
+# ──────────────────────────────────────
+
+def test_visible_indices_object_is_reused_across_visibility_toggle(built_project):
+    """目を消して戻しても、触っていないプールのvisible_indicesは同じndarrayオブジェクトの
+    まま（不変条件V、`_vis_cache`が`is`で当たる）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_source(2)
+
+    key2 = (POOL_SOURCE, 2)
+    before = store.view_state["visible_indices"][key2]
+
+    store.set_source_visible(1, False)
+    store.set_source_visible(1, True)
+
+    after = store.view_state["visible_indices"][key2]
+    assert after is before
+
+
+def test_clip_replaces_mask_object(built_project):
+    """clip_by_indices_exclude / undo_clip は clip_mask[key] を毎回別オブジェクトへ
+    差し替える（不変条件V、in-place書き換え禁止）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    mask_before = store.view_state["clip_mask"][key]
+
+    visible_before = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible_before[:1]})
+    mask_after_clip = store.view_state["clip_mask"][key]
+    assert mask_after_clip is not mask_before
+
+    store.undo_clip()
+    mask_after_undo = store.view_state["clip_mask"][key]
+    assert mask_after_undo is not mask_after_clip
+
+
+def test_vis_cache_dropped_on_unload(built_project):
+    """unload_sourceの後、_vis_cacheにそのプールのキーが残っていない
+    （アンロードしたプール配列への参照を持ち続けない）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    assert key in store._vis_cache
+
+    store.unload_source(1)
+    assert key not in store._vis_cache

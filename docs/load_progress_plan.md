@@ -115,7 +115,7 @@ self.events.draw.connect(self.context.flush_commands, position='last')
 `PointCloudScene._vispy_update` 相当（`canvas.update()`）は**予約するだけ**で、
 今回の用途には使えない。
 
-### 2.3 1 点あたり 52 バイト、しかも静止用と LOD 用の 2 本
+### 2.3 1 点あたり 56 バイト、しかも静止用と LOD 用の 2 本
 
 `vispy/visuals/markers.py: _upload_data` が作る構造化配列は
 
@@ -124,7 +124,10 @@ a_position float32×3 / a_fg_color float32×4 / a_bg_color float32×4
 a_size float32 / a_edgewidth float32 / a_symbol float32
 ```
 
-= **13 × 4 = 52 バイト/点**。色・サイズは全点同じ値でも点ごとに展開される。
+= **14 × 4 = 56 バイト/点**（`a_symbol` を含めて 14 項目。以前の版はこれを数え落として
+「52 バイト」としていたが誤りで、下の VBO 表は元から 56 バイト換算で計算されていた
+[訂正: `docs/visibility_toggle_perf_plan.md` §2.6]）。色・サイズは全点同じ値でも
+点ごとに展開される。
 
 `commit_layers()` は `_lod_needed`（総点数 > `INTERACTIVE_BUDGET` = 100 万）のとき
 静止用と LOD 用の **2 本**を作る。ソース 500 万点を 1 件ロードした場合:
@@ -151,7 +154,9 @@ and np.array_equal(cached[0], xyz)
 `static_step` / `lod_step` は**総表示点数から決まる**ので、1 件ロードして総点数が
 `INTERACTIVE_BUDGET` や `STATIC_BUDGET` をまたぐと、**既にアップロード済みの
 レイヤーも全部作り直しになる**。「たくさんロードしているときほど最後の 1 件が遅い」
-という体感があるならこれである（今回は直さない。§8）。
+という体感があるならこれである（今回は直さない。§8 → `docs/visibility_toggle_perf_plan.md`
+で目トグル経路について対応した。ロード/アンロード自体で予算を割る方向にストライドが
+動く場合は今回も対応していない）。
 
 ---
 
@@ -447,6 +452,8 @@ class _FakeScene:
   繰り返せば % が出せるが、フレーム数ぶん遅くなる。上の Visual 化で空白が十分短くなれば不要
 - **ストライド変更時の全再アップロードを避ける**（§2.4）。静止用のストライドを
   レイヤーごとに持つ、あるいは総点数ではなく閾値の段階で丸めて変化を減らす
+  → `docs/visibility_toggle_perf_plan.md` で対応（目トグル経路。粘着ストライド＋
+  `is`判定の3段キャッシュ）
 - **パネル再構築の差分更新。** §3.1 で `panel=` が効いていた場合のみ
 - **`_layer_cache` が持つ配列の二重持ち解消**
 

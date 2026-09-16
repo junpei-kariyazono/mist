@@ -22,7 +22,9 @@ MistApp._open_with_prev_generation：　目録の参照先が欠けていたと�
                           （data_structure_v3.md §6.1 手順4）
 MistApp._regenerate_pointer   ：　project.jsonを失ったとき、連番最大の目録からの再生成を尋ねる（v3 §6.3）
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映し、
-                          その場で1フレーム描き切る（docs/load_progress_plan.md §1.2）
+                          その場で1フレーム描き切る（docs/load_progress_plan.md §1.2）。
+                          `_draw_cache` でgatherコピーの再実行を避ける
+                          （docs/visibility_toggle_perf_plan.md §4.4(2)）
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）。行の右端の値は
                           core.panel_metrics.catalog_source_metrics/pool_metricsで組む
                           （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
@@ -151,6 +153,10 @@ class MistApp(QMainWindow):
         # True が1つ以上あるマスクだけを格納する（空マスクは格納しない）ので、
         # `if not self._selected:` で「選択なし」を判定できる。
         self._selected: dict[tuple[str, int], np.ndarray] = {}
+        # layer_id -> (indices, sel_mask, pts, sel_pts) のキャッシュ（`_redraw`のgatherコピーを
+        # 省く。不変条件Vの上でindices/sel_maskのオブジェクト同一性のみで判定する、
+        # docs/visibility_toggle_perf_plan.md §4.4(2)）
+        self._draw_cache: dict[str, tuple] = {}
         self.project_folder: Path | None = None
         self._clip_xy_bounds: tuple[float, float, float, float] | None = None  # Edit開始時に確定する、表示中点群のXY範囲
         self._highlighted_source_id: int | None = None
@@ -456,6 +462,7 @@ class MistApp(QMainWindow):
         self.panel.cancel_height_edit()         # Editを残さない（レイヤも一緒に消える）
 
         self.scene.discard_all_layers()         # Markersと_layer_cacheごと捨てる（§2.4）
+        self._draw_cache.clear()                # プール配列への参照を残さない（§2.4と同じ理由）
         self._invalidate_c2c()                  # プロジェクトを閉じるので距離も捨てる
                                                  # （docs/c2c_panel_metric_plan.md §2.5）
         self.right_panel.set_highlight(None, None)
@@ -846,8 +853,18 @@ class MistApp(QMainWindow):
 
         プールが最初からレイヤーの単位になっているため、旧実装のような
         「所属idでのソート / np.unique / ソース横断のvstack」は不要（§12.1）。
+
+        `_draw_cache`（layer_id -> (indices, sel_mask, pts, sel_pts)）が
+        `indices`/`sel_mask` のオブジェクト同一性でgatherコピーの再実行を避ける
+        （不変条件V、docs/visibility_toggle_perf_plan.md §4.4(2)）。クリップも高さ絞りも
+        無ければ `pts` は `xyz` そのもの（コピー無し）。
         """
         candidates = self.store.view_state["visible_indices"]
+        live = {layer_id(k) for k in candidates}
+        for lid in list(self._draw_cache):
+            if lid not in live:
+                del self._draw_cache[lid]
+
         self.scene.clear_all_layers()
         sel_parts = []
 
@@ -855,13 +872,25 @@ class MistApp(QMainWindow):
             kind, ident = key
             xyz = self.store.pool_xyz(key)
             sel_mask = self._selected.get(key)
-            if sel_mask is None:
-                non_sel = indices
+            lid = layer_id(key)
+
+            c = self._draw_cache.get(lid)
+            if c is not None and c[0] is indices and c[1] is sel_mask:
+                pts, sel_pts = c[2], c[3]  # ヒット: 前回と同じオブジェクト
             else:
-                hit = sel_mask[indices]
-                non_sel = indices[~hit]
-                if hit.any():
-                    sel_parts.append(xyz[indices[hit]])
+                sel_pts = None
+                if sel_mask is None:
+                    # clipも高さ絞りも無ければindicesは全行 → コピーせずxyzをそのまま渡す
+                    pts = xyz if len(indices) == len(xyz) else xyz[indices]
+                else:
+                    hit = sel_mask[indices]
+                    pts = xyz[indices[~hit]]
+                    if hit.any():
+                        sel_pts = xyz[indices[hit]]
+                self._draw_cache[lid] = (indices, sel_mask, pts, sel_pts)
+
+            if sel_pts is not None:
+                sel_parts.append(sel_pts)
 
             if kind == POOL_SOURCE:
                 color = (HIGHLIGHT_COLOR if ident == self._highlighted_source_id
@@ -869,7 +898,7 @@ class MistApp(QMainWindow):
             else:
                 color = (HIGHLIGHT_COLOR if ident == self._highlighted_tree_id
                          else self.store.tree_colors[ident])
-            self.scene.set_layer(layer_id(key), xyz[non_sel], color, point_size=POINT_SIZE)
+            self.scene.set_layer(lid, pts, color, point_size=POINT_SIZE)
 
         if sel_parts:
             self.scene.set_layer("sel", np.vstack(sel_parts), SELECTED_COLOR, point_size=POINT_SIZE)
@@ -1313,10 +1342,9 @@ class MistApp(QMainWindow):
 
             if inside.any():
                 m = self._selected.get(key)
-                if m is None:
-                    m = np.zeros(len(pool_xyz), dtype=bool)
-                    self._selected[key] = m
+                m = np.zeros(len(pool_xyz), dtype=bool) if m is None else m.copy()
                 m[indices[inside]] = True
+                self._selected[key] = m  # 不変条件V: in-placeで書き換えず差し替える（§4.1）
 
         n_sel = self._selection_count()
         print(f"[MAIN] selected: {n_sel} pts")

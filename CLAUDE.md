@@ -1241,6 +1241,38 @@ crossing a budget threshold correctly re-uploads everything). This differs from 
 `MAX_DISPLAY_POINTS` decimation deliberately: decimation only during interaction, full quality
 (up to `STATIC_BUDGET`) when idle, and buffers are pre-uploaded rather than re-sliced per redraw.
 
+**Sticky stride** (`docs/visibility_toggle_perf_plan.md` §4.2/§4.3) — `static_step`/`lod_step`
+are no longer derived from "total visible points right now"; they're derived from
+`PointCloudScene._stride_basis`, the total that last decided them. `commit_layers()` only
+**raises** the basis (`if total > self._stride_basis: self._recompute_strides(total)`) — hiding
+a pool (a lower `total`) never moves the stride, so `total / static_step <= STATIC_BUDGET` and
+`total / lod_step <= INTERACTIVE_BUDGET` stay true (invariant S) purely because
+`_stride_basis >= total` is maintained. Lowering the basis (and thus re-quantizing to a finer
+stride) only happens in `_on_stride_settle()`, a one-shot `Timer` (`STRIDE_SETTLE_SEC` = 0.4s)
+that `commit_layers()` restarts on every call (guarded by `_settling` so the settle's own
+`commit_layers()` call can't re-arm itself) and that only fires when the drop clears a hysteresis
+band (`total * STRIDE_SETTLE_RATIO <= _stride_basis`, i.e. visible points fell to at most half
+the basis) — it repaints via `canvas.update()` (async), never `flush_to_screen()`. Net effect:
+toggling a loaded pool's eye icon on/off never changes the stride, so it never forces the
+"every remaining layer gets re-uploaded because `lod_step` moved" cascade described above.
+
+**Invariant V and the three-tier redraw cache** (`docs/visibility_toggle_perf_plan.md` §4.1/§4.4)
+— `TreeStore.pool_xyz(key)` results, `view_state["clip_mask"][key]`, and `MistApp._selected[key]`
+are only ever **replaced**, never mutated in place; a change always swaps in a new array object
+(`mask = mask.copy(); mask[...] = ...; clip_mask[key] = mask`, not `mask[...] = ...`). This makes
+"did this array's content change since last time?" answerable with a single `is` check, and three
+caches stack on top of it so a pure visibility toggle costs a handful of dict lookups instead of
+walking every loaded point: `TreeStore._vis_cache` (key → `(xyz, mask, height_range, idx)`) skips
+re-running `np.flatnonzero` in `_update_visible_indices()` when `xyz`/`mask` are `is`-identical to
+last time; `MistApp._draw_cache` (layer_id → `(indices, sel_mask, pts, sel_pts)`) skips the
+`xyz[indices]` gather in `_redraw()` under the same `is` test (and when there's no selection and
+no clip/height filter at all, `pts` is `xyz` itself — zero copy); `PointCloudScene._layer_cache`
+checks `cached[0] is xyz` *before* falling back to `np.array_equal(...)` in `commit_layers()`, so
+a cache hit costs one pointer comparison instead of an O(N) element-wise scan. All three are
+per-`PoolKey`/layer-id dicts with no size cap (bounded by loaded-pool count); entries are dropped
+on `unload_source`/`unload_tree`/`unassign_tree` (`_vis_cache`), on a pool no longer being in
+`_redraw()`'s candidates (`_draw_cache`), and wholesale on `reset_clip()` / project close.
+
 `clear_all_layers()` / `set_layer()` + `commit_layers()` / `discard_all_layers()` are the only
 ways layers should be manipulated; don't reach into `_markers`/`_lod_markers` directly from
 `main.py`. `discard_all_layers()` is for closing a project only — unlike `clear_all_layers()`
