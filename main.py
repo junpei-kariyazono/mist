@@ -35,7 +35,7 @@ MistApp._loaded_distances     ：　直近のC2C結果をkindで絞り(距離の
                           （docs/c2c_panel_metric_plan.md §4.3）
 MistApp._invalidate_c2c       ：　プールの構成が変わったら直近のC2C結果を捨てる
                           （docs/c2c_panel_metric_plan.md §1.1・§2.5）
-MistApp._refresh_view_bounds  ：　カメラ・XY範囲・高さスライダー範囲をbboxから更新
+MistApp._refresh_view_bounds  ：　カメラ・高さスライダー範囲をbboxから更新
 MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loaded→projectの順にフォールバック）
 MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定（docs/rename_tree_plan.md §3.2）
 MistApp._dialog_parent        ：　モーダル表示中はその上に重ねるための親を返す
@@ -80,6 +80,7 @@ MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
+MistApp._on_height_edit_toggled ：　Height ClipのEditモード開始/終了（docs/height_clip_edit_plan.md §3.2）
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
 MistApp._on_view_preset      ：　ビュープリセット切替（向きのみ。距離は変えない）
@@ -151,7 +152,7 @@ class MistApp(QMainWindow):
         # `if not self._selected:` で「選択なし」を判定できる。
         self._selected: dict[tuple[str, int], np.ndarray] = {}
         self.project_folder: Path | None = None
-        self._xy_bounds: tuple[float, float, float, float] | None = None  # (x_min, x_max, y_min, y_max)
+        self._clip_xy_bounds: tuple[float, float, float, float] | None = None  # Edit開始時に確定する、表示中点群のXY範囲
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
@@ -267,6 +268,7 @@ class MistApp(QMainWindow):
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
         p.sig_height_range_preview.connect(self._on_height_range_preview)
+        p.sig_height_edit_toggled.connect(self._on_height_edit_toggled)
 
         rp = self.right_panel
         rp.sig_source_visibility.connect(self._on_source_visibility)
@@ -437,7 +439,7 @@ class MistApp(QMainWindow):
         self.store = TreeStore()
         self.project_folder = None
         self._selected = {}
-        self._xy_bounds = None                  # _refresh_view_bounds は消してくれない（§3.4）
+        self._clip_xy_bounds = None              # _refresh_view_bounds は消してくれない（§3.4）
         self._highlighted_source_id = None
         self._highlighted_tree_id = None
         self._identify_active = False
@@ -451,6 +453,7 @@ class MistApp(QMainWindow):
         self.panel.reset_polygon_button()
         self.panel.reset_center_pick_button()
         self.panel.reset_identify_button()
+        self.panel.cancel_height_edit()         # Editを残さない（レイヤも一緒に消える）
 
         self.scene.discard_all_layers()         # Markersと_layer_cacheごと捨てる（§2.4）
         self._invalidate_c2c()                  # プロジェクトを閉じるので距離も捨てる
@@ -627,7 +630,7 @@ class MistApp(QMainWindow):
         )
 
     def _refresh_view_bounds(self, reset_camera: bool = False):
-        """カメラ・XY範囲・高さスライダー範囲を bbox から更新する。
+        """カメラ・高さスライダー範囲を bbox から更新する。
 
         bbox は目録のキャッシュから合成するので npy を読む必要がない（§11.4）。
         高さクリップのスライダー範囲は「ロード済みソース＋ロード済み個体」のZ範囲にする。
@@ -654,7 +657,6 @@ class MistApp(QMainWindow):
         if bounds is None:
             return
         lo, hi = bounds
-        self._xy_bounds = (float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1]))
         if reset_camera:
             self.scene.zoom_to_fit(loaded_bounds or bounds)
 
@@ -1539,10 +1541,30 @@ class MistApp(QMainWindow):
         n = self._visible_point_count()
         self.panel.set_status(f"高さクリップを解除しました: {n:,} pts")
 
-    def _on_height_range_preview(self, z_min: float, z_max: float):
-        if self._xy_bounds is None:
+    def _on_height_edit_toggled(self, active: bool):
+        """Height Clip の Edit モード開始/終了（docs/height_clip_edit_plan.md §3.2）。
+
+        開始時に**表示中の点群**のXY範囲をここで1度だけ確定する。ドラッグ中に
+        取り直さないのは、eyeトグル等で平面の大きさが操作中に変わると
+        「板が暴れる」ように見えるため。
+        """
+        if not active:
+            self._clip_xy_bounds = None
+            self.scene.hide_height_clip_preview()
             return
-        self.scene.set_height_clip_preview(z_min, z_max, self._xy_bounds)
+
+        bbox = self._fit_bbox()          # 表示中 → ロード済み → プロジェクト全体
+        if bbox is None:
+            self.panel.cancel_height_edit()
+            self.panel.set_status("表示中の点群がありません")
+            return
+        lo, hi = bbox
+        self._clip_xy_bounds = (float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1]))
+
+    def _on_height_range_preview(self, z_min: float, z_max: float):
+        if self._clip_xy_bounds is None:
+            return
+        self.scene.set_height_clip_preview(z_min, z_max, self._clip_xy_bounds)
 
     def _on_clip_undo(self):
         dlg = self._show_busy("処理中...")
@@ -1686,6 +1708,7 @@ class MistApp(QMainWindow):
             self.scene.hide_pick_label()
             self.panel.reset_center_pick_button()
             self.panel.reset_identify_button()
+            self.panel.cancel_height_edit()
             if self._identify_active:
                 self._identify_active = False
                 self._highlighted_source_id = None

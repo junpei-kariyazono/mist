@@ -33,7 +33,7 @@ GPUへアップロード済みで、切替は_enter_lod/_exit_lodによるvisibl
 表示専用の仕組みで、選択・クリップ・エクスポート（TreeStore側）には影響しない。
 
 [公開API：高さクリップ プレビュー平面（main.pyから呼ばれる）]
-PointCloudScene.set_height_clip_preview ：　Z min/max平面を表示・更新
+PointCloudScene.set_height_clip_preview ：　表示中の点群のXY範囲に合わせた正方形のZ min/max平面を表示・更新
 PointCloudScene.hide_height_clip_preview：　プレビュー平面を非表示
 
 [公開API：カメラ操作（main.pyから呼ばれる）]
@@ -98,6 +98,7 @@ from vispy.scene.visuals import Markers, Line, Plane
 from vispy.visuals.transforms import STTransform
 
 from ui.camera_fit import VIEW_PRESETS, fit_camera
+from core.format_utils import square_xy_extent
 
 
 SOURCE_COLOR   = [1.0, 1.0, 1.0]
@@ -106,7 +107,7 @@ CENTER_MARKER_COLOR = [1.0, 1.0, 0.0]
 
 HEIGHT_PLANE_COLOR_MIN = [0.3, 0.5, 1.0, 0.25]   # Z下限（青系半透明）
 HEIGHT_PLANE_COLOR_MAX = [1.0, 0.5, 0.3, 0.25]   # Z上限（オレンジ系半透明）
-HEIGHT_PLANE_MARGIN = 1.1                          # XY範囲に対する平面サイズの拡大率
+HEIGHT_PLANE_MARGIN = 1.2                          # XY長辺に対する正方形平面の拡大率
 
 AXIS_COLORS = {
     'x': [1.0, 0.2, 0.2],
@@ -366,21 +367,24 @@ class PointCloudScene:
 
     def set_height_clip_preview(self, z_min: float, z_max: float,
                                  xy_bounds: tuple[float, float, float, float]):
-        """xy_bounds = (x_min, x_max, y_min, y_max)。Z min/max平面を表示・更新する。"""
-        x_min, x_max, y_min, y_max = xy_bounds
-        width = max((x_max - x_min) * HEIGHT_PLANE_MARGIN, 1e-6)
-        height = max((y_max - y_min) * HEIGHT_PLANE_MARGIN, 1e-6)
-        cx, cy = (x_min + x_max) / 2.0, (y_min + y_max) / 2.0
+        """xy_bounds=(x_min,x_max,y_min,y_max) を包む正方形のZ min/max平面を表示・更新する。
+
+        平面は「1×1の単位Plane＋STTransformのscale」で作る。スライダーのドラッグ中は
+        1ティックごとにここへ来るので、Planeの作り直し（＝頂点バッファの再生成）を
+        避けるためである。
+        """
+        cx, cy, side = square_xy_extent(xy_bounds, HEIGHT_PLANE_MARGIN)
 
         for key, z, color in (('min', z_min, HEIGHT_PLANE_COLOR_MIN),
                                ('max', z_max, HEIGHT_PLANE_COLOR_MAX)):
-            if key in self._height_planes:
-                self._height_planes[key].parent = None
-            plane = Plane(width=width, height=height, direction='+z', color=color)
-            plane.set_gl_state('translucent', depth_test=True, cull_face=False)
-            plane.transform = STTransform(translate=(cx, cy, z))
-            plane.parent = self.view.scene
-            self._height_planes[key] = plane
+            plane = self._height_planes.get(key)
+            if plane is None:
+                plane = Plane(width=1.0, height=1.0, direction='+z', color=color)
+                plane.set_gl_state('translucent', depth_test=True, cull_face=False)
+                plane.parent = self.view.scene
+                self._height_planes[key] = plane
+            plane.transform = STTransform(scale=(side, side, 1.0),
+                                           translate=(cx, cy, z))
 
     def hide_height_clip_preview(self):
         for plane in self._height_planes.values():

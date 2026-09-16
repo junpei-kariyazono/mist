@@ -11,6 +11,7 @@ core/ 配下に置くことで `tests/` の既存の方針（core/ のみをユ�
 ──────────────────────────────────────
 format_point_count  ：　点数を "5.2M pt" 等の短い表記に整形する（プロジェクトパネルの点数表示用）
 clamp_height_range  ：　既存のheight_rangeを新しいZ範囲へクランプする（§11.4）
+square_xy_extent    ：　XY bboxを包む正方形の(中心x, 中心y, 1辺)を返す（高さクリップのプレビュー平面用）
 """
 
 from __future__ import annotations
@@ -44,3 +45,19 @@ def clamp_height_range(
     if z_min >= z_max:
         return None
     return (z_min, z_max)
+
+
+def square_xy_extent(
+    xy_bounds: tuple[float, float, float, float],
+    margin: float = 1.2,
+) -> tuple[float, float, float]:
+    """XY範囲を包む正方形の (中心x, 中心y, 1辺) を返す。
+
+    1辺 = max(dx, dy) * margin。長辺に合わせるので、細長い点群でも
+    平面が点群を確実に覆う。退化（1点だけ等）に備えて下限を入れる。
+    """
+    x_min, x_max, y_min, y_max = xy_bounds
+    cx = (x_min + x_max) / 2.0
+    cy = (y_min + y_max) / 2.0
+    side = max(x_max - x_min, y_max - y_min) * margin
+    return cx, cy, max(side, 1e-6)

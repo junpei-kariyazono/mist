@@ -1070,39 +1070,83 @@ from polygon selection:
 
 ### Height clip
 
-The "Height Clip" group in the side panel has Z min/Z max `QSlider`s (each with a label
-showing the current value, internally scaled to integers via `HEIGHT_SLIDER_SCALE=100`) plus
-"Apply" and "Reset" buttons. The two sliders clamp each other — moving the min
-slider above the max slider's value (or vice versa) drags the other slider along to keep
-min <= max.
+The "Height Clip" group in the side panel has an **Edit toggle** (top-right of the header row)
+plus Z min/Z max `QSlider`s (each with a label showing the current value, internally scaled to
+integers via `HEIGHT_SLIDER_SCALE=100`) and "Apply"/"Reset" buttons
+(docs/height_clip_edit_plan.md). The two sliders clamp each other — moving the min slider above
+the max slider's value (or vice versa) drags the other slider along to keep min <= max.
 
-- The slider **range** tracks `TreeStore.loaded_bbox()` — the Z extent of the currently loaded
-  sources/individuals only, not the whole project (docs §11.4) — recomputed by `MistApp.
-  _refresh_view_bounds` after project open/import/load/unload (never on an eye toggle, see
-  "Color customization" above). `loaded_bbox()` merges the json-cached per-source/per-tree bboxes
-  of just the loaded ids, so no npy is read.
+**Edit mode** exists because the old design had no reliable exit for the preview planes: moving a
+slider fired `sig_height_range_preview` regardless of whether Apply/Reset/Close Project ever ran
+afterward, so the planes could be left floating in the scene indefinitely. The fix bundles "planes
+are visible" and "editing" into one state:
+
+- **Invariant:** the preview planes are visible **iff** `LeftPanel._height_edit is True`. There is
+  exactly one exit path, `LeftPanel._end_height_edit()`, and it always emits
+  `sig_height_edit_toggled(False)`.
+- **Non-Edit (default):** the sliders and Apply/Reset are disabled, the preview planes are hidden.
+  This is also the state at startup, before any project is open.
+- **Edit:** the Edit button (blue, matching Set Center/Identify) becomes a red "Cancel"; sliders
+  and Apply/Reset become enabled; the preview planes appear.
+  - `LeftPanel._begin_height_edit()` sets `_height_edit = True`, emits
+    `sig_height_edit_toggled(True)` **before** the first preview so `MistApp` can establish the XY
+    extent first, then emits an initial `sig_height_range_preview` so the planes appear
+    immediately even before the user touches a slider.
+  - `MistApp._on_height_edit_toggled(True)` calls `self._fit_bbox()` (visible → loaded →
+    project-wide fallback, same helper the View-preset/Fit buttons use) **once** and stores the
+    result as `self._clip_xy_bounds`. It is deliberately **not** recomputed while dragging or on an
+    eye toggle — refitting mid-drag would make the plane visibly resize under the user's cursor.
+    If `_fit_bbox()` returns `None` (nothing to show), it calls `panel.cancel_height_edit()` and
+    reports a status message instead of entering Edit with a stale/empty extent.
+  - While dragging, `LeftPanel`'s slider slots only emit `sig_height_range_preview(z_min, z_max)`
+    when `self._height_edit` is true — `MistApp._on_height_range_preview` forwards it to
+    `PointCloudScene.set_height_clip_preview(z_min, z_max, self._clip_xy_bounds)`.
+  - **Apply** (`LeftPanel._on_height_apply_clicked`) records `_applied_range`, calls
+    `_end_height_edit(restore=False)` (Edit ends, values are kept as-is), then emits
+    `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
+    `TreeStore.set_height_range(...)`, clears `self._selected`, and redraws.
+  - **Reset** (`_on_height_reset_clicked`) clears `_applied_range` to `None`, ends Edit the same
+    way, emits `sig_height_range_reset` → `TreeStore.set_height_range(None)`, and snaps the
+    sliders back to the full loaded-data range via `set_height_bounds(*self._z_bounds)`.
+  - **Cancel** (`LeftPanel.cancel_height_edit()`, the public API `main.py` calls) rewinds the
+    sliders to `self._applied_range` (the height_range actually applied to `TreeStore` — kept in
+    sync by `set_height_bounds`'s `current` argument every time `_refresh_view_bounds` runs) via
+    `_end_height_edit(restore=True)`, discarding whatever the sliders were showing. `None` means
+    "no filter" → sliders reopen to the full `_z_bounds` range.
+  - **Esc** and **Close Project** both call `panel.cancel_height_edit()` so Edit can never be left
+    running behind a mode switch or a project close (`main.py`'s `keyPressEvent` and
+    `_close_project`).
+  - `LeftPanel.set_height_clip_enabled(False)` (nothing loaded — see below) also force-ends Edit
+    via `_end_height_edit(restore=False)` before disabling the group, so unloading everything while
+    mid-edit can't leave the planes floating with no group to re-enable them.
+  - `LeftPanel._apply_height_edit_state()` is the **single** place that reflects `_height_edit`
+    onto widget state (slider/button enabled-ness, the Edit/Cancel label and color) — every
+    transition above ends by calling it (directly or via `_end_height_edit`/`_begin_height_edit`).
+- The slider **range** (`_z_bounds`) still tracks `TreeStore.loaded_bbox()` — the Z extent of the
+  currently loaded sources/individuals only, not the whole project (docs §11.4) — recomputed by
+  `MistApp._refresh_view_bounds` after project open/import/load/unload (never on an eye toggle,
+  see "Color customization" above). `loaded_bbox()` merges the json-cached per-source/per-tree
+  bboxes of just the loaded ids, so no npy is read.
   - If nothing is loaded (`loaded_bbox() is None`), `TreeStore.set_height_range(None)` is forced
-    and `LeftPanel.set_height_clip_enabled(False)` disables the whole group (also done once at
-    startup in `MistApp._setup_ui`, before any project is open).
+    and `LeftPanel.set_height_clip_enabled(False)` disables the whole group.
   - Otherwise `core.format_utils.clamp_height_range(current, (z_lo, z_hi))` decides the sliders'
     **current value**: `None` (no filter applied) stays `None` — only the range end stops move;
     an applied range is clamped into the new bounds and collapses to `None` (filter lifted) if
     clamping would leave `z_min >= z_max`. `LeftPanel.set_height_bounds(z_min, z_max, current)`
-    takes this clamped value as its optional third argument so the slider *handles* reflect the
-    still-applied (clamped) filter instead of always snapping back to the full range.
-- "Apply" → `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
-  `TreeStore.set_height_range((z_min, z_max))`, then clears `self._selected` and redraws.
-- "Reset" → `LeftPanel._on_height_reset_clicked` emits `sig_height_range_reset` →
-  `MistApp._on_height_range_reset` → `TreeStore.set_height_range(None)`, then clears
-  `self._selected` and redraws; it also calls `set_height_bounds(*self._z_bounds)` to reset
-  both sliders back to the full loaded-data range.
-- While either slider is being dragged, `LeftPanel` emits `sig_height_range_preview(z_min, z_max)`
-  → `MistApp._on_height_range_preview` → `PointCloudScene.set_height_clip_preview`, which draws two
-  translucent `Plane`s (blue at z_min, orange at z_max) spanning the data's XY extent
-  (`MistApp._xy_bounds`, still the whole **project**'s XY bbox, captured on open/import —
-  §11.4 only narrows the Z slider range, not this preview plane extent). `_on_height_range_changed`/
-  `_on_height_range_reset` call `scene.hide_height_clip_preview()` to remove them. The preview is
-  purely visual — it does not change `visible_indices`.
+    takes this clamped value as its optional third argument, which it also stores into
+    `_applied_range` (so Cancel's rewind target always matches what's actually applied).
+- The preview planes' **XY extent** is no longer the whole project's bbox — `MistApp._xy_bounds`
+  is gone, replaced by `MistApp._clip_xy_bounds`, which is only ever set once per Edit session (see
+  above) and cleared back to `None` when Edit ends. `PointCloudScene.set_height_clip_preview` turns
+  that XY bbox into a **square** via `core.format_utils.square_xy_extent(xy_bounds,
+  HEIGHT_PLANE_MARGIN)` (`HEIGHT_PLANE_MARGIN = 1.2`, i.e. the square's side is
+  `max(dx, dy) * 1.2`, centered on the bbox center) — a square makes the plane's edge visibly
+  overhang the point cloud from a Top view instead of nearly coinciding with it. The two planes
+  are a **unit-size** (1×1) `Plane` created once and thereafter repositioned/resized purely via
+  `STTransform(scale=(side, side, 1), translate=(cx, cy, z))`, so dragging a slider never
+  regenerates the plane's vertex buffer (only every Edit-session entry/exit pays that cost, at
+  human interaction speed). `hide_height_clip_preview()` still just detaches (`parent = None`) and
+  clears both planes.
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
   respect the height clip with no extra wiring.

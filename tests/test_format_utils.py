@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.format_utils import clamp_height_range, format_point_count
+from core.format_utils import clamp_height_range, format_point_count, square_xy_extent
 
 
 # ──────────────────────────────────────
@@ -59,3 +59,37 @@ def test_clamp_height_range_collapses_to_none_when_disjoint():
 
 def test_clamp_height_range_collapses_to_none_when_touching():
     assert clamp_height_range((10.0, 15.0), (0.0, 10.0)) is None
+
+
+# ──────────────────────────────────────
+# square_xy_extent
+# ──────────────────────────────────────
+
+def test_square_xy_extent_wide():
+    cx, cy, side = square_xy_extent((0.0, 10.0, 0.0, 4.0), margin=1.2)
+    assert side == 12.0
+    assert (cx, cy) == (5.0, 2.0)
+
+
+def test_square_xy_extent_tall():
+    cx, cy, side = square_xy_extent((0.0, 4.0, 0.0, 10.0), margin=1.2)
+    assert side == 12.0
+    assert (cx, cy) == (2.0, 5.0)
+
+
+def test_square_xy_extent_square():
+    cx, cy, side = square_xy_extent((-5.0, 5.0, -5.0, 5.0), margin=1.0)
+    assert side == 10.0
+    assert (cx, cy) == (0.0, 0.0)
+
+
+def test_square_xy_extent_degenerate_point():
+    cx, cy, side = square_xy_extent((3.0, 3.0, 7.0, 7.0))
+    assert side > 0
+    assert (cx, cy) == (3.0, 7.0)
+
+
+def test_square_xy_extent_negative_coords():
+    cx, cy, side = square_xy_extent((-20.0, -10.0, -8.0, -4.0), margin=1.2)
+    assert (cx, cy) == (-15.0, -6.0)
+    assert side == 12.0
