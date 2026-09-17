@@ -6,6 +6,8 @@ widgets.py
 関数一覧：
 ──────────────────────────────────────
 _make_separator  ：　区切り線(QFrame)を生成
+_group_check_state：　グループ見出しのチェックボックスの3状態を行の並びから決める純関数。
+                  `ui/select_pane.py: _GroupPane` が使う（docs/export_select_header_plan_v02.md §4.5）
 _ColorSwatch     ：　クリック可能な色見本(QLabel)。clickedシグナルを発火する
 _show_palette_popup：　PALETTE_COLORSの色から選ぶポップアップを表示する。
                   `anchor_rect`を渡すと、その矩形の左下を基準に出す
@@ -50,6 +52,30 @@ def _make_separator() -> QFrame:
     line.setFrameShape(QFrame.HLine)
     line.setStyleSheet("color: #444;")
     return line
+
+
+def _group_check_state(flags: list[bool]) -> Qt.CheckState:
+    """グループ見出しのチェックボックスの3状態を、そのグループの行のチェック状態の
+    並びから決める（docs/export_select_header_plan_v02.md §4.5）。
+
+    空（そのグループの行が無い）なら Unchecked。全部 True なら Checked。
+    混ざっていれば PartiallyChecked。
+
+    `QApplication` を立てずに呼べるので tests/ で検証できる
+    （tests/test_action_delegate.py と同じ立ち位置）。
+
+    呼び出し側が「数に入れる行」を選んでから渡す。`ui/select_pane.py: _GroupPane` は
+    無効な行が無いので全行を渡す。`ui/adjacent_load_dialog.py` は
+    ロード済み（無効）の行を除いてから渡す独自の `_group_check_state` を
+    今のところ別に持っている（docs/adjacent_select_header_plan.md §6）。
+    """
+    if not flags:
+        return Qt.Unchecked
+    if all(flags):
+        return Qt.Checked
+    if any(flags):
+        return Qt.PartiallyChecked
+    return Qt.Unchecked
 
 
 class _ColorSwatch(QLabel):

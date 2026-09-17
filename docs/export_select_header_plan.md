@@ -1,5 +1,8 @@
 # LAS出力ダイアログ：全選択・全解除ボタンを見出しのチェックボックスに置き換え、見出しを上下にピン留めする
 
+**この計画は実装したが v02 で置き換えた。現行の設計は
+`docs/export_select_header_plan_v02.md` を見ること。**
+
 左パネルの `Export LAS` から開くダイアログ（`ui/export_dialog.py`、`ExportSelectionDialog`）について、
 
 1. **`[全選択]` / `[全解除]` ボタンを廃止**し、代わりに

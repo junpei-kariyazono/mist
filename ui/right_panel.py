@@ -101,11 +101,11 @@ docs/loaded_panel_treeview_plan.md §4.2）。
 
 [モジュール関数]
 _section_label                     ：　セクション見出し用ウィジェット。両パネルの本体からの
-                                      呼び出しは無くなったが、ui/adjacent_load_dialog.py・
-                                      ui/export_dialog.py が引き続きここから import している
-                                      （削除不可）。`leading` を渡すと左端にウィジェットを置き、
-                                      左余白を0にする（adjacent_load_dialog.pyのグループ一括
-                                      チェック用、docs/adjacent_select_header_plan.md §3.4）
+                                      呼び出しは無くなったが、ui/adjacent_load_dialog.py が
+                                      引き続きここから import している（削除不可）。`leading`
+                                      を渡すと左端にウィジェットを置き、左余白を0にする
+                                      （同ダイアログのグループ一括チェック用、
+                                      docs/adjacent_select_header_plan.md §3.4）
 
 [シグナル]
 sig_source_visibility   ：　（ロード済み）ソースの表示/非表示切り替え (source_id, visible)
@@ -208,7 +208,7 @@ def _section_label(text: str, icon_filename: str | None = None,
     **左の余白を 0 にする**。`ui/adjacent_load_dialog.py` がグループ一括選択の
     チェックボックスを、下の行のチェックボックス（行の左余白は 0）と縦にそろえて
     置くために使う（docs/adjacent_select_header_plan.md §3.4）。既定は None で、
-    そのときは従来どおり左余白 6px（`ui/export_dialog.py` 側は変わらない）。
+    そのときは従来どおり左余白 6px。
     """
     container = QWidget()
     container.setStyleSheet("background-color: #333;")

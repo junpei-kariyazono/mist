@@ -1,0 +1,85 @@
+"""ui/export_dialog.py・ui/select_pane.py・ui/widgets.py のグループ見出し一括選択の確認
+（docs/export_select_header_plan_v02.md §8）。
+
+`_group_check_state`（ui/widgets.py）と`_split_sizes`（ui/select_pane.py）は
+どちらも`QApplication`を必要としない純関数。`ui/select_pane.py`のimport連鎖は
+`ui.widgets`まで伸びるが、モジュール読み込み時にウィジェットを作らないので
+`QApplication`は要らない（tests/test_action_delegate.py と同じ立ち位置）。
+"""
+
+from __future__ import annotations
+
+from PyQt5.QtCore import Qt
+
+from ui.widgets import _group_check_state
+from ui.select_pane import _split_sizes
+
+
+# ── _group_check_state（ui/widgets.py） ──────────────────────────
+
+def test_group_check_state_no_rows():
+    assert _group_check_state([]) == Qt.Unchecked
+
+
+def test_group_check_state_all_checked():
+    assert _group_check_state([True, True, True]) == Qt.Checked
+
+
+def test_group_check_state_all_unchecked():
+    assert _group_check_state([False, False]) == Qt.Unchecked
+
+
+def test_group_check_state_mixed():
+    assert _group_check_state([True, False, True]) == Qt.PartiallyChecked
+
+
+def test_group_check_state_mixed_leading_false():
+    assert _group_check_state([False, True]) == Qt.PartiallyChecked
+
+
+def test_group_check_state_single_checked():
+    assert _group_check_state([True]) == Qt.Checked
+
+
+def test_group_check_state_single_unchecked():
+    assert _group_check_state([False]) == Qt.Unchecked
+
+
+def test_group_check_state_checked_and_partial_differ():
+    assert Qt.Checked != Qt.PartiallyChecked
+
+
+# ── _split_sizes（ui/select_pane.py） ─────────────────────────────
+
+def test_split_sizes_empty():
+    assert _split_sizes([], [], 400) == []
+
+
+def test_split_sizes_one_pane():
+    # ペインが1つなら全部渡す
+    assert _split_sizes([100], [50], 400) == [400]
+
+
+def test_split_sizes_both_fit():
+    # 両方入りきる → 必要なだけ渡し、余りは大きい方へ
+    assert _split_sizes([100, 200], [50, 50], 400) == [100, 300]
+
+
+def test_split_sizes_exactly_fit():
+    assert _split_sizes([150, 250], [50, 50], 400) == [150, 250]
+
+
+def test_split_sizes_proportional():
+    # 入りきらない → 必要量の比で割る
+    assert _split_sizes([200, 600], [50, 50], 400) == [100, 300]
+
+
+def test_split_sizes_respects_floor():
+    # 比だけで割ると上が4pxになる場面でも、下限は割らない
+    sizes = _split_sizes([10, 990], [80, 80], 400)
+    assert sizes[0] == 80
+
+
+def test_split_sizes_total_is_preserved_when_fitting():
+    # 入りきる場合は合計がtotalに一致する（余りを捨てない）
+    assert sum(_split_sizes([100, 200], [50, 50], 400)) == 400

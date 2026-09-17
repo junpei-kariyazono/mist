@@ -275,11 +275,12 @@ ui/
                is now the single source of truth.
                `_section_label` (the plain banner used before プロジェクト's folder rewrite) has no
                callers left inside `right_panel.py` itself, but stays defined here because
-               `ui/adjacent_load_dialog.py` and `ui/export_dialog.py` still import it — do not
-               delete it. It takes an optional `leading` widget placed before the icon/text with
-               the left margin zeroed, used by `ui/adjacent_load_dialog.py`'s group-header
-               checkbox to line up with the row checkboxes below it
-               (docs/adjacent_select_header_plan.md §3.4).
+               `ui/adjacent_load_dialog.py` still imports it — do not delete it
+               (`ui/export_dialog.py` used to as well, until its v02 rewrite replaced the floated
+               banner with a plain in-layout header bar, docs/export_select_header_plan_v02.md).
+               It takes an optional `leading` widget placed before the icon/text with the left
+               margin zeroed, used by `ui/adjacent_load_dialog.py`'s group-header checkbox to
+               line up with the row checkboxes below it (docs/adjacent_select_header_plan.md §3.4).
              Highlight signals (`sig_source_highlighted` / `sig_tree_highlighted`) carry
              `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
              sentinel, so `MistApp` no longer needs its own `sid >= 1` decode (docs
@@ -344,12 +345,20 @@ ui/
              preserve state across a rebuild) weren't judged worth factoring out
              (docs/loaded_panel_treeview_plan.md §1.5).
   widgets.py - shared UI helpers (_ColorSwatch, _show_palette_popup, _load_icon, _load_svg_icon,
-             _EyeToggle, _ClickableRow, _make_separator, _keep_cell_widgets_positioned)
-             used by both side panels and both tree views. _show_palette_popup takes an optional
-             `anchor_rect` (default `None` → `anchor.rect()`) so `ui/loaded_tree.py` can anchor the
-             popup to a color-swatch cell's `visualRect(index)` instead of a whole owning widget
-             (docs/loaded_panel_treeview_plan.md §4.5); its two pre-existing callers
-             (`ui/adjacent_load_dialog.py`, `ui/export_dialog.py`) are unchanged. _load_svg_icon
+             _EyeToggle, _ClickableRow, _make_separator, _keep_cell_widgets_positioned,
+             _group_check_state) used by both side panels and both tree views. _group_check_state
+             is a pure function (no `QApplication`, covered by the pytest suite) that decides a
+             group-header checkbox's tri-state from a list of row check states — added for the
+             export dialog's group-header select-all/clear-all, now imported by
+             `ui/select_pane.py: _GroupPane` (docs/export_select_header_plan_v02.md §4.5).
+             `ui/adjacent_load_dialog.py` still keeps its own local `_group_check_state` (it needs
+             to exclude already-loaded/disabled rows from the count,
+             docs/adjacent_select_header_plan.md §6) rather than importing this one — the two were
+             not unified. _show_palette_popup takes an optional `anchor_rect` (default `None` →
+             `anchor.rect()`) so `ui/loaded_tree.py` can anchor the popup to a color-swatch cell's
+             `visualRect(index)` instead of a whole owning widget
+             (docs/loaded_panel_treeview_plan.md §4.5); its pre-existing caller
+             `ui/adjacent_load_dialog.py` is unchanged. _load_svg_icon
              uses QSvgRenderer + CompositionMode_SourceIn to colorize Tabler SVG assets.
              _ClickableRow is the QWidget `right_panel._GroupHeader` is built on — clicking empty
              space in it (outside its child widgets, which consume their own clicks) fires the
@@ -382,9 +391,60 @@ ui/
              closing on an invalid name. Replaced an earlier design where "New Project" was a
              single `QFileDialog.getExistingDirectory` call relying on the file dialog's own
              (easy-to-miss) "create new folder" button.
+  select_pane.py - `GroupSpec` (dataclass: key/title/names/colors) + `_split_sizes` (pure
+             function, `QSplitter.setSizes` initial-height rule, no `QApplication`, covered by
+             the pytest suite) + `_GroupPane` (`QWidget`: a fixed header bar — tri-state
+             `QCheckBox` + bold `QLabel`, styled like `loaded_tree._FOLDER_BG` — above an
+             independent `QListView`/`QStandardItemModel`), used by `ui/export_dialog.py`
+             (docs/export_select_header_plan_v02.md). The header bar is an ordinary widget in an
+             ordinary layout, never a child floated over the list's viewport — since it isn't
+             overlapping anything, "stick to scroll position" / "clip" / "forward the wheel" are
+             layout consequences, not code to write (§2 of that doc; this replaced v01's floated,
+             `setGeometry`-repositioned header, which rendered solid black — the exact cause was
+             never pinned down, since the v02 redesign makes all four candidate causes moot at
+             once, §2.1). One row = one `QStandardItem` (checkable + a cached-per-color swatch
+             `QIcon` + text), not a per-row widget — same reasoning as `ui/loaded_tree.py`'s
+             `_swatch_icon`, which `_GroupPane._swatch_icon` copies verbatim. Check state lives
+             only in the model's `CheckStateRole` — no separate checkbox dict. The header
+             checkbox is wired to `clicked` (not `stateChanged`/`toggled`), so `_sync_header`'s
+             own `setCheckState` can never re-enter `_on_header_clicked`; clicking it is always a
+             2-way toggle (select-all if any row is unchecked, else clear-all — no 3-state cycling)
+             using `ui.widgets._group_check_state` (unmodified). `align_header()` measures the
+             row checkbox's actual x via `QStyle.SE_ItemViewItemCheckIndicator` (Fusion measures
+             3px, but this is never hardcoded) and copies it into the header layout's left
+             margin — must run from `showEvent`, since nothing is measurable before layout runs.
+             `ideal_height()`/`floor_height()` (header height + N/3 rows respectively) feed
+             `_split_sizes`. Collapsing a pane down to just its header needs two settings
+             together, not one: `QSplitter.setChildrenCollapsible(False)` (else Qt stops at
+             `minimumSizeHint`, never reaching the header-only state) and the pane's own
+             `setMinimumHeight(header height)` (else Qt would let the pane vanish entirely,
+             taking its bulk-check checkbox out of reach) — and the list view itself needs
+             `setSizePolicy(Expanding, Ignored)` + `setMinimumHeight(0)`, or else a
+             `QAbstractScrollArea`'s "at least one row" floor makes the list overlap the header
+             once the pane is squeezed down that far (measured: header `(0,0,278,29)` vs. list
+             `(0,15,278,14)` — an actually-hit bug, not a hypothetical one, §5 item 1 of that doc).
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
-             button) listing every source and individual with checkboxes + color swatches
-             and "全選択"/"全解除" buttons; returns the selected source_ids/tree_ids
+             button), rebuilt in docs/export_select_header_plan_v02.md onto a vertical
+             `QSplitter` with one `ui.select_pane._GroupPane` per non-empty group (`Source` on
+             top, `Tree` below — a pane simply isn't created for an empty group, so a
+             source-only or tree-only project shows no splitter handle at all). This file is now
+             just assembly and result-reading: constructing the two `GroupSpec`s, building the
+             splitter, and on `showEvent` (guarded by `self._laid_out` so a second `showEvent`,
+             e.g. from a minimize/restore cycle, can't stomp on a split the user already dragged)
+             calling each pane's `align_header()` and choosing the initial `QSplitter.setSizes`
+             — either the remembered split from `_split_sizes_memo` (a class variable, so it
+             survives across dialog opens within the same run but never persists to disk, same
+             session-only convention as `AdjacentLoadDialog`'s distance spinbox default) or a
+             fresh `_split_sizes(...)` computation. `splitterMoved` is connected exactly once, in
+             `__init__` (connecting it inside `showEvent` would stack a new connection on every
+             show). `selected_source_ids`/`selected_tree_ids`/`get_selected_ids` keep the exact
+             same signature and return shape as before the rewrite — `main.py._on_export_points`
+             needed zero changes. Superseded from this file entirely: `_sticky_positions`,
+             `_add_group_header`, `_make_row`, `_checkboxes_of`, `_on_row_toggled`,
+             `_sync_group_headers`, `_reposition_headers`, `eventFilter`, and the `QScrollArea`/
+             `_section_label`/`_ColorSwatch` imports — all v01 machinery for floating and
+             repositioning a header over a shared scroll area, made unnecessary once each group
+             got its own non-overlapping header + list (see the `select_pane.py` entry above).
   adjacent_load_dialog.py - AdjacentLoadDialog: modal dialog (shown from the project panel's
              row context menu, "隣接ソース・個体もロード...") built the same way as
              export_dialog.py (QDialog + QScrollArea + QCheckBox rows, a static get_selection).
@@ -1264,8 +1324,8 @@ confirmation before exporting.
 - If `meta.sources` and `meta.trees` are both empty (or no project is open), warns and returns.
 - Otherwise opens `ExportSelectionDialog.get_selected_ids` (`ui/export_dialog.py`), which lists
   every source and every individual (each with its color swatch, all checked by default) plus
-  "全選択"/"全解除" buttons, and returns `(selected_source_ids, selected_tree_ids)` or `None` if
-  cancelled.
+  a tri-state select-all checkbox on each section header, and returns
+  `(selected_source_ids, selected_tree_ids)` or `None` if cancelled.
 - If both selected-id lists are empty, warns and returns.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
 - For each selected `source_id`, reads the current generation's `assignment.npy` via

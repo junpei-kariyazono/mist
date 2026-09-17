@@ -13,6 +13,12 @@
 - ダイアログの**戻り値の形も変えない**（`(source_ids, tree_ids, distance)` か `None`）。
   `main.py` 側の `_on_adjacent_load_requested` は 1 行も変更しない
 - **`ui/export_dialog.py` の `[全選択]` / `[全解除]` は今回触らない**（§5）
+- 追記：この文書自体はすでに実装済み（`ui/adjacent_load_dialog.py` に見出しチェック・
+  3状態・ピン留めなしの一括選択が入っている）。§4.1（`_section_label` の `leading`）は
+  `docs/export_select_header_plan.md` の実装でも使われている（同一の引数）。§4.2 の
+  `_group_check_state` は `ui/widgets.py` にも同名の純関数があるが（`export_dialog.py`
+  用、無効な行の概念が無い）、このダイアログは「ロード済み行を数から除く」独自の版を
+  `ui/adjacent_load_dialog.py` にローカル定義のまま持っており、統合はされていない
 
 ---
 

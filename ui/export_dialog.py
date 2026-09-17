@@ -1,92 +1,84 @@
 """
 export_dialog.py
 =================
-点群出力時に出力対象（上部：ソース、下段：個体）を選択するダイアログ。
+点群出力時に出力対象（上：Source、下：Tree）を選択するダイアログ。
+
+`QSplitter`（縦）で上下2ペインに分け、各ペイン＝動かない見出しバー＋独立した
+`QListView`にする（docs/export_select_header_plan_v02.md）。見出しバーは
+`QListView`の**外**にある普通のレイアウト内ウィジェットなので、「スクロールに
+追従させる」「クリップする」「ホイールを転送する」コードが1行も要らない——
+これはv01（`QScrollArea`1本＋浮かせた見出し、docs/export_select_header_plan.md）で
+見出しが黒く描かれた不具合を直すのではなく、見出しを浮かせる設計そのものを
+やめたことによる（同v02 §2）。
+
+このファイルは`QSplitter`の組み立てと初期配分、結果読みだけの薄い層。ペインの
+中身（見出し・一覧・チェック状態）は`ui/select_pane.py: _GroupPane`が持つ。
+
+一括選択は`[全選択]`/`[全解除]`ボタンではなく、各ペインの見出しバー左端の
+チェックボックスで行う。押すと「そのグループの行が全部チェック済みなら
+全解除、そうでなければ全選択」の2択になり、Source/Treeそれぞれ独立に効く。
 
 関数一覧：
 ──────────────────────────────────────
-ExportSelectionDialog.selected_source_ids       ：　チェックされているソースidの一覧を返す
-ExportSelectionDialog.selected_tree_ids         ：　チェックされている個体idの一覧を返す
-ExportSelectionDialog.get_selected_ids          ：　ダイアログを表示し、選択結果を返す（キャンセル時None）
+ExportSelectionDialog.showEvent           ：　レイアウトが決まってから各ペインの見出しの
+                                             左端を実測で合わせ、上下の初期配分を決める
+                                             （`showEvent`は複数回来るので1回だけ、§5の5）
+ExportSelectionDialog._on_splitter_moved  ：　ユーザーが動かした分割位置をセッション内だけ覚える
+ExportSelectionDialog.selected_source_ids ：　チェックされているソースidの一覧を返す
+ExportSelectionDialog.selected_tree_ids   ：　チェックされている個体idの一覧を返す
+ExportSelectionDialog.get_selected_ids    ：　ダイアログを表示し、選択結果を返す（キャンセル時None）
 """
 
 from __future__ import annotations
 
-from PyQt5.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QScrollArea, QWidget, QCheckBox,
-    QDialogButtonBox,
-)
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QSplitter, QVBoxLayout
 
-from ui.widgets import _ColorSwatch, _make_separator
-from ui.right_panel import _section_label
+from ui.select_pane import GroupSpec, _GroupPane, _split_sizes
+
+# `main.py`の全体QSS（`QWidget { background-color: #1e1e1e; }`）がダイアログにも
+# 降りてくるので、QListViewの背景は明示する（`ui/loaded_tree.py`/`ui/project_tree.py`と同じ）。
+# ハンドルの色を付けないと、暗い背景では境界が見えず「動かせる」ことに気づけない。
+_QSS = """
+QListView { background-color: #1e1e1e; border: none; outline: none; }
+QListView::item { padding: 1px 0; }
+QSplitter::handle:vertical { background-color: #444; height: 5px; }
+QSplitter::handle:vertical:hover { background-color: #4a9eff; }
+"""
 
 
 class ExportSelectionDialog(QDialog):
+
+    _split_sizes_memo: list[int] | None = None   # 分割位置。セッション内だけ覚える、永続化しない
 
     def __init__(self, parent, source_names: dict[int, str], source_colors: dict[int, list[float]],
                  tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
         super().__init__(parent)
         self.setWindowTitle("出力する点群を選択")
+        self.setStyleSheet(_QSS)
+        self._laid_out = False
 
-        self._source_checkboxes: dict[int, QCheckBox] = {}
-        self._tree_checkboxes: dict[int, QCheckBox] = {}
+        specs = []
+        if source_names:
+            specs.append(GroupSpec("source",
+                                   f"Source ({len(source_names)}, unclassified only)",
+                                   source_names, source_colors))
+        if tree_names:
+            specs.append(GroupSpec("tree", f"Tree ({len(tree_names)})", tree_names, tree_colors))
+
+        self._panes: dict[str, _GroupPane] = {}
+        self._splitter = QSplitter(Qt.Vertical)
+        self._splitter.setChildrenCollapsible(False)   # 完全に消えるのは行き過ぎ（§5の2）
+        self._splitter.setHandleWidth(5)
+        for spec in specs:
+            pane = _GroupPane(spec, self)
+            self._panes[spec.key] = pane
+            self._splitter.addWidget(pane)
+        # `showEvent`の中でconnectすると表示のたびに多重接続になるので、ここで1回だけ（§5の6）
+        self._splitter.splitterMoved.connect(self._on_splitter_moved)
 
         layout = QVBoxLayout(self)
-
-        select_buttons = QHBoxLayout()
-        btn_all = QPushButton("全選択")
-        btn_none = QPushButton("全解除")
-        btn_all.clicked.connect(lambda: self._set_all_checked(True))
-        btn_none.clicked.connect(lambda: self._set_all_checked(False))
-        select_buttons.addWidget(btn_all)
-        select_buttons.addWidget(btn_none)
-        select_buttons.addStretch()
-        layout.addLayout(select_buttons)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        container = QWidget()
-        list_layout = QVBoxLayout(container)
-        list_layout.setSpacing(2)
-        list_layout.setContentsMargins(2, 2, 2, 2)
-
-        if source_names:
-            list_layout.addWidget(_section_label("Source (unclassified only)"))
-            for source_id, name in source_names.items():
-                row = QWidget()
-                row_layout = QHBoxLayout(row)
-                row_layout.setContentsMargins(0, 0, 0, 0)
-                checkbox = QCheckBox()
-                checkbox.setChecked(True)
-                row_layout.addWidget(checkbox)
-                row_layout.addWidget(_ColorSwatch(source_colors[source_id]))
-                row_layout.addWidget(QLabel(name))
-                row_layout.addStretch()
-                list_layout.addWidget(row)
-                self._source_checkboxes[source_id] = checkbox
-
-        if source_names and tree_names:
-            list_layout.addWidget(_make_separator())
-
-        if tree_names:
-            list_layout.addWidget(_section_label("Tree"))
-            for tree_id, name in tree_names.items():
-                row = QWidget()
-                row_layout = QHBoxLayout(row)
-                row_layout.setContentsMargins(0, 0, 0, 0)
-                checkbox = QCheckBox()
-                checkbox.setChecked(True)
-                row_layout.addWidget(checkbox)
-                row_layout.addWidget(_ColorSwatch(tree_colors[tree_id]))
-                row_layout.addWidget(QLabel(name))
-                row_layout.addStretch()
-                list_layout.addWidget(row)
-                self._tree_checkboxes[tree_id] = checkbox
-
-        list_layout.addStretch()
-        scroll.setWidget(container)
-        layout.addWidget(scroll, stretch=1)
+        layout.addWidget(self._splitter, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -95,17 +87,36 @@ class ExportSelectionDialog(QDialog):
 
         self.resize(300, 500)
 
-    def _set_all_checked(self, checked: bool):
-        for checkbox in self._source_checkboxes.values():
-            checkbox.setChecked(checked)
-        for checkbox in self._tree_checkboxes.values():
-            checkbox.setChecked(checked)
+    def _on_splitter_moved(self, *_args):
+        ExportSelectionDialog._split_sizes_memo = self._splitter.sizes()
+
+    def showEvent(self, event):
+        """`__init__`の時点ではスプリッタの高さも行の高さもまだ0のまま測れないので、
+        レイアウトが決まる`showEvent`でやる（§5の12）。最小化からの復帰などで
+        `showEvent`は複数回来るため、`_laid_out`フラグで1回だけにする（§5の5）——
+        毎回やり直すとユーザーが動かした配分が戻ってしまう。"""
+        super().showEvent(event)
+        if self._laid_out:
+            return
+        self._laid_out = True
+        for pane in self._panes.values():
+            pane.align_header()
+        memo = ExportSelectionDialog._split_sizes_memo
+        if memo and len(memo) == self._splitter.count():
+            self._splitter.setSizes(memo)
+        else:
+            panes = list(self._panes.values())
+            self._splitter.setSizes(_split_sizes([p.ideal_height() for p in panes],
+                                                 [p.floor_height() for p in panes],
+                                                 self._splitter.height()))
 
     def selected_source_ids(self) -> list[int]:
-        return [source_id for source_id, checkbox in self._source_checkboxes.items() if checkbox.isChecked()]
+        pane = self._panes.get("source")
+        return pane.checked_ids() if pane else []
 
     def selected_tree_ids(self) -> list[int]:
-        return [tree_id for tree_id, checkbox in self._tree_checkboxes.items() if checkbox.isChecked()]
+        pane = self._panes.get("tree")
+        return pane.checked_ids() if pane else []
 
     @staticmethod
     def get_selected_ids(parent, source_names: dict[int, str], source_colors: dict[int, list[float]],
