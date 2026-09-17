@@ -423,6 +423,11 @@ ui/
              `QAbstractScrollArea`'s "at least one row" floor makes the list overlap the header
              once the pane is squeezed down that far (measured: header `(0,0,278,29)` vs. list
              `(0,15,278,14)` — an actually-hit bug, not a hypothetical one, §5 item 1 of that doc).
+             `_GroupPane` also carries a `checkedCountChanged` signal and a `counts() -> (checked,
+             total)` method, both feeding `ExportSelectionDialog`'s bottom selection-count label
+             (below). The signal is emitted from the single choke point `_sync_header()` — reached
+             by both an individual row's `itemChanged` and the header's own bulk toggle — so
+             either kind of check change is reported with no separate wiring.
   export_dialog.py - ExportSelectionDialog: modal dialog (shown from LeftPanel's "Export LAS"
              button), rebuilt in docs/export_select_header_plan_v02.md onto a vertical
              `QSplitter` with one `ui.select_pane._GroupPane` per non-empty group (`Source` on
@@ -445,6 +450,12 @@ ui/
              `_section_label`/`_ColorSwatch` imports — all v01 machinery for floating and
              repositioning a header over a shared scroll area, made unnecessary once each group
              got its own non-overlapping header + list (see the `select_pane.py` entry above).
+             A `QLabel` between the splitter and the `QDialogButtonBox` shows the live selection
+             count (e.g. `Source: 3/14   Tree: 40/40`, one segment per existing pane), refreshed
+             by `_update_count_label` on each pane's `checkedCountChanged` and once up front in
+             `__init__` for the initial (all-checked) state. The text itself comes from
+             `_format_selection_count`, a pure function (no `QApplication`, covered by the pytest
+             suite) taking `[(label, checked, total), ...]` in display order.
   adjacent_load_dialog.py - AdjacentLoadDialog: modal dialog (shown from the project panel's
              row context menu, "隣接ソース・個体もロード...") built the same way as
              export_dialog.py (QDialog + QScrollArea + QCheckBox rows, a static get_selection).

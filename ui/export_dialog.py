@@ -20,10 +20,14 @@ export_dialog.py
 
 関数一覧：
 ──────────────────────────────────────
+_format_selection_count                   ：　[モジュール関数] 下部の選択件数ラベルの文字列を
+                                             組み立てる純関数（`QApplication`不要）
 ExportSelectionDialog.showEvent           ：　レイアウトが決まってから各ペインの見出しの
                                              左端を実測で合わせ、上下の初期配分を決める
                                              （`showEvent`は複数回来るので1回だけ、§5の5）
 ExportSelectionDialog._on_splitter_moved  ：　ユーザーが動かした分割位置をセッション内だけ覚える
+ExportSelectionDialog._update_count_label ：　各ペインの`checkedCountChanged`から呼ばれ、
+                                             下部の選択件数ラベルを引き直す
 ExportSelectionDialog.selected_source_ids ：　チェックされているソースidの一覧を返す
 ExportSelectionDialog.selected_tree_ids   ：　チェックされている個体idの一覧を返す
 ExportSelectionDialog.get_selected_ids    ：　ダイアログを表示し、選択結果を返す（キャンセル時None）
@@ -32,9 +36,23 @@ ExportSelectionDialog.get_selected_ids    ：　ダイアログを表示し、�
 from __future__ import annotations
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QSplitter, QVBoxLayout
+from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QSplitter, QVBoxLayout
 
 from ui.select_pane import GroupSpec, _GroupPane, _split_sizes
+
+_COUNT_LABELS = {"source": "Source", "tree": "Tree"}
+
+
+def _format_selection_count(pane_counts: list[tuple[str, int, int]]) -> str:
+    """下部に出す選択件数の文字列を組み立てる（`QApplication`不要）。
+
+    `pane_counts` は `(見出しラベル, チェック済み件数, 全件数)` のリストを
+    表示順（Source→Tree）のまま渡す。片方のグループしか無ければその1つだけになり、
+    空リストなら空文字列（`ExportSelectionDialog`は両方空のダイアログを作らないので
+    実際には起こらないが、関数そのものは空でも壊れない）。
+    """
+    return "   ".join(f"{label}: {checked}/{total}" for label, checked, total in pane_counts)
+
 
 # `main.py`の全体QSS（`QWidget { background-color: #1e1e1e; }`）がダイアログにも
 # 降りてくるので、QListViewの背景は明示する（`ui/loaded_tree.py`/`ui/project_tree.py`と同じ）。
@@ -74,11 +92,15 @@ class ExportSelectionDialog(QDialog):
             pane = _GroupPane(spec, self)
             self._panes[spec.key] = pane
             self._splitter.addWidget(pane)
+            pane.checkedCountChanged.connect(self._update_count_label)
         # `showEvent`の中でconnectすると表示のたびに多重接続になるので、ここで1回だけ（§5の6）
         self._splitter.splitterMoved.connect(self._on_splitter_moved)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._splitter, 1)
+
+        self._count_label = QLabel()
+        layout.addWidget(self._count_label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -86,9 +108,18 @@ class ExportSelectionDialog(QDialog):
         layout.addWidget(buttons)
 
         self.resize(300, 500)
+        self._update_count_label()   # 開いた直後（既定は全チェック）の件数を出す
 
     def _on_splitter_moved(self, *_args):
         ExportSelectionDialog._split_sizes_memo = self._splitter.sizes()
+
+    def _update_count_label(self, *_args):
+        """各ペインの`checkedCountChanged`から呼ばれ、下部の選択件数ラベルを引き直す。
+        存在するペインだけ（Source/Treeどちらかしか無いプロジェクトもあるため）を
+        表示順のまま`_format_selection_count`に渡す。"""
+        pane_counts = [(_COUNT_LABELS[key], *self._panes[key].counts())
+                       for key in ("source", "tree") if key in self._panes]
+        self._count_label.setText(_format_selection_count(pane_counts))
 
     def showEvent(self, event):
         """`__init__`の時点ではスプリッタの高さも行の高さもまだ0のまま測れないので、

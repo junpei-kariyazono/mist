@@ -1,10 +1,11 @@
-"""ui/export_dialog.py・ui/select_pane.py・ui/widgets.py のグループ見出し一括選択の確認
-（docs/export_select_header_plan_v02.md §8）。
+"""ui/export_dialog.py・ui/select_pane.py・ui/widgets.py のグループ見出し一括選択・
+選択件数表示の確認（docs/export_select_header_plan_v02.md §8）。
 
-`_group_check_state`（ui/widgets.py）と`_split_sizes`（ui/select_pane.py）は
-どちらも`QApplication`を必要としない純関数。`ui/select_pane.py`のimport連鎖は
-`ui.widgets`まで伸びるが、モジュール読み込み時にウィジェットを作らないので
-`QApplication`は要らない（tests/test_action_delegate.py と同じ立ち位置）。
+`_group_check_state`（ui/widgets.py）・`_split_sizes`（ui/select_pane.py）・
+`_format_selection_count`（ui/export_dialog.py）はどれも`QApplication`を必要としない
+純関数。`ui/export_dialog.py`のimport連鎖は`ui.select_pane`→`ui.widgets`まで伸びるが、
+モジュール読み込み時にウィジェットを作らないので`QApplication`は要らない
+（tests/test_action_delegate.py と同じ立ち位置）。
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from PyQt5.QtCore import Qt
 
 from ui.widgets import _group_check_state
 from ui.select_pane import _split_sizes
+from ui.export_dialog import _format_selection_count
 
 
 # ── _group_check_state（ui/widgets.py） ──────────────────────────
@@ -83,3 +85,17 @@ def test_split_sizes_respects_floor():
 def test_split_sizes_total_is_preserved_when_fitting():
     # 入りきる場合は合計がtotalに一致する（余りを捨てない）
     assert sum(_split_sizes([100, 200], [50, 50], 400)) == 400
+
+
+# ── _format_selection_count（ui/export_dialog.py） ────────────────
+
+def test_format_selection_count_both_groups():
+    assert _format_selection_count([("Source", 3, 14), ("Tree", 40, 40)]) == "Source: 3/14   Tree: 40/40"
+
+
+def test_format_selection_count_single_group():
+    assert _format_selection_count([("Tree", 5, 5)]) == "Tree: 5/5"
+
+
+def test_format_selection_count_empty():
+    assert _format_selection_count([]) == ""

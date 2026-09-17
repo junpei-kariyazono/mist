@@ -26,6 +26,10 @@ _GroupPane.align_header   ：　見出しのチェックボックスの左端を
 _GroupPane.ideal_height   ：　全行が入りきる高さ（見出し＋全行ぶん）
 _GroupPane.floor_height   ：　最低限見せたい高さ（見出し＋3行ぶん）
 _GroupPane.checked_ids    ：　チェックされている行のidentのリストを返す
+_GroupPane.counts         ：　(チェック済み件数, 全件数)。ExportSelectionDialog下部の
+                             選択件数表示が使う
+_GroupPane.checkedCountChanged：　[シグナル] チェック状態が変わるたびに発火（行の個別
+                             トグル・見出しの一括トグルの両方から、`_sync_header`経由で）
 
 [_GroupPaneの内部処理]
 _GroupPane._swatch_icon      ：　色見本のQIcon（色ごとにキャッシュ、
@@ -45,7 +49,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItem, QStandardItemModel
 from PyQt5.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QListView, QSizePolicy, QStyle,
@@ -95,6 +99,8 @@ def _split_sizes(ideals: list[int], floors: list[int], total: int) -> list[int]:
 
 class _GroupPane(QWidget):
     """見出しバー（動かない）＋`QListView`（ここだけスクロールする）の1ペイン。"""
+
+    checkedCountChanged = pyqtSignal()   # チェック状態が変わるたびに発火（_sync_header経由）
 
     def __init__(self, spec: GroupSpec, parent=None):
         super().__init__(parent)
@@ -180,9 +186,13 @@ class _GroupPane(QWidget):
         self._sync_header()
 
     def _sync_header(self):
+        """見出しの3状態を行の実態から引き直す。行の個別トグル（`_on_item_changed`）と
+        見出しの一括トグル（`_on_header_clicked`）の両方から呼ばれる唯一の集約点なので、
+        「チェック状態が変わった」の通知（`checkedCountChanged`）もここでまとめて出す。"""
         model = self._view.model()
         flags = [model.item(r).checkState() == Qt.Checked for r in range(model.rowCount())]
         self._check.setCheckState(_group_check_state(flags))
+        self.checkedCountChanged.emit()
 
     def _on_header_clicked(self, _checked=False):
         """全部チェック済みなら全解除、そうでなければ全選択（3状態への巡回はしない）。
@@ -240,3 +250,7 @@ class _GroupPane(QWidget):
         model = self._view.model()
         return [model.item(r).data(_ROLE_IDENT) for r in range(model.rowCount())
                 if model.item(r).checkState() == Qt.Checked]
+
+    def counts(self) -> tuple[int, int]:
+        """(チェック済み件数, 全件数)。ダイアログ下部の選択件数表示が使う。"""
+        return len(self.checked_ids()), self._view.model().rowCount()
