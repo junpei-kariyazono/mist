@@ -1248,3 +1248,338 @@ def test_vis_cache_dropped_on_unload(built_project):
 
     store.unload_source(1)
     assert key not in store._vis_cache
+
+
+# ──────────────────────────────────────
+# Height Clip プレビュー平面の実測XY範囲（docs/height_clip_visible_extent_plan.md）
+# ──────────────────────────────────────
+# NOTE: 以下は visible_xy_bounds()（visible_xyz_bounds()[:4] の薄いラッパ）を直接
+# テストしている。XYZ版の追加ケースは §7.1 節（本ファイル末尾）を参照。
+
+
+def test_visible_xy_bounds_matches_pool_extent_when_unclipped(built_project):
+    """クリップ無しなら、目録bboxではなく実際のxyzのmin/maxと一致する。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+
+    xyz = store.pool_xyz((POOL_SOURCE, 1))
+    expected = (float(xyz[:, 0].min()), float(xyz[:, 0].max()),
+                float(xyz[:, 1].min()), float(xyz[:, 1].max()))
+    assert store.visible_xy_bounds() == expected
+
+
+def test_visible_xy_bounds_excludes_eye_off_pool(built_project):
+    """eye OFFにしたプールは、ロード済みのままでも実測に含まれない。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(2)
+    store.set_source_visible(1, False)
+
+    tree_xyz = store.pool_xyz((POOL_TREE, 2))
+    expected = (float(tree_xyz[:, 0].min()), float(tree_xyz[:, 0].max()),
+                float(tree_xyz[:, 1].min()), float(tree_xyz[:, 1].max()))
+    assert store.visible_xy_bounds() == expected
+
+
+def test_visible_xy_bounds_reflects_clip_mask(built_project):
+    """Hideした点は実測から外れ、目録bboxより狭くなりうる。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    visible_before = store.view_state["visible_indices"][key]
+    half = len(visible_before) // 2
+    assert half >= 1
+    store.clip_by_indices_exclude({key: visible_before[:half]})
+
+    mask = store.view_state["clip_mask"][key]
+    xyz = store.pool_xyz(key)
+    remaining = xyz[mask]
+    expected = (float(remaining[:, 0].min()), float(remaining[:, 0].max()),
+                float(remaining[:, 1].min()), float(remaining[:, 1].max()))
+    assert store.visible_xy_bounds() == expected
+
+
+def test_visible_xy_bounds_ignores_height_range(built_project):
+    """height_rangeを適用しても戻り値は変わらない（§1.1、最重要の不変条件）。
+
+    含めてしまうとApplyのたびに残った帯だけでXYを測り直すことになり、板が
+    Applyのたびに縮んでいく自己参照になる。
+    """
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    before = store.visible_xy_bounds()
+    assert before is not None
+
+    z = store.pool_xyz(key)[:, 2]
+    z_lo, z_hi = float(z.min()), float(z.max())
+    z_mid = (z_lo + z_hi) / 2
+    n_before = len(store.view_state["visible_indices"][key])
+
+    store.set_height_range((z_lo, z_mid))
+    n_after = len(store.view_state["visible_indices"][key])
+    assert n_after < n_before  # 高さクリップが実際に効いていることの確認
+
+    assert store.visible_xy_bounds() == before  # 板の大きさは変わらない
+
+    store.set_height_range(None)
+    assert store.visible_xy_bounds() == before
+
+
+def test_visible_xy_bounds_none_when_all_eye_off(built_project):
+    """全プールがeye OFFならNone。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(2)
+    store.set_source_visible(1, False)
+    store.set_tree_visible(2, False)
+    assert store.visible_xy_bounds() is None
+
+
+def test_visible_xy_bounds_none_when_pool_fully_clipped(built_project):
+    """唯一のプールを全点Hideすると、infが混ざらずNoneになる。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    visible = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible})
+    assert store.visible_xy_bounds() is None
+
+
+def test_visible_xy_bounds_none_when_nothing_loaded(built_project):
+    """何もロードしていなければNone。"""
+    store = TreeStore.open(built_project.folder)
+    assert store.visible_xy_bounds() is None
+
+
+def test_visible_xy_bounds_cache_hit_and_invalidates_on_clip(built_project):
+    """2回連続で同じ値を返し（キャッシュヒット）、Hideを挟むと更新される。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    first = store.visible_xy_bounds()
+    assert key in store._xyz_cache
+    second = store.visible_xy_bounds()
+    assert second == first
+
+    visible = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible})  # 全点Hide、確実に前回と違う結果になる
+    third = store.visible_xy_bounds()
+    assert third is None
+    assert third != first
+
+
+def test_visible_xy_bounds_xy_cache_dropped_on_unload(built_project):
+    """unload_sourceの後、_xyz_cacheにそのプールのキーが残っていない。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    store.visible_xy_bounds()
+    assert key in store._xyz_cache
+
+    store.unload_source(1)
+    assert key not in store._xyz_cache
+
+
+def test_visible_xy_bounds_correct_after_unload_and_reload(built_project):
+    """アンロード→再ロード後、古いキャッシュを引きずらず現在の状態を正しく反映する。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    store.visible_xy_bounds()
+
+    store.unload_source(1)
+    store.load_source(1)
+
+    visible = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible[:1]})
+
+    mask = store.view_state["clip_mask"][key]
+    xyz = store.pool_xyz(key)
+    remaining = xyz[mask]
+    expected = (float(remaining[:, 0].min()), float(remaining[:, 0].max()),
+                float(remaining[:, 1].min()), float(remaining[:, 1].max()))
+    assert store.visible_xy_bounds() == expected
+
+
+# ──────────────────────────────────────
+# Height Clip Zスライダーの実測XYZ範囲（docs/height_clip_z_bounds_plan.md §7.1）
+# ──────────────────────────────────────
+
+
+def _xyz_bounds_of(xyz: np.ndarray) -> tuple:
+    return (float(xyz[:, 0].min()), float(xyz[:, 0].max()),
+            float(xyz[:, 1].min()), float(xyz[:, 1].max()),
+            float(xyz[:, 2].min()), float(xyz[:, 2].max()))
+
+
+def test_visible_xyz_bounds_matches_pool_extent_when_unclipped(built_project):
+    """クリップ無しなら、目録bboxではなく実際のxyzのmin/maxと一致する（6要素）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+
+    xyz = store.pool_xyz((POOL_SOURCE, 1))
+    assert store.visible_xyz_bounds() == _xyz_bounds_of(xyz)
+
+
+def test_visible_xyz_bounds_xy_wrapper_equivalence(built_project):
+    """visible_xy_bounds() は visible_xyz_bounds() の先頭4要素と一致する。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(2)
+
+    assert store.visible_xy_bounds() == store.visible_xyz_bounds()[:4]
+
+
+def test_visible_xyz_bounds_excludes_eye_off_pool(built_project):
+    """eye OFFにしたプールは、ロード済みのままでも実測に含まれない。特にZが縮む。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(2)
+    store.set_source_visible(1, False)
+
+    tree_xyz = store.pool_xyz((POOL_TREE, 2))
+    assert store.visible_xyz_bounds() == _xyz_bounds_of(tree_xyz)
+
+
+def test_visible_xyz_bounds_reflects_clip_mask_on_z(built_project):
+    """Z方向の上半分をHideすると、z_maxが目録bboxより小さくなる。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    xyz = store.pool_xyz(key)
+    z_median = float(np.median(xyz[:, 2]))
+    upper = np.flatnonzero(xyz[:, 2] > z_median)
+    assert len(upper) >= 1
+    store.clip_by_indices_exclude({key: upper})
+
+    mask = store.view_state["clip_mask"][key]
+    remaining = xyz[mask]
+    expected = _xyz_bounds_of(remaining)
+    assert store.visible_xyz_bounds() == expected
+    assert expected[5] < float(xyz[:, 2].max())  # z_maxが縮んでいる
+
+
+def test_visible_xyz_bounds_ignores_height_range(built_project):
+    """height_rangeを適用してもすべての6要素が変わらない（§1.1、最重要の不変条件）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    before = store.visible_xyz_bounds()
+    assert before is not None
+
+    z = store.pool_xyz(key)[:, 2]
+    z_lo, z_hi = float(z.min()), float(z.max())
+    z_mid = (z_lo + z_hi) / 2
+    n_before = len(store.view_state["visible_indices"][key])
+
+    store.set_height_range((z_lo, z_mid))
+    n_after = len(store.view_state["visible_indices"][key])
+    assert n_after < n_before  # 高さクリップが実際に効いていることの確認
+
+    assert store.visible_xyz_bounds() == before
+
+    store.set_height_range(None)
+    assert store.visible_xyz_bounds() == before
+
+
+def test_visible_xyz_bounds_stable_across_repeated_apply(built_project):
+    """height_rangeを3回狭めながら適用しても、毎回同じ値を返す（自己参照が無いこと）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    before = store.visible_xyz_bounds()
+    z = store.pool_xyz(key)[:, 2]
+    z_lo, z_hi = float(z.min()), float(z.max())
+    span = z_hi - z_lo
+
+    for i in range(1, 4):
+        store.set_height_range((z_lo, z_hi - span * i / 5))
+        assert store.visible_xyz_bounds() == before
+
+
+def test_visible_xyz_bounds_none_when_all_eye_off(built_project):
+    """全プールがeye OFFならNone。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(2)
+    store.set_source_visible(1, False)
+    store.set_tree_visible(2, False)
+    assert store.visible_xyz_bounds() is None
+
+
+def test_visible_xyz_bounds_none_when_pool_fully_clipped(built_project):
+    """唯一のプールを全点Hideすると、infが混ざらずNoneになる。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    visible = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible})
+    assert store.visible_xyz_bounds() is None
+
+
+def test_visible_xyz_bounds_none_when_nothing_loaded(built_project):
+    """何もロードしていなければNone。"""
+    store = TreeStore.open(built_project.folder)
+    assert store.visible_xyz_bounds() is None
+
+
+def test_visible_xyz_bounds_combines_multiple_pools(built_project):
+    """Z範囲が重ならない2プールを両方表示すると、z_min/z_maxはそれぞれ別のプールから来る。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_source(2)
+
+    xyz1 = store.pool_xyz((POOL_SOURCE, 1))
+    xyz2 = store.pool_xyz((POOL_SOURCE, 2))
+    z1_lo, z1_hi = float(xyz1[:, 2].min()), float(xyz1[:, 2].max())
+    z2_lo, z2_hi = float(xyz2[:, 2].min()), float(xyz2[:, 2].max())
+    assert z1_hi < z2_lo  # フィクスチャの構成上、source2はsource1よりZが高い側にある
+
+    b = store.visible_xyz_bounds()
+    assert b[4] == z1_lo
+    assert b[5] == z2_hi
+
+
+def test_visible_xyz_bounds_cache_hit_and_invalidates_on_clip(built_project):
+    """2回連続で同じ値を返し（キャッシュヒット）、Hideを挟むと更新される。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    first = store.visible_xyz_bounds()
+    assert key in store._xyz_cache
+    second = store.visible_xyz_bounds()
+    assert second == first
+
+    visible = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible})  # 全点Hide、確実に前回と違う結果になる
+    third = store.visible_xyz_bounds()
+    assert third is None
+    assert third != first
+
+
+def test_visible_xyz_bounds_correct_after_unload_and_reload(built_project):
+    """アンロード→再ロード後、古いキャッシュを引きずらず現在の状態を正しく反映する
+    （_xyz_cacheのpop漏れ検出、3か所ぶん）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+    store.visible_xyz_bounds()
+
+    store.unload_source(1)
+    store.load_source(1)
+
+    visible = store.view_state["visible_indices"][key]
+    store.clip_by_indices_exclude({key: visible[:1]})
+
+    mask = store.view_state["clip_mask"][key]
+    xyz = store.pool_xyz(key)
+    remaining = xyz[mask]
+    assert store.visible_xyz_bounds() == _xyz_bounds_of(remaining)

@@ -842,6 +842,12 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
   `meta.sources[sid].n_points/n_assigned`, so it answers for **unloaded** sources too.
 - `TreeStore.project_bbox()` / `loaded_bbox()` — unions of the json-cached bboxes (no npy reads),
   used for the camera reset and the height-slider range.
+- `TreeStore.visible_xyz_bounds()` — the point-measured sibling of `visible_bbox()`, used by
+  Height Clip's preview planes (XY) and Z slider range (Z) (see "Height clip" above); unlike
+  `visible_bbox()` it reads the loaded pools' actual `xyz`/`clip_mask` rather than the catalog's
+  cached bbox, excludes `height_range` from the measurement, and returns `None` with no fallback
+  when nothing is visible. `visible_xy_bounds()` is a thin wrapper returning just its first four
+  elements.
 - `TreeStore.open(folder, rev=None) -> TreeStore` — `rev=None` follows `project.json` as usual;
   passing an explicit rev id opens that generation directly without consulting the pointer, which
   is how `MistApp._open_with_prev_generation` and `_regenerate_pointer` re-open after recovery
@@ -1066,7 +1072,9 @@ from polygon selection:
   every id in `meta.sources`/`meta.trees` (loaded or not — harmless for unloaded ids since their
   `view_state` entry isn't read until they're loaded) and then refreshes both panels before
   redrawing exactly once. It does not call `_refresh_view_bounds` — the height-clip Z range is
-  deliberately **not** recomputed on an eye toggle (docs §11.4).
+  deliberately **not** recomputed on an eye toggle (docs §11.4). It does get re-measured the next
+  time Edit is entered, though — `_on_height_edit_toggled(True)` always re-runs
+  `visible_xyz_bounds()` from scratch (see "Height clip" below).
 
 ### Height clip
 
@@ -1092,12 +1100,49 @@ are visible" and "editing" into one state:
     `sig_height_edit_toggled(True)` **before** the first preview so `MistApp` can establish the XY
     extent first, then emits an initial `sig_height_range_preview` so the planes appear
     immediately even before the user touches a slider.
-  - `MistApp._on_height_edit_toggled(True)` calls `self._fit_bbox()` (visible → loaded →
-    project-wide fallback, same helper the View-preset/Fit buttons use) **once** and stores the
-    result as `self._clip_xy_bounds`. It is deliberately **not** recomputed while dragging or on an
-    eye toggle — refitting mid-drag would make the plane visibly resize under the user's cursor.
-    If `_fit_bbox()` returns `None` (nothing to show), it calls `panel.cancel_height_edit()` and
-    reports a status message instead of entering Edit with a stale/empty extent.
+  - `MistApp._on_height_edit_toggled(True)` calls `self.store.visible_xyz_bounds()` (an
+    **actual-point measurement** over eye + `clip_mask`, deliberately excluding `height_range` —
+    see below, docs/height_clip_z_bounds_plan.md, extending docs/height_clip_visible_extent_plan.md)
+    **once** and uses the result for both halves of Edit setup: the first four elements
+    (`b[:4]`, XY) become `self._clip_xy_bounds` (the preview planes' extent), and the last two
+    (`b[4:]`, Z) — combined with whatever `height_range` is currently applied, via
+    `core.format_utils.height_slider_bounds(measured_z, applied)` — become the Z slider's
+    **range** via `panel.set_height_bounds(z_lo, z_hi, applied)`. Both halves come from the same
+    single call, so the plane and the slider always reflect the same instant. This is distinct
+    from `_fit_bbox()`/`TreeStore.visible_bbox()`/`loaded_bbox()`, which stay catalog-bbox-based
+    and are used only by Zoom to Fit / view presets / the clamp baseline — using those here would
+    balloon the plane (and the slider's travel) to a whole source's extent whenever that source
+    is still loaded, even if the user is only working on one small individual carved out of it
+    (the catalog bbox for a loaded source is always the *whole* source, never what's actually
+    left visible after Hide/polygon-clip, and it doesn't look at eye state at all). `height_range`
+    is excluded from the measurement because including it would make Apply-then-reedit shrink the
+    result every cycle — a self-referential shrink, since applying a height band drops the
+    out-of-band points from `visible_indices`, so re-measuring after Apply would measure only the
+    already-narrowed remainder. For the plane this just looks worse each cycle; for the Z slider
+    it is worse than cosmetic — once the travel has shrunk to the applied band, the user can never
+    drag back out of it, so the filter becomes permanent. `height_slider_bounds` avoids this by
+    taking the **union** of the measured Z and the currently-applied `height_range`, so the
+    applied band is always representable on the slider even right after a Hide has shrunk the
+    measured extent below it (docs/height_clip_z_bounds_plan.md §1.3) — when nothing is applied
+    (`applied is None`) the union has nothing to add, so the slider range is just the measured Z.
+    `_on_height_edit_toggled` never calls `store.set_height_range()` or `_redraw()` — pressing
+    Edit only changes what the slider can reach, never what is actually clipped, so
+    `visible_indices` (and the rendered points) never change just from entering Edit mode. It is
+    deliberately **not** recomputed while dragging or on an eye toggle — refitting mid-drag would
+    make the plane/slider visibly resize under the user's cursor, and eye toggles must stay off
+    `_redraw()`'s fast path (see "Interaction LOD" below). If `visible_xyz_bounds()` returns
+    `None` (nothing visible — there is no fallback chain here, unlike `_fit_bbox()`), it calls
+    `panel.cancel_height_edit()` and reports a status message instead of entering Edit with a
+    stale/empty extent. **There are now three separate range-lookup systems, and they must not be
+    conflated**:
+    - `TreeStore.loaded_bbox()` → `MistApp._refresh_view_bounds` — the **clamp baseline** and
+      group enable/disable, on load/unload/import/project open-close only. Catalog bbox, does not
+      look at eye at all.
+    - `TreeStore.visible_bbox()`/`_fit_bbox()` — **Zoom to Fit and view presets**. Catalog bbox
+      (loaded + eye-on pools), with an unloaded-pool fallback chain.
+    - `TreeStore.visible_xyz_bounds()` — **the Height Clip plane's XY extent and the Z slider's
+      travel**. Actual-point measurement, eye + `clip_mask` only, `height_range` ignored, no
+      fallback (see the `None` case above).
   - While dragging, `LeftPanel`'s slider slots only emit `sig_height_range_preview(z_min, z_max)`
     when `self._height_edit` is true — `MistApp._on_height_range_preview` forwards it to
     `PointCloudScene.set_height_clip_preview(z_min, z_max, self._clip_xy_bounds)`.
@@ -1107,7 +1152,9 @@ are visible" and "editing" into one state:
     `TreeStore.set_height_range(...)`, clears `self._selected`, and redraws.
   - **Reset** (`_on_height_reset_clicked`) clears `_applied_range` to `None`, ends Edit the same
     way, emits `sig_height_range_reset` → `TreeStore.set_height_range(None)`, and snaps the
-    sliders back to the full loaded-data range via `set_height_bounds(*self._z_bounds)`.
+    sliders back to `_z_bounds` via `set_height_bounds(*self._z_bounds)` — while Edit is open
+    this is the **measured** range from `_on_height_edit_toggled` (the union described above), so
+    Reset opens the sliders to their full measured travel, not to the pre-Edit catalog baseline.
   - **Cancel** (`LeftPanel.cancel_height_edit()`, the public API `main.py` calls) rewinds the
     sliders to `self._applied_range` (the height_range actually applied to `TreeStore` — kept in
     sync by `set_height_bounds`'s `current` argument every time `_refresh_view_bounds` runs) via
@@ -1122,13 +1169,23 @@ are visible" and "editing" into one state:
   - `LeftPanel._apply_height_edit_state()` is the **single** place that reflects `_height_edit`
     onto widget state (slider/button enabled-ness, the Edit/Cancel label and color) — every
     transition above ends by calling it (directly or via `_end_height_edit`/`_begin_height_edit`).
-- The slider **range** (`_z_bounds`) still tracks `TreeStore.loaded_bbox()` — the Z extent of the
-  currently loaded sources/individuals only, not the whole project (docs §11.4) — recomputed by
-  `MistApp._refresh_view_bounds` after project open/import/load/unload (never on an eye toggle,
-  see "Color customization" above). `loaded_bbox()` merges the json-cached per-source/per-tree
-  bboxes of just the loaded ids, so no npy is read.
+- The slider **range** (`_z_bounds`) has a baseline that still tracks `TreeStore.loaded_bbox()` —
+  the Z extent of the currently loaded sources/individuals only, not the whole project (docs
+  §11.4) — recomputed by `MistApp._refresh_view_bounds` after project open/import/load/unload
+  (never on an eye toggle, see "Color customization" above; `loaded_bbox()` doesn't look at eye
+  at all, so an eye toggle wouldn't change its answer anyway). `loaded_bbox()` merges the
+  json-cached per-source/per-tree bboxes of just the loaded ids, so no npy is read. **This
+  baseline is what `_refresh_view_bounds` sets, but it is not the final word** — the moment Edit
+  is entered, `_on_height_edit_toggled` re-measures and replaces it with the actual-point
+  `visible_xyz_bounds()` union (see above); the baseline only matters between Edit sessions and
+  right after a load/unload/eye-toggle change while Edit is closed (the slider is disabled then,
+  so it's not visibly wrong, just not yet re-measured).
   - If nothing is loaded (`loaded_bbox() is None`), `TreeStore.set_height_range(None)` is forced
-    and `LeftPanel.set_height_clip_enabled(False)` disables the whole group.
+    and `LeftPanel.set_height_clip_enabled(False)` disables the whole group. This is
+    `_refresh_view_bounds`'s job specifically — **not** `visible_xyz_bounds()`'s, which has no
+    unloaded-pool fallback and would need one to answer "is anything loaded at all" (§1.4 —
+    deliberately not given one, so the clamp baseline and the measured range stay two different
+    layers with two different jobs: physically-possible-to-load vs. actually-visible-right-now).
   - Otherwise `core.format_utils.clamp_height_range(current, (z_lo, z_hi))` decides the sliders'
     **current value**: `None` (no filter applied) stays `None` — only the range end stops move;
     an applied range is clamped into the new bounds and collapses to `None` (filter lifted) if

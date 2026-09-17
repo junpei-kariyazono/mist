@@ -82,7 +82,9 @@ MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
-MistApp._on_height_edit_toggled ：　Height ClipのEditモード開始/終了（docs/height_clip_edit_plan.md §3.2）
+MistApp._on_height_edit_toggled ：　高さクリップEditモードの開始/終了（表示中点群の実測XYZから
+                          板の範囲とZスライダー範囲を確定）（docs/height_clip_edit_plan.md §3.2,
+                          docs/height_clip_z_bounds_plan.md）
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
 MistApp._on_view_preset      ：　ビュープリセット切替（向きのみ。距離は変えない）
@@ -119,7 +121,7 @@ from core.tree_store import (
     find_duplicate_sources,
 )
 from core.las_io import save_las
-from core.format_utils import clamp_height_range
+from core.format_utils import clamp_height_range, height_slider_bounds
 from core.panel_metrics import catalog_source_metrics, catalog_tree_metrics, pool_metrics
 from core import project_store as ps
 from ui.left_panel import LeftPanel
@@ -1574,22 +1576,34 @@ class MistApp(QMainWindow):
     def _on_height_edit_toggled(self, active: bool):
         """Height Clip の Edit モード開始/終了（docs/height_clip_edit_plan.md §3.2）。
 
-        開始時に**表示中の点群**のXY範囲をここで1度だけ確定する。ドラッグ中に
-        取り直さないのは、eyeトグル等で平面の大きさが操作中に変わると
-        「板が暴れる」ように見えるため。
+        開始時に**実際に描かれている点**のXYZ範囲をここで1度だけ確定する
+        （docs/height_clip_z_bounds_plan.md）。XYはプレビュー平面の大きさ、ZはZスライダーの
+        範囲になる。`_fit_bbox()`/`visible_bbox()`/`loaded_bbox()`（目録bbox）を使わないのは、
+        ソースが1本でもロード済みだと板がソース全体に広がり、Zスライダーも地面を含む
+        ソース全体のZになってしまうため。`height_range` を測定に含めないのは、含めると
+        Applyのたびに範囲が縮む自己参照になるため（§1.1）。
+
+        ドラッグ中・eyeトグル時に取り直さないのは、操作中に板や握りの対応が変わると
+        「暴れる」ように見えるのと、`_redraw()` の最短経路に点走査を足さないため（§1.2）。
         """
         if not active:
             self._clip_xy_bounds = None
             self.scene.hide_height_clip_preview()
             return
 
-        bbox = self._fit_bbox()          # 表示中 → ロード済み → プロジェクト全体
-        if bbox is None:
-            self.panel.cancel_height_edit()
+        b = self.store.visible_xyz_bounds()   # eye + clip_mask 実測。height_rangeは無視（§1.1）
+        if b is None:
+            self.panel.cancel_height_edit()   # 表示中0点ならEditに入らない（フォールバックしない）
             self.panel.set_status("表示中の点群がありません")
             return
-        lo, hi = bbox
-        self._clip_xy_bounds = (float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1]))
+
+        self._clip_xy_bounds = b[:4]
+
+        # Zスライダーの範囲を実測へ張り替える。適用中の帯は必ず含める（§1.3）。
+        # store は触らない（Editを押しただけで描画が変わらないようにする）。
+        applied = self.store.view_state["height_range"]
+        z_lo, z_hi = height_slider_bounds((b[4], b[5]), applied)
+        self.panel.set_height_bounds(z_lo, z_hi, applied)
 
     def _on_height_range_preview(self, z_min: float, z_max: float):
         if self._clip_xy_bounds is None:
