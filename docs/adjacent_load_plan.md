@@ -136,13 +136,12 @@ def find_adjacent(meta: ps.Catalog, kind: str, ident: int,
 │                                            │
 │ 検知距離 [  5.00 ] m        [ サーチ ]     │
 │ ─────────────────────────────────────────  │
-│ [全選択] [全解除]                          │
 │ ┌────────────────────────────────────────┐ │
-│ │ Source (3)                             │ │
+│ │ ☑ Source (3)                           │ │
 │ │ ☑ ● S0003.las  4.2M pt 31.0%   起点    │ │
 │ │ ☑ ● S0004.las  3.8M pt 12.4%   0.00 m  │ │
 │ │ ☐ ● S0007.las  5.1M pt  Done  ロード済み│ │
-│ │ Tree (12)                              │ │
+│ │ ■ Tree (12)                            │ │
 │ │ ☑ ● tree_014   0.3M pt         1.42 m  │ │
 │ │ …                                      │ │
 │ └────────────────────────────────────────┘ │
@@ -175,6 +174,8 @@ def find_adjacent(meta: ps.Catalog, kind: str, ident: int,
   - この数字の根拠は `docs/data_structure.md` §10「メモリ」と `TreeStore` の
     `SourcePool` / `TreePool` の dtype。**推測で書かないこと**
 - 戻り値は `(source_ids, tree_ids, distance)` か、キャンセル時 `None`
+- 一括選択は見出し左端のチェックボックス（グループ単位）。
+  `docs/adjacent_select_header_plan.md` で置き換え済み
 
 ### 3.3 `ui/right_panel.py`
 

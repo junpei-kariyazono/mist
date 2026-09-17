@@ -103,7 +103,9 @@ docs/loaded_panel_treeview_plan.md §4.2）。
 _section_label                     ：　セクション見出し用ウィジェット。両パネルの本体からの
                                       呼び出しは無くなったが、ui/adjacent_load_dialog.py・
                                       ui/export_dialog.py が引き続きここから import している
-                                      （削除不可）
+                                      （削除不可）。`leading` を渡すと左端にウィジェットを置き、
+                                      左余白を0にする（adjacent_load_dialog.pyのグループ一括
+                                      チェック用、docs/adjacent_select_header_plan.md §3.4）
 
 [シグナル]
 sig_source_visibility   ：　（ロード済み）ソースの表示/非表示切り替え (source_id, visible)
@@ -197,14 +199,24 @@ from ui.loaded_tree import LoadedTreeView
 from core.panel_metrics import METRIC_PROG, PROJECT_METRICS, metric_spec
 
 
-def _section_label(text: str, icon_filename: str | None = None) -> QWidget:
+def _section_label(text: str, icon_filename: str | None = None,
+                   leading: QWidget | None = None) -> QWidget:
     """セクション見出し用のウィジェット。アイコン（任意）＋テキストを横並びにし、
-    背景色を付けて本文行と視覚的に区別する。"""
+    背景色を付けて本文行と視覚的に区別する。
+
+    `leading` を渡すと、アイコン・テキストより前（左端）にそのウィジェットを置き、
+    **左の余白を 0 にする**。`ui/adjacent_load_dialog.py` がグループ一括選択の
+    チェックボックスを、下の行のチェックボックス（行の左余白は 0）と縦にそろえて
+    置くために使う（docs/adjacent_select_header_plan.md §3.4）。既定は None で、
+    そのときは従来どおり左余白 6px（`ui/export_dialog.py` 側は変わらない）。
+    """
     container = QWidget()
     container.setStyleSheet("background-color: #333;")
     h = QHBoxLayout(container)
-    h.setContentsMargins(6, 4, 6, 4)
+    h.setContentsMargins(0 if leading is not None else 6, 4, 6, 4)
     h.setSpacing(4)
+    if leading is not None:
+        h.addWidget(leading)
     if icon_filename is not None:
         icon_lbl = QLabel()
         icon_lbl.setPixmap(_load_svg_icon(icon_filename, QColor("#ccc"), size=14).pixmap(14, 14))

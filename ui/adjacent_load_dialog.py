@@ -14,12 +14,26 @@ adjacent_load_dialog.py
 無効に戻す（古い距離の結果を新しい距離の結果だと誤認してApplyする事故を防ぐ、
 計画§3.2）。サーチはbbox比較だけなので同期・即時に行い、`_show_busy`は使わない。
 
+一括選択は `[全選択]` / `[全解除]` ボタンではなく、`Source (n)` / `Tree (n)` という
+グループ見出しの**左端のチェックボックス**で行う（docs/adjacent_select_header_plan.md）。
+押すと「そのグループの操作できる行（ロード済みでない行）が全部チェック済みなら全解除、
+そうでなければ全選択」の2択になり、Source/Treeそれぞれ独立に効く。見出しは3状態
+（☑全部・■一部・☐なし）で行の実態に追従し、ロード済みの行は3状態の数にも一括操作にも
+入らない。全部ロード済みのグループは見出し自体を無効化する。
+
 関数一覧：
 ──────────────────────────────────────
+_group_check_state                        ：　[モジュール関数] 操作できる行のチェック状態の
+                                             並びから見出しの3状態を決める（QApplication不要）
 AdjacentLoadDialog._on_search             ：　検知距離でfind_adjacentを実行し一覧を作り直す
 AdjacentLoadDialog._on_distance_changed   ：　検知距離が変わったら一覧を捨ててApplyを無効に戻す
 AdjacentLoadDialog._build_rows            ：　検索結果から一覧の行（チェックボックス）を組み立てる
+AdjacentLoadDialog._make_group_header     ：　グループ見出し（一括選択チェックボックス付き）を作る
 AdjacentLoadDialog._make_row              ：　1行分のウィジェット（チェック・色・名前・点数・距離）を作る
+AdjacentLoadDialog._checkboxes_of         ：　グループ名から行のチェックボックス辞書を引く
+AdjacentLoadDialog._on_group_header_clicked：　見出しのチェックボックス押下時の一括選択/解除
+AdjacentLoadDialog._on_row_toggled        ：　行のチェック変化後の後始末（メモリ見積もり＋見出し同期）
+AdjacentLoadDialog._sync_group_headers    ：　見出しのチェックボックスを行の実態に合わせて同期する
 AdjacentLoadDialog._update_memory_estimate：　選択中のソース・個体の追加メモリ見積もりを更新する
 AdjacentLoadDialog.selected_source_ids    ：　チェックされているソースidの一覧を返す
 AdjacentLoadDialog.selected_tree_ids      ：　チェックされている個体idの一覧を返す
@@ -31,6 +45,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QWidget, QCheckBox,
@@ -50,6 +65,28 @@ from ui.right_panel import _section_label
 _MEMORY_WARN_BYTES = 2 * 1024 ** 3  # 2 GBを超えたら赤字（ブロックはしない、計画§3.2）
 
 
+def _group_check_state(flags: list[bool]) -> Qt.CheckState:
+    """グループ見出しのチェックボックスの3状態を、そのグループの
+    **操作できる行**のチェック状態の並びから決める
+    （docs/adjacent_select_header_plan.md §4.2）。
+
+    `flags` は「ロード済みでない＝チェックを変えられる行」のチェック状態だけを
+    並べたもの。ロード済みの行は数に入れない（同§6）。空（全部ロード済み、または
+    そのグループの行が無い）なら Unchecked を返し、呼び出し側でチェックボックスごと
+    無効にする（同§3.6）。
+
+    `QApplication` を立てずに呼べるので tests/ で検証できる
+    （tests/test_action_delegate.py と同じ立ち位置）。
+    """
+    if not flags:
+        return Qt.Unchecked
+    if all(flags):
+        return Qt.Checked
+    if any(flags):
+        return Qt.PartiallyChecked
+    return Qt.Unchecked
+
+
 class AdjacentLoadDialog(QDialog):
 
     def __init__(self, parent, store: TreeStore, kind: str, ident: int, distance: float):
@@ -63,6 +100,8 @@ class AdjacentLoadDialog(QDialog):
 
         self._source_checkboxes: dict[int, QCheckBox] = {}
         self._tree_checkboxes: dict[int, QCheckBox] = {}
+        self._group_checkboxes: dict[str, QCheckBox] = {}   # "source" / "tree" → 見出しの一括チェック
+        self._suppress_row_sync = False                      # 見出しからの一括操作中（§3.2）
 
         layout = QVBoxLayout(self)
 
@@ -89,16 +128,6 @@ class AdjacentLoadDialog(QDialog):
         search_row.addStretch()
         layout.addLayout(search_row)
         layout.addWidget(_make_separator())
-
-        select_buttons = QHBoxLayout()
-        btn_all = QPushButton("全選択")
-        btn_none = QPushButton("全解除")
-        btn_all.clicked.connect(lambda: self._set_all_checked(True))
-        btn_none.clicked.connect(lambda: self._set_all_checked(False))
-        select_buttons.addWidget(btn_all)
-        select_buttons.addWidget(btn_none)
-        select_buttons.addStretch()
-        layout.addLayout(select_buttons)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -136,6 +165,10 @@ class AdjacentLoadDialog(QDialog):
                 w.deleteLater()
         self._source_checkboxes = {}
         self._tree_checkboxes = {}
+        # 見出しのQCheckBoxは_section_labelコンテナの子として上のdeleteLaterで
+        # 一緒に消える。ここで空に戻し忘れると、次の_sync_group_headersが削除済みの
+        # C++オブジェクトを触ってRuntimeErrorになる（§3.3）
+        self._group_checkboxes = {}
 
     def _show_placeholder(self, text: str):
         self._clear_list()
@@ -167,14 +200,15 @@ class AdjacentLoadDialog(QDialog):
         trees = [it for it in items if it.kind == "tree"]
 
         if sources:
-            self._list_layout.addWidget(_section_label(f"Source ({len(sources)})"))
+            self._list_layout.addWidget(self._make_group_header("source", f"Source ({len(sources)})"))
             for it in sources:
                 self._list_layout.addWidget(self._make_row(it))
         if trees:
-            self._list_layout.addWidget(_section_label(f"Tree ({len(trees)})"))
+            self._list_layout.addWidget(self._make_group_header("tree", f"Tree ({len(trees)})"))
             for it in trees:
                 self._list_layout.addWidget(self._make_row(it))
         self._list_layout.addStretch()
+        self._sync_group_headers()     # 行が全部そろってから見出しの3状態を決める（§4.4）
         self._update_memory_estimate()
 
     def _make_row(self, item: AdjacentItem) -> QWidget:
@@ -195,7 +229,7 @@ class AdjacentLoadDialog(QDialog):
         checkbox = QCheckBox()
         checkbox.setEnabled(not loaded)
         checkbox.setChecked(not loaded)
-        checkbox.toggled.connect(self._update_memory_estimate)
+        checkbox.toggled.connect(self._on_row_toggled)
         h.addWidget(checkbox)
         if is_source:
             self._source_checkboxes[item.ident] = checkbox
@@ -231,10 +265,66 @@ class AdjacentLoadDialog(QDialog):
 
         return row
 
-    def _set_all_checked(self, checked: bool):
-        for checkbox in list(self._source_checkboxes.values()) + list(self._tree_checkboxes.values()):
-            if checkbox.isEnabled():
-                checkbox.setChecked(checked)
+    def _make_group_header(self, kind: str, text: str) -> QWidget:
+        """グループ見出し（`Source (3)` / `Tree (12)`）。左端に一括選択のチェックボックスを
+        置く（§4.1）。`_section_label` の `leading` として渡すので、下の行のチェックボックスと
+        左端がそろう（§3.4）。"""
+        checkbox = QCheckBox()
+        checkbox.setTristate(True)   # 一部選択を■で表す。巡回は_on_group_header_clickedが潰す（§3.1）
+        checkbox.setToolTip("このグループをまとめて選択 / 解除")
+        # `clicked`は人の操作のときだけ出る。プログラムの`setCheckState`では出ないので、
+        # `_sync_group_headers`からここへ戻る再入は起きない（§3.1）
+        checkbox.clicked.connect(lambda _checked=False, k=kind: self._on_group_header_clicked(k))
+        self._group_checkboxes[kind] = checkbox
+        return _section_label(text, leading=checkbox)
+
+    def _checkboxes_of(self, kind: str) -> dict[int, QCheckBox]:
+        """グループ名から行のチェックボックスの辞書を引く（`AdjacentItem.kind` と同じ文字列）。"""
+        return self._source_checkboxes if kind == "source" else self._tree_checkboxes
+
+    def _on_group_header_clicked(self, kind: str):
+        """見出しのチェックボックスが押されたときの一括操作。
+
+        「そのグループの**操作できる行**が全部チェック済みなら全解除、そうでなければ全選択」。
+        ■（一部選択）からは全選択に倒す。Qt既定の3状態巡回は使わず、押されたあとの状態は
+        最後の `_sync_group_headers` が必ず上書きする（§3.1）。
+        ロード済み（無効）の行は触らない（旧 `_set_all_checked` から引き継ぐ配慮、§2.1）。
+        """
+        boxes = [cb for cb in self._checkboxes_of(kind).values() if cb.isEnabled()]
+        if not boxes:
+            self._sync_group_headers()   # 押せないはずの見出し（§3.6）。念のため状態を戻す
+            return
+        target = not all(cb.isChecked() for cb in boxes)
+
+        self._suppress_row_sync = True   # ループ中は行ごとの集計を止める（§3.2）
+        try:
+            for cb in boxes:
+                cb.setChecked(target)
+        finally:
+            self._suppress_row_sync = False
+
+        self._update_memory_estimate()
+        self._sync_group_headers()
+
+    def _on_row_toggled(self, _checked: bool):
+        """行のチェックが変わったときの後始末（メモリ見積もり＋見出しの3状態）。
+        見出しからの一括操作中は抑止し、ループのあとに1回だけやり直す（§3.2）。"""
+        if self._suppress_row_sync:
+            return
+        self._update_memory_estimate()
+        self._sync_group_headers()
+
+    def _sync_group_headers(self):
+        """見出しのチェックボックスを、そのグループの行の実態に合わせる。
+
+        `setCheckState` は `clicked` を出さないので、ここから `_on_group_header_clicked` へ
+        戻ることはない（§3.1）。操作できる行が1つも無いグループ（全部ロード済み）は
+        チェックボックス自体を無効にする（§3.6）。
+        """
+        for kind, header in self._group_checkboxes.items():
+            flags = [cb.isChecked() for cb in self._checkboxes_of(kind).values() if cb.isEnabled()]
+            header.setEnabled(bool(flags))
+            header.setCheckState(_group_check_state(flags))
 
     def _update_memory_estimate(self, *_args):
         total_bytes = 0

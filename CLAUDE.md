@@ -267,7 +267,10 @@ ui/
                `_section_label` (the plain banner used before プロジェクト's folder rewrite) has no
                callers left inside `right_panel.py` itself, but stays defined here because
                `ui/adjacent_load_dialog.py` and `ui/export_dialog.py` still import it — do not
-               delete it.
+               delete it. It takes an optional `leading` widget placed before the icon/text with
+               the left margin zeroed, used by `ui/adjacent_load_dialog.py`'s group-header
+               checkbox to line up with the row checkboxes below it
+               (docs/adjacent_select_header_plan.md §3.4).
              Highlight signals (`sig_source_highlighted` / `sig_tree_highlighted`) carry
              `int | None` directly (`pyqtSignal(object)`) rather than the old `id>=1 / -1`
              sentinel, so `MistApp` no longer needs its own `sid >= 1` decode (docs
@@ -385,6 +388,18 @@ ui/
              bottom row shows a live memory estimate (28 B/pt unclassified, 30 B/pt individual,
              matching TreeStore's pool dtypes, now imported from core.object_table) that turns
              red above 2 GB without blocking.
+             Bulk selection is a group-header checkbox per Source/Tree section (no more
+             全選択/全解除 buttons, docs/adjacent_select_header_plan.md) — it's built by
+             `_make_group_header`, which passes a `QCheckBox` as `_section_label`'s `leading`
+             argument so it lines up with the row checkboxes below it. The header is tri-state
+             (☑/■/☐, `_group_check_state`, a QApplication-free module function covered by
+             tests/test_adjacent_group_check.py) and clicking it (`clicked`, not
+             `stateChanged`/`toggled`, so a programmatic `setCheckState` from
+             `_sync_group_headers` never re-enters the handler) is always a 2-way toggle over
+             that group's *enabled* rows only — select-all if any is unchecked, else
+             clear-all — never left sitting on ■. Already-loaded rows are excluded from both
+             the toggle and the tri-state count; a group with no enabled row disables its
+             header checkbox entirely instead of leaving a dead ☑/☐.
              Returns (source_ids, tree_ids, distance) or None if cancelled.
   advance_table_dialog.py - AdvanceTableDialog: modal dialog (shown from the project panel
              header's Advance button (the `ti-table.svg` icon), docs/advance_table_plan.md) listing every source/
