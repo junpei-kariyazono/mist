@@ -58,12 +58,15 @@ LoadedTreeView._restore_selection  ：　refresh()前に控えた選択をモデ
 LoadedTreeView._all_rows_visible   ：　いま並んでいる行が全て表示中か（記憶変数を持たず毎回モデルから
                                       数える、docs/unload_visibility_reset_plan.md §4）
 LoadedTreeView._update_header_eye_icon：　列1（eye）のヘッダーアイコンを`_all_rows_visible()`に合わせて描き直す
+LoadedTreeView._apply_sort_indicator：　ソートの矢印をName/値のうち`_sort_field`の列へ置き直す
+                                      （Qtがクリックした列へ勝手に移すのを戻す）
 LoadedTreeView.mousePressEvent     ：　フォルダ開閉→トグル列→選択解除→標準選択、の順で判定する
 LoadedTreeView._handle_toggle_click：　lock/eye/色見本クリックの処理（選択は動かさない）
 LoadedTreeView._on_selection_changed：　選択変更→sig_source_highlighted/sig_tree_highlighted
 LoadedTreeView._on_expanded        ：　フォルダの展開シグナル→三角の更新＋状態の記憶
 LoadedTreeView._on_collapsed       ：　フォルダの折り畳みシグナル→三角の更新＋状態の記憶
-LoadedTreeView._on_header_clicked  ：　列1＝全表示トグル、列3/4＝ソートfield/向きの切り替え
+LoadedTreeView._on_header_clicked  ：　列1＝全表示トグル、列3/4＝ソートfield/向きの切り替え。
+                                      それ以外の列では矢印を元へ戻すだけ
 LoadedTreeView._on_context_menu    ：　行の右クリック。選択は動かさずsig_context_menu_requestedを出す
 LoadedTreeView._on_item_changed    ：　個体名セルの編集確定。作り直し中は無視する（_building）
 
@@ -105,6 +108,7 @@ _ITEM_INDENT = 14          # 子行の字下げ（旧 right_panel._ITEM_INDENT �
 _TOGGLE_COL_WIDTH = 22
 COL_LOCK, COL_EYE, COL_SWATCH, COL_NAME, COL_METRIC = range(5)
 _TOGGLE_COLS = (COL_LOCK, COL_EYE, COL_SWATCH)
+_SORTABLE_COLS = (COL_NAME, COL_METRIC)   # 並べ替えできる列＝ソート矢印を出してよい列
 
 _ROLE_KIND = Qt.UserRole + 1      # "source" / "tree" / _KIND_FOLDER
 _ROLE_IDENT = Qt.UserRole + 2
@@ -416,9 +420,7 @@ class LoadedTreeView(QTreeView):
             self.setExpanded(src_folder.index(), self._source_expanded)
             self.setExpanded(tree_folder.index(), self._tree_expanded)
 
-            self.header().setSortIndicator(
-                COL_NAME if self._sort_field == "name" else COL_METRIC,
-                Qt.AscendingOrder if self._sort_ascending else Qt.DescendingOrder)
+            self._apply_sort_indicator()
 
             self._restore_selection(sel)
             self.resizeColumnToContents(COL_METRIC)
@@ -557,6 +559,19 @@ class LoadedTreeView(QTreeView):
         if item is not None:
             item.setIcon(self._icon_eye_on if self._all_rows_visible() else self._icon_eye_off)
 
+    def _apply_sort_indicator(self):
+        """ソートの矢印を`_sort_field`/`_sort_ascending`どおりの列へ置き直す。
+
+        `QHeaderView`は**クリックされたセクションへ矢印を自分で移してから**
+        `sectionClicked`を出す（Qt5 `QHeaderViewPrivate::flipSortIndicator`）。
+        lock/eye/色見本の3列は並べ替えの対象ではないので、`_on_header_clicked`の
+        冒頭でこれを呼んで戻す（docs/loaded_panel_sort_column_plan.md §1.1）。
+        `setSortIndicator`はC++側で仮想関数ではなく、継承して上書きしても
+        この内部呼び出しは捕まえられない（同 §2.4）。"""
+        self.header().setSortIndicator(
+            COL_NAME if self._sort_field == "name" else COL_METRIC,
+            Qt.AscendingOrder if self._sort_ascending else Qt.DescendingOrder)
+
     def set_all_visible(self, visible: bool):
         """全行のeye列をまとめて書き換える（**モデルは作り直さない**）。
 
@@ -660,6 +675,13 @@ class LoadedTreeView(QTreeView):
             self._tree_expanded = expanded
 
     def _on_header_clicked(self, col: int):
+        """列1＝全表示トグル、列3/4＝ソートfield/向きの切り替え。
+
+        ソート対象外の列（lock/eye/色見本）では、Qtがこのスロットを呼ぶ前に
+        矢印をその列へ移してしまっているので、まず元の列へ戻す
+        （docs/loaded_panel_sort_column_plan.md §1）。"""
+        if col not in _SORTABLE_COLS:
+            self._apply_sort_indicator()
         if col == COL_EYE:
             visible = not self._all_rows_visible()
             self.set_all_visible(visible)      # 先に自分の行を直す（行ごとのeyeと同じ順序）

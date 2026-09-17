@@ -337,7 +337,14 @@ ui/
              `super()`) → everything else (`super()`, i.e. normal Qt selection) — getting the
              folder check ahead of the column check matters because a spanned folder row's
              `indexAt` always reports column 0, which would otherwise be misread as the lock
-             column. `_FolderCountDelegate` is the only delegate (paints the folder's row count
+             column. The header's sort indicator is pinned to the two sortable columns (Name /
+             value): `QHeaderView` moves it to whichever section was clicked *before* emitting
+             `sectionClicked` (Qt's `flipSortIndicator`, and `setSortIndicator` is non-virtual so
+             subclassing can't intercept it), so `_on_header_clicked` calls
+             `_apply_sort_indicator()` first for any non-sortable column — otherwise clicking the
+             header's eye (全表示) leaves a sort arrow sitting on top of the eye icon, plainly
+             visible once the icon dims to `#444` (docs/loaded_panel_sort_column_plan.md).
+             `_FolderCountDelegate` is the only delegate (paints the folder's row count
              past `super().paint()`, since a spanned row can't show a second column). No
              `ProjectTreeView`/`LoadedTreeView` shared base class exists — the two views differ in
              column count/roles, what selection means, whether right-click selects, and whether a
