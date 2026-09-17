@@ -25,6 +25,11 @@
 | 新しいシグナル | `sig_unload_all_requested` の **1 本だけ**。行のアンロードは既存の `sig_source_load_requested` / `sig_tree_load_requested` に `load=False` を流す |
 | カメラ | 全解除しても**動かさない**（`_after_load_change` の既存規則のまま。§4.4） |
 
+追記：アンロードの入口に「ロード済みAdvanceテーブル（`ui/loaded_table_dialog.py`）の
+`操作` 列のアンロードボタン」が増えた。実処理はここに書いた既存の
+`_on_source_load_requested`/`_on_tree_load_requested` にそのまま乗る
+（docs/loaded_advance_unload_button_plan.md §4.4/§4.5）。
+
 ---
 
 ## 2. 前提の確認（コードを読んで分かったこと）

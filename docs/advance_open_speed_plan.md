@@ -843,3 +843,40 @@ set MIST_PROFILE_ADVANCE=1
 > 6. 最後に、変更したファイルの一覧・§9 の before/after の実測値・§11 の手動確認のうち
 >    **コードだけでは確かめられない項目の番号**（1・3〜17・20〜22 など）を挙げてください。
 >    **コミットはしないこと**（人間が行う）。
+
+---
+
+## 追記：ロード済みAdvanceとの共有に向けたボタン数の一般化（docs/loaded_advance_unload_button_plan.md）
+
+`docs/loaded_advance_unload_button_plan.md` で「ロード済み」Advance（`ui/loaded_table_dialog.py`）
+にもアンロード1ボタンの `操作` 列を足すことになり、`_ActionDelegate` を**ボタン2つ固定**から
+**ボタン数可変**へ一般化して両ダイアログで共有した。
+
+- ボタン1つぶんの仕様（アイコン・ツールチップ・`on_click`）を `_ActionSpec`（frozen
+  dataclass）にまとめ、`_ActionDelegate.__init__` は `(table, actions: list[_ActionSpec])`
+  を取るようになった（旧 `(table, on_load, on_adjacent)` から変更）。`_button_rects` は
+  `self._actions` の長さを見る必要があるため `staticmethod` から通常のインスタンス
+  メソッドに変わった。`sizeHint` の幅の式を
+  `_BTN_PAD*2 + _BTN_W*n + _BTN_GAP*(n-1)`（`n = len(self._actions)`）に一般化した —
+  **`n=2` で旧来の固定値 54px と完全に一致することをオフスクリーンで実測済み**（後述）。
+- アイコンキャッシュは `AdvanceTableDialog._action_icons()`（クラス変数キャッシュ、
+  ダイアログクラス名に依存）からモジュール関数 `_action_icon(filename)`（モジュール
+  レベルの辞書キャッシュ）に移した。これでデリゲートがどのダイアログクラスにも依存せず、
+  `ui/loaded_table_dialog.py` からもそのまま呼べる。
+- `_clear_hover` は外部（`ui/loaded_table_dialog.py` の `_remove_row`）から呼ぶ必要が
+  あるため、先頭の `_` を外して `clear_hover` に改名した（`_ActionDelegate` 内2箇所の
+  呼び出し元も合わせて変更、ロード済み側は行削除のたびに呼ぶ）。
+- プロジェクト側 `AdvanceTableDialog` の見た目・挙動は変えていない —
+  `_make_action_delegate(table)` が2ボタン（ロード/アンロード・隣接...）ぶんの
+  `_ActionSpec` をその場で組んで渡すだけで、`_on_load_clicked`/`_on_adjacent_clicked`/
+  `_refresh_states` は無変更。
+
+`QT_QPA_PLATFORM=offscreen` での実測（`docs/loaded_advance_unload_button_plan.md` §3.4・§8）：
+
+| ボタン数 | `sizeHint().width()` |
+|---|---|
+| 2（プロジェクト側、現行と同じ値） | 54（旧来の固定値と一致） |
+| 1（ロード済み側、今回追加） | 28 |
+
+行の高さは `resizeRowsToContents()`（ロード済み側は `_freeze_row_height` を使わない）
+のままで `_BTN_H + 6`（24px）を満たし25pxになることも確認済み。

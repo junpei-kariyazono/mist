@@ -507,7 +507,16 @@ ui/
              2000 → ~1.5s), since `main.py`'s app-wide `QPushButton` stylesheet rule gets
              resolved for every one of them; a delegate only paints visible rows, so
              construction no longer scales with row count (docs/advance_open_speed_plan.md).
-             The cell carries no widget at all — `_IdentItem` (a plain `QTableWidgetItem`
+             `_ActionDelegate` takes its button list as `list[_ActionSpec]` (icon/tooltip/
+             on_click, each a function of the cell's `QModelIndex` so it can vary with the
+             row's state) rather than a hardcoded pair, and its icons come from the module
+             function `_action_icon(filename)` (a plain dict cache, not a per-dialog-class
+             cache) — both changes exist so `ui/loaded_table_dialog.py`'s 1-button unload
+             column can share this exact delegate instead of re-implementing hover/press/
+             tooltip hit-testing (docs/loaded_advance_unload_button_plan.md §4.1). This
+             dialog's own `_make_action_delegate` builds the 2-button (load/unload, adjacent)
+             spec list unchanged in appearance/behavior. The cell carries no widget at all —
+             `_IdentItem` (a plain `QTableWidgetItem`
              subclass) holds `(kind, ident)` in `_IDENT_ROLE = Qt.UserRole + 2` and the
              loaded flag in `_LOADED_ROLE = Qt.UserRole + 3`, so identity is bound to the
              item (moves with it on sort) rather than to a per-row closure. Because the
@@ -566,16 +575,37 @@ ui/
              `LoadedRow` lists and a copy of the visibility dicts — `MistApp.
              _on_loaded_advance_requested` builds them inside a `_show_busy("集計中...")` since
              measuring several loaded pools' min/max can approach a second. Columns are
-             `["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y"]` — narrower than
-             `advance_table_dialog.py`'s, since loading/unloading/locking/color are out of
-             scope here (§5 of the plan); `_NumItem`/`_TABLE_STYLE` are imported from
-             `ui.advance_table_dialog`, not redefined. The only row action is an
-             `ui.widgets._EyeToggle` cell (closures bound by `source_id`/`tree_id`, not row
-             index, since sorting moves rows). Toggling it never flips visibility itself — it
-             emits `sig_visibility_requested(kind, ident, visible)`, which `MistApp.
-             _on_object_visibility_requested` routes to the existing `_on_source_visibility`/
-             `_on_tree_visibility` (left unmodified) and then, unlike those handlers' own
-             callers, rebuilds the right panel so its eye toggles stay in sync with the table.
+             `["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "距離(m)", "操作"]` —
+             narrower than `advance_table_dialog.py`'s (still no locking/color here), except
+             for the trailing `操作` column added in docs/loaded_advance_unload_button_plan.md;
+             `_NumItem`/`_TABLE_STYLE`/`_ActionDelegate`/`_ActionSpec`/`_IdentItem`/
+             `_action_icon` are all imported from `ui.advance_table_dialog`, not redefined —
+             the `操作` column's single アンロード button reuses the exact delegate the
+             project-side Advance table's 2-button column uses, just with a 1-item
+             `list[_ActionSpec]`. Row actions are the `ui.widgets._EyeToggle` cell (closures
+             bound by `source_id`/`tree_id`, not row index, since sorting moves rows) and
+             that `操作` column's アンロードボタン. Eye toggling never flips visibility
+             itself — it emits `sig_visibility_requested(kind, ident, visible)`, which
+             `MistApp._on_object_visibility_requested` routes to the existing
+             `_on_source_visibility`/`_on_tree_visibility` (left unmodified) and then, unlike
+             those handlers' own callers, rebuilds the right panel so its eye toggles stay in
+             sync with the table. Unlike the eye, the unload button's outcome (did the object
+             actually unload) can't be discovered by the caller after the fact without a
+             second store query, so it's wired through a **constructor-required callback**
+             `unload_fn(kind, ident) -> bool` (`MistApp._on_loaded_unload_requested`) rather
+             than a signal — the same reasoning as `distance_fn` below. `_on_unload_clicked`
+             only removes the row (`_remove_row`, keyed by the `Name` cell's `Qt.UserRole`,
+             never row index) when `unload_fn` returns `True`; a dirty individual's rejected
+             unload leaves the row in place with no dialog-side error handling (`main.py`'s
+             existing warning dialog already fired). Removing a row also invalidates any C2C
+             result (`_clear_c2c`, mirroring `MistApp._invalidate_c2c`'s "pool changed ⇒ drop
+             the distance" rule) and rebuilds the C2C target combo (`_rebuild_c2c_combo`,
+             shared by the initial `_make_c2c_bar` build and every post-unload rebuild so the
+             "disable below 2 loaded objects" rule lives in one place). The constructor's
+             previously-local `tabs` is now `self._tabs` and tab labels are set via
+             `_update_tab_labels()` (called on init and after every row removal) since the
+             row count they display now changes during the dialog's lifetime — this dialog
+             never auto-closes at 0 rows (docs/loaded_advance_unload_button_plan.md §1/§6).
              Columns actually carry a trailing `距離(m)` (`_COLUMNS`/`_DIST_COL`) for C2C
              (cloud-to-cloud shortest distance, docs/c2c_distance_plan.md) — a bar between the
              tabs and the summary label (built by `_make_c2c_bar`, shown only when the

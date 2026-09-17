@@ -62,6 +62,9 @@ MistApp._on_object_load_requested：　(kind, ident) をソース／個体のロ
                           （Advanceテーブルからのロード要求、docs/advance_table_plan.md §4.5）
 MistApp._on_loaded_advance_requested：　ロード済みAdvanceテーブルを開く
                           （docs/loaded_advance_table_plan.md）
+MistApp._on_loaded_unload_requested：　ロード済みAdvanceテーブルの操作列のアンロードボタンから呼ばれる。
+                          `_on_object_load_requested`に委ね、降りたかどうかを返す
+                          （docs/loaded_advance_unload_button_plan.md §4.5）
 MistApp._on_object_visibility_requested：　(kind, ident) を表示切替へ振り分けパネルも同期
                           （ロード済みAdvanceテーブルからの表示切替要求、同 §4.4）
 MistApp._compute_c2c_distances：　ロード済みAdvanceテーブルのC2C（点群間距離）を計算。
@@ -1103,6 +1106,24 @@ class MistApp(QMainWindow):
         else:
             self._on_tree_load_requested(ident, load)
 
+    def _on_loaded_unload_requested(self, kind: str, ident: int) -> bool:
+        """ロード済みAdvanceテーブルの操作列のアンロードボタンから呼ばれる
+        （docs/loaded_advance_unload_button_plan.md §4.5）。
+
+        シグナルではなくコールバックなのは、**降りたかどうかを返す必要がある**ため
+        （未保存の個体は `TreeStore` に拒否されるので、押しても降りないことがある。
+        `_compute_c2c_distances` が返り値のためにコールバックなのと同じ事情）。
+
+        実処理は既存の `_on_object_load_requested` に丸ごと委ねる ―
+        busy ダイアログ・未保存個体の警告・`_after_load_change`
+        （選択破棄・C2C破棄・両パネル再構築・再描画・タイトル更新）・
+        ステータス表示はすべてその先で起きる。直結の同期呼び出しなので、
+        戻った時点で `store` は最終状態になっている。
+        """
+        self._on_object_load_requested(kind, ident, False)
+        return not (self.store.is_source_loaded(ident) if kind == "source"
+                    else self.store.is_tree_loaded(ident))
+
     def _on_loaded_advance_requested(self):
         """ロード済みパネル見出しの「Advance」から呼ばれる
         （docs/loaded_advance_table_plan.md §4.4）。
@@ -1124,6 +1145,7 @@ class MistApp(QMainWindow):
         dlg = LoadedTableDialog(self, source_rows, tree_rows,
                                  self.store.view_state["source_visible"],
                                  self.store.view_state["tree_visible"],
+                                 self._on_loaded_unload_requested,
                                  distance_fn=self._compute_c2c_distances)
         dlg.sig_visibility_requested.connect(self._on_object_visibility_requested)
         dlg.exec_()
