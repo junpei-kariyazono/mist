@@ -1174,9 +1174,10 @@ class MistApp(QMainWindow):
     def _on_object_visibility_requested(self, kind: str, ident: int, visible: bool):
         """(kind, ident) を既存の表示切替ハンドラへ振り分け、パネルのeyeも合わせる。
 
-        パネル自身のeyeから来る経路（_on_source_visibility）はパネルを作り直さないが、
-        テーブルから来た場合はパネルの行のeyeが古いままになるため、ここだけ再構築する
-        （ヘッダの全表示eyeと同じ事情、docs/loaded_advance_table_plan.md §2.2）。
+        パネル自身のeyeから来る経路（_on_source_visibility / _on_all_visible）はパネルを
+        作り直さないが、テーブルから来た場合はパネルの行のeyeが古いままになるため、
+        ここだけ再構築する（docs/loaded_advance_table_plan.md §2.2。モーダルの裏なので
+        作り直しのチラつきは見えない、docs/loaded_all_eye_refresh_plan.md §10）。
         """
         if kind == "source":
             self._on_source_visibility(ident, visible)
@@ -1227,15 +1228,18 @@ class MistApp(QMainWindow):
 
         対象は**ロード済みプールだけ**。eyeが効くのはロード済みプールに限られるうえ、
         未ロードのidへ書くとアンロード時にpopしたフラグが復活してしまう
-        （docs/unload_visibility_reset_plan.md §2.3）。"""
+        （docs/unload_visibility_reset_plan.md §2.3）。
+
+        **パネルは作り直さない**。行のeyeは`LoadedTreeView.set_all_visible`が
+        シグナルを出す前に書き換えており、行ごとのeye（_on_source_visibility）と
+        同じ経路になっている（docs/loaded_all_eye_refresh_plan.md §1.1）。
+        """
         for source_id in self.store.loaded_sources:
             self.store.set_source_visible(source_id, visible)
         for tree_id in self.store.loaded_trees:
             self.store.set_tree_visible(tree_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self._refresh_source_panel()
-        self._refresh_tree_panel()
         self._redraw()
 
     def _loaded_distances(self, kind: str) -> tuple[dict[int, float | None] | None, int | None]:

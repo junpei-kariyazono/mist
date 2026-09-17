@@ -233,7 +233,13 @@ ui/
                the swatch cell's `visualRect(index)` instead of a whole owning widget
                (docs/loaded_panel_treeview_plan.md §4.5) — color changes *do* trigger
                `MistApp._refresh_source_panel`/`_refresh_tree_panel`, so the swatch icon is
-               refreshed the ordinary way. Folder rows (`Source`/`Tree`, same `▾`/`▸`-prefixed-text
+               refreshed the ordinary way. `LoadedTreeView.refresh()` rebuilds the whole model, so
+               it is for *content* changes (rows, names, colors, metric, sort order) — never for
+               toggling eye/lock state, which is always written in place
+               (docs/loaded_all_eye_refresh_plan.md §1.1); its body also runs wrapped in
+               `setUpdatesEnabled(False)`/`True` so a mid-rebuild frame (column widths briefly
+               reset when `model.clear()` drops the scrollbar) is never painted
+               (docs/loaded_all_eye_refresh_plan.md §1.3). Folder rows (`Source`/`Tree`, same `▾`/`▸`-prefixed-text
                trick as プロジェクト) use `setFirstColumnSpanned` to draw across the full row width
                (column 0 alone is only the 22px lock column and would clip the folder label), which
                means `indexAt` on a folder row always reports column 0 — `mousePressEvent` checks
@@ -242,7 +248,10 @@ ui/
                folder's row count (spanned rows can't show a second column) is drawn by a 20-line
                `_FolderCountDelegate` that paints past `super().paint()` at the row's right edge.
                The header's eye icon (column 1) toggles `sig_all_visible(bool)` on
-               `sectionClicked`; columns 3/4 (Name/value) still sort via the standard
+               `sectionClicked` — like a single row's own eye, it updates every row's eye column
+               in place via `LoadedTreeView.set_all_visible()` before emitting, never through
+               `refresh()` (docs/loaded_all_eye_refresh_plan.md §1.1). Columns 3/4 (Name/value)
+               still sort via the standard
                `setSortIndicator`, using the same `core.panel_metrics.sorted_ids` helper
                プロジェクト uses. The `⇅`-selected metric and its candidate list
                (`core.panel_metrics.loaded_metrics`, growing a `距離` candidate after a C2C
@@ -1094,8 +1103,13 @@ from polygon selection:
   `MistApp._on_all_visible`, which calls `TreeStore.set_source_visible`/`set_tree_visible` for
   every **loaded** source/individual — `meta.sources`/`meta.trees` would also write unloaded ids,
   and since `unload_*` pops those flags on unload, writing them there would make a popped key
-  reappear while still unloaded (docs/unload_visibility_reset_plan.md §2.3) — and then refreshes
-  both panels before redrawing exactly once. It does not call `_refresh_view_bounds` — the
+  reappear while still unloaded (docs/unload_visibility_reset_plan.md §2.3) — and then redraws
+  exactly once — it does **not** rebuild either panel. The row eye icons are updated in place by
+  `LoadedTreeView.set_all_visible()` before the signal is emitted, exactly like a single row's own
+  eye toggle — going through `refresh()` would tear the model down (`model.clear()` drops the
+  columns *and* the vertical scrollbar, so the `Stretch` Name column is briefly recomputed against
+  a ~14px wider viewport) and the column widths visibly jump for a frame
+  (docs/loaded_all_eye_refresh_plan.md §2.2). It does not call `_refresh_view_bounds` — the
   height-clip Z range is deliberately **not** recomputed on an eye toggle (docs §11.4). It does
   get re-measured the next time Edit is entered, though — `_on_height_edit_toggled(True)` always
   re-runs `visible_xyz_bounds()` from scratch (see "Height clip" below). `LoadedTreeView`'s header

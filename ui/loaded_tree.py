@@ -48,6 +48,7 @@ LoadedTreeView.metric_specs        ：　いまの⇅候補（`RightPanel`がメ
 LoadedTreeView.set_highlight       ：　外部（Identify）からの選択。シグナルは出さない
 LoadedTreeView.edit_tree_name      ：　指定した個体の名前セルの編集を開始する（右クリックメニュー用）
 LoadedTreeView.row_count           ：　Source＋Treeの行数（`RightPanel`のボタン有効化に使う）
+LoadedTreeView.set_all_visible     ：　全行のeye列をその場で書き換える（モデルは作り直さない）
 LoadedTreeView.refresh             ：　モデルを作り直す（展開状態・選択・スクロール位置を保ったまま）
 
 [内部処理]
@@ -284,6 +285,8 @@ class LoadedTreeView(QTreeView):
         self.refresh()
 
     def set_metric_key(self, key: str):
+        if key == self._metric_key:
+            return
         self._metric_key = key
         self.refresh()
 
@@ -293,7 +296,13 @@ class LoadedTreeView(QTreeView):
 
     def set_distance_available(self, available: bool):
         """C2Cの有無で⇅候補に「距離」を足す/外す。無くなったのに選択中ならProg.に戻す
-        （docs/c2c_panel_metric_plan.md、docs/loaded_panel_treeview_plan.md §4.4）。"""
+        （docs/c2c_panel_metric_plan.md、docs/loaded_panel_treeview_plan.md §4.4）。
+
+        値が変わらなければ何もしない（`main.py`がパネル更新のたびに無条件で呼ぶため、
+        そのままだと`refresh()`の完全な空振りになる、docs/loaded_all_eye_refresh_plan.md §3.4）。
+        """
+        if available == self._distance_available:
+            return
         self._distance_available = available
         if not available and self._metric_key == METRIC_DISTANCE:
             self._metric_key = METRIC_PROG
@@ -349,9 +358,14 @@ class LoadedTreeView(QTreeView):
     def refresh(self):
         """モデルを作り直す。展開状態・選択（＝ハイライト）・スクロール位置を保つ。
         `_syncing`で丸ごと挟むので、`model.clear()`や選択の復元が
-        `sig_*_highlighted`を誤って出すことはない（§4.7の6）。"""
+        `sig_*_highlighted`を誤って出すことはない（§4.7の6）。
+
+        作り直しの途中は列幅が既定値へ一度戻る（`model.clear()`で列ごと消えるため）ので、
+        全体を`setUpdatesEnabled(False)`で囲んで中間状態を描かせない
+        （docs/loaded_all_eye_refresh_plan.md §1.3）。"""
         self._building = True
         self._syncing = True
+        self.setUpdatesEnabled(False)
         try:
             model = self.model()
             scroll_val = self.verticalScrollBar().value()
@@ -414,6 +428,7 @@ class LoadedTreeView(QTreeView):
         finally:
             self._building = False
             self._syncing = False
+            self.setUpdatesEnabled(True)
 
     # ──────────────────────────────────────
     # 内部処理
@@ -542,6 +557,27 @@ class LoadedTreeView(QTreeView):
         if item is not None:
             item.setIcon(self._icon_eye_on if self._all_rows_visible() else self._icon_eye_off)
 
+    def set_all_visible(self, visible: bool):
+        """全行のeye列をまとめて書き換える（**モデルは作り直さない**）。
+
+        行ごとのeye（`_handle_toggle_click`のCOL_EYE分岐）をn行に広げただけのもの。
+        `refresh()`を通すと`model.clear()`のたびに列幅が動くため、表示切替では
+        作り直さない（docs/loaded_all_eye_refresh_plan.md §2.2）。
+
+        `_source_args`/`_tree_args`が抱えるvisible辞書は`TreeStore.view_state`の
+        実体そのものなので、ここで控えを直す必要はない（同 §1.2）。
+        """
+        model = self.model()
+        icon = self._icon_eye_on if visible else self._icon_eye_off
+        for items in (self._source_name_items, self._tree_name_items):
+            for name_item in items.values():
+                eye = model.itemFromIndex(name_item.index().siblingAtColumn(COL_EYE))
+                if eye is None:
+                    continue
+                eye.setData(visible, _ROLE_VISIBLE)
+                eye.setIcon(icon)
+        self._update_header_eye_icon()
+
     def mousePressEvent(self, event):
         """§4.2の5段階の順で判定する。フォルダ判定をトグル列の判定より先に行う
         （span中の`indexAt`は常に列0を返すため、§4.7の4）。"""
@@ -625,7 +661,9 @@ class LoadedTreeView(QTreeView):
 
     def _on_header_clicked(self, col: int):
         if col == COL_EYE:
-            self.sig_all_visible.emit(not self._all_rows_visible())
+            visible = not self._all_rows_visible()
+            self.set_all_visible(visible)      # 先に自分の行を直す（行ごとのeyeと同じ順序）
+            self.sig_all_visible.emit(visible)
             return
         if col == COL_NAME:
             field = "name"
