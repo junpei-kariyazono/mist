@@ -829,7 +829,11 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
   load/unload, because those change pool row numbering.
 - `TreeStore.view_state["source_visible"] / ["tree_visible"]: dict[int, bool]` — feed
   `visible_indices`, per pool. A source's flag only affects its unclassified pool; individuals
-  from that source are separate pools with their own flags.
+  from that source are separate pools with their own flags. Their keys live exactly as long as
+  the pool does: `load_*` **assigns** the defaults (`True` / `False`, not `setdefault`) and
+  `unload_*` pops them, so a pool that is unloaded and loaded again always comes back visible
+  and unlocked (docs/unload_visibility_reset_plan.md). Colors do **not** follow this rule — they
+  are keyed by catalog entry and survive an unload.
 - `TreeStore.view_state["height_range"]: tuple[float, float] | None` — feeds `visible_indices`,
   applied to both pools as an extra AND on Z. Not undoable.
 - `TreeStore.view_state["selectable_indices"]: dict[PoolKey, np.ndarray]` — **secondary output**
@@ -838,6 +842,8 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
 - `TreeStore.view_state["source_locked"] / ["tree_locked"]: dict[int, bool]` — feed
   `selectable_indices`. Locking leaves the points rendered but unselectable, and since "Hide" only
   ever subtracts selected rows, locking protects them from being hidden with no special-case code.
+  Same pool-length lifetime as `source_visible`/`tree_visible` above — an unload pops it, a reload
+  always comes back unlocked.
 - `TreeStore.unclassified_percent() -> dict[int, float]` — computed from
   `meta.sources[sid].n_points/n_assigned`, so it answers for **unloaded** sources too.
 - `TreeStore.project_bbox()` / `loaded_bbox()` — unions of the json-cached bboxes (no npy reads),
@@ -1061,6 +1067,8 @@ from polygon selection:
   recomputes `selectable_indices`). No redraw is needed since `visible_indices` is unchanged, and
   `main.py` doesn't rebuild the panel either — the toggled icon is the only visible feedback until
   some other change triggers a real `refresh()` (deliberate, docs/loaded_panel_folder_plan.md §4.3).
+  Both eye and lock are reset by an unload, same as `view_state["source_visible"]` above
+  (docs/unload_visibility_reset_plan.md).
 - Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
   so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
   (any manual swatch picks are lost). See "Project persistence" above.
@@ -1069,12 +1077,17 @@ from polygon selection:
   (docs/loaded_panel_folder_plan.md §4.7 — this replaced two separate per-section eyes so a click
   can't trigger two redraws). Clicking that header section emits `sig_all_visible(visible)` →
   `MistApp._on_all_visible`, which calls `TreeStore.set_source_visible`/`set_tree_visible` for
-  every id in `meta.sources`/`meta.trees` (loaded or not — harmless for unloaded ids since their
-  `view_state` entry isn't read until they're loaded) and then refreshes both panels before
-  redrawing exactly once. It does not call `_refresh_view_bounds` — the height-clip Z range is
-  deliberately **not** recomputed on an eye toggle (docs §11.4). It does get re-measured the next
-  time Edit is entered, though — `_on_height_edit_toggled(True)` always re-runs
-  `visible_xyz_bounds()` from scratch (see "Height clip" below).
+  every **loaded** source/individual — `meta.sources`/`meta.trees` would also write unloaded ids,
+  and since `unload_*` pops those flags on unload, writing them there would make a popped key
+  reappear while still unloaded (docs/unload_visibility_reset_plan.md §2.3) — and then refreshes
+  both panels before redrawing exactly once. It does not call `_refresh_view_bounds` — the
+  height-clip Z range is deliberately **not** recomputed on an eye toggle (docs §11.4). It does
+  get re-measured the next time Edit is entered, though — `_on_height_edit_toggled(True)` always
+  re-runs `visible_xyz_bounds()` from scratch (see "Height clip" below). `LoadedTreeView`'s header
+  eye icon carries no memory of its own — `_all_rows_visible()` derives the on/off state from the
+  currently listed rows' own eye flags on every redraw, so it can never drift from what the rows
+  actually show; clicking a header showing "off" while rows are in a mixed state always turns
+  everything **on** (docs/unload_visibility_reset_plan.md §4).
 
 ### Height clip
 

@@ -54,7 +54,9 @@ LoadedTreeView.refresh             ：　モデルを作り直す（展開状態
 LoadedTreeView._build_folder       ：　1フォルダ分（Source or Tree）のQStandardItemツリーを組む
 LoadedTreeView._swatch_icon        ：　色見本のQIcon（色ごとにキャッシュ）
 LoadedTreeView._restore_selection  ：　refresh()前に控えた選択をモデル作り直し後に復元する（_syncing）
-LoadedTreeView._update_header_eye_icon：　列1（eye）のヘッダーアイコンを全表示状態に合わせて描き直す
+LoadedTreeView._all_rows_visible   ：　いま並んでいる行が全て表示中か（記憶変数を持たず毎回モデルから
+                                      数える、docs/unload_visibility_reset_plan.md §4）
+LoadedTreeView._update_header_eye_icon：　列1（eye）のヘッダーアイコンを`_all_rows_visible()`に合わせて描き直す
 LoadedTreeView.mousePressEvent     ：　フォルダ開閉→トグル列→選択解除→標準選択、の順で判定する
 LoadedTreeView._handle_toggle_click：　lock/eye/色見本クリックの処理（選択は動かさない）
 LoadedTreeView._on_selection_changed：　選択変更→sig_source_highlighted/sig_tree_highlighted
@@ -194,7 +196,6 @@ class LoadedTreeView(QTreeView):
         self._sort_ascending: bool = True
         self._source_expanded: bool = True
         self._tree_expanded: bool = True
-        self._all_visible_state: bool = True
         self._building = False
         self._syncing = False     # True の間はsig_*_highlightedを出さない（§4.7の6）
 
@@ -361,10 +362,7 @@ class LoadedTreeView(QTreeView):
             spec = metric_spec(self.metric_specs, self._metric_key)
             model.setHorizontalHeaderLabels(["", "", "", "Name", spec.label])
             model.horizontalHeaderItem(COL_METRIC).setToolTip(spec.tooltip)
-            eye_header_item = QStandardItem()
-            eye_header_item.setIcon(self._icon_eye_on if self._all_visible_state
-                                     else self._icon_eye_off)
-            model.setHorizontalHeaderItem(COL_EYE, eye_header_item)
+            model.setHorizontalHeaderItem(COL_EYE, QStandardItem())
 
             header = self.header()
             header.setSectionResizeMode(COL_LOCK, QHeaderView.Fixed)
@@ -395,6 +393,7 @@ class LoadedTreeView(QTreeView):
                 self._tree_name_items)
             root.appendRow([src_folder] + src_blanks)
             root.appendRow([tree_folder] + tree_blanks)
+            self._update_header_eye_icon()   # 行がモデルに入ってからでないと数えられない
             self.setFirstColumnSpanned(0, QModelIndex(), True)   # フォルダ名クリップ対策（§1.3）
             self.setFirstColumnSpanned(1, QModelIndex(), True)
 
@@ -524,10 +523,24 @@ class LoadedTreeView(QTreeView):
             return None
         return (kind, item.data(_ROLE_IDENT))
 
+    def _all_rows_visible(self) -> bool:
+        """いま並んでいる行が全て表示中か。**行が0件ならTrue**（ロード済み0件＝起動直後の姿）。
+
+        記憶変数を持たず毎回モデルから数える（docs/unload_visibility_reset_plan.md §4）。
+        行数はロード済みの件数なので、数えるコストは無視できる。
+        """
+        model = self.model()
+        for items in (self._source_name_items, self._tree_name_items):
+            for name_item in items.values():
+                eye = model.itemFromIndex(name_item.index().siblingAtColumn(COL_EYE))
+                if eye is not None and not eye.data(_ROLE_VISIBLE):
+                    return False
+        return True
+
     def _update_header_eye_icon(self):
         item = self.model().horizontalHeaderItem(COL_EYE)
         if item is not None:
-            item.setIcon(self._icon_eye_on if self._all_visible_state else self._icon_eye_off)
+            item.setIcon(self._icon_eye_on if self._all_rows_visible() else self._icon_eye_off)
 
     def mousePressEvent(self, event):
         """§4.2の5段階の順で判定する。フォルダ判定をトグル列の判定より先に行う
@@ -571,6 +584,7 @@ class LoadedTreeView(QTreeView):
             visible = not item.data(_ROLE_VISIBLE)
             item.setData(visible, _ROLE_VISIBLE)
             item.setIcon(self._icon_eye_on if visible else self._icon_eye_off)
+            self._update_header_eye_icon()
             sig = self.sig_source_visibility if kind == "source" else self.sig_tree_visibility
             sig.emit(ident, visible)
         elif col == COL_SWATCH:
@@ -611,9 +625,7 @@ class LoadedTreeView(QTreeView):
 
     def _on_header_clicked(self, col: int):
         if col == COL_EYE:
-            self._all_visible_state = not self._all_visible_state
-            self._update_header_eye_icon()
-            self.sig_all_visible.emit(self._all_visible_state)
+            self.sig_all_visible.emit(not self._all_rows_visible())
             return
         if col == COL_NAME:
             field = "name"

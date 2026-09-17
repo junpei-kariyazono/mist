@@ -151,9 +151,71 @@ def test_unload_discards_pool(built_project):
     store.unload_source(1)
     assert store.loaded_sources == {}
     assert (POOL_SOURCE, 1) not in store.view_state["clip_mask"]
+    assert 1 not in store.view_state["source_visible"]
+    assert 1 not in store.view_state["source_locked"]
     store.unload_tree(1)
     assert store.loaded_trees == {}
     assert store.view_state["visible_indices"] == {}
+
+
+def test_unload_forgets_visibility_and_lock(built_project):
+    """アンロードでeye/lockを捨てる（docs/unload_visibility_reset_plan.md §1）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(1)
+    store.set_source_visible(1, False)
+    store.set_tree_locked(1, True)
+
+    store.unload_source(1)
+    store.unload_tree(1)
+    assert 1 not in store.view_state["source_visible"]
+    assert 1 not in store.view_state["source_locked"]
+    assert 1 not in store.view_state["tree_visible"]
+    assert 1 not in store.view_state["tree_locked"]
+
+
+def test_reload_after_unload_is_visible_again(built_project):
+    """報告された症状そのもの: 非表示のままアンロード→再ロードで表示に戻る。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.set_source_visible(1, False)
+    assert (POOL_SOURCE, 1) not in store.view_state["visible_indices"]
+
+    store.unload_source(1)
+    store.load_source(1)
+    assert store.view_state["source_visible"][1] is True
+    assert (POOL_SOURCE, 1) in store.view_state["visible_indices"]
+
+
+def test_reload_resets_lock_too(built_project):
+    """lockも同じ寿命（§1.1）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_tree(1)
+    store.set_tree_locked(1, True)
+    assert (POOL_TREE, 1) not in store.view_state["selectable_indices"]
+
+    store.unload_tree(1)
+    store.load_tree(1)
+    assert store.view_state["tree_locked"][1] is False
+    assert (POOL_TREE, 1) in store.view_state["selectable_indices"]
+
+
+def test_view_flags_exist_only_for_loaded_pools(built_project):
+    """不変条件: フラグ辞書のキー集合＝ロード済みプール（§1）。
+
+    ロードしていないソース・個体の行は作られない（`add_source` は色だけ配る、§1.2）。
+    """
+    store = TreeStore.open(built_project.folder)
+    assert store.view_state["source_visible"] == {}
+    assert store.view_state["tree_visible"] == {}
+    assert store.source_colors                      # 色は目録の全件ぶん配られている
+
+    store.load_source(1)
+    assert set(store.view_state["source_visible"]) == {1}
+    assert set(store.view_state["source_locked"]) == {1}
+
+    store.unload_source(1)
+    assert store.view_state["source_visible"] == {}
 
 
 # ──────────────────────────────────────

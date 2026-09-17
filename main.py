@@ -1223,10 +1223,14 @@ class MistApp(QMainWindow):
     def _on_all_visible(self, visible: bool):
         """ロード済みパネルの共通ヘッダーのeyeで、全ソース・全個体をまとめて表示/非表示にする
         （旧_on_source_all_visible/_on_tree_all_visibleを統合し、_redraw()を1回で済ませる、
-        docs/loaded_panel_folder_plan.md §4.7）。"""
-        for source_id in self.store.meta.sources:
+        docs/loaded_panel_folder_plan.md §4.7）。
+
+        対象は**ロード済みプールだけ**。eyeが効くのはロード済みプールに限られるうえ、
+        未ロードのidへ書くとアンロード時にpopしたフラグが復活してしまう
+        （docs/unload_visibility_reset_plan.md §2.3）。"""
+        for source_id in self.store.loaded_sources:
             self.store.set_source_visible(source_id, visible)
-        for tree_id in self.store.meta.trees:
+        for tree_id in self.store.loaded_trees:
             self.store.set_tree_visible(tree_id, visible)
         self._selected = {}
         self.panel.set_hide_button_enabled(False)

@@ -54,6 +54,12 @@ view_state:
     source_locked      : dict[source_id, bool]        └─ feeds selectable
     tree_locked        : dict[tree_id, bool]          └─ feeds selectable
 
+eye（source_visible/tree_visible）とlock（source_locked/tree_locked）は**ロード済みプールに
+紐づく実行時状態**で、キーの生存期間はそのプールの生存期間と同じにする（clip_mask/
+_vis_cache/_xyz_cacheと同じ規約）。load_*が明示代入で初期値（表示・ロック無し）に戻し、
+unload_*がpopする。色（source_colors/tree_colors）は逆に**目録に紐づく**ため未ロードの
+ソース・個体にも配られ、アンロードでは消えない（docs/unload_visibility_reset_plan.md）。
+
 旧実装の「assignmentの値で未分類/個体を振り分けるルックアップテーブル」はプールが最初から
 バケツになったため不要になり、削除した（§6.3）。
 
@@ -88,6 +94,8 @@ TreeStore.unload_tree  ：　個体プールを破棄する（未保存の変更
 TreeStore.is_source_loaded / is_tree_loaded / is_tree_dirty / has_loaded_pools
 TreeStore.pool_xyz     ：　PoolKeyからそのプールのxyzを取り出す
 TreeStore.pool_len     ：　PoolKeyからそのプールの点数を取り出す
+TreeStore._reset_source_view_flags / _reset_tree_view_flags：　ロード時にeye/lockを
+                          初期値へ明示代入する（setdefaultではない、docs/unload_visibility_reset_plan.md §2.3）
 
 [表示状態]
 TreeStore.set_source_visible / set_tree_visible / set_source_locked / set_tree_locked
@@ -427,10 +435,12 @@ class TreeStore:
             return None
 
     def _sync_catalog(self):
-        """metaに載っている全ソース・個体について、色と表示/ロックフラグを初期化する。
+        """metaに載っている全ソース・個体について、色を初期化する。
 
         色は§3.2のとおり保存しないため、毎回PALETTE_COLORSからid順に割り当てる。
-        表示/ロック状態も保存しないため、常に「全表示・ロック無し」で開始する。
+        表示/ロック状態も保存しないが、色とは寿命が違う（ロード済みプールに紐づく）ため
+        ここでは初期化しない。load_source/load_treeが_reset_*_view_flagsで初期化する
+        （docs/unload_visibility_reset_plan.md §1/§3.1）。
         """
         for source_id in self.meta.sources:
             self._init_source_state(source_id)
@@ -438,16 +448,33 @@ class TreeStore:
             self._init_tree_state(tree_id)
 
     def _init_source_state(self, source_id: int):
+        """色だけを初期化する（未ロードのソースにも配る、§1.2）。
+
+        eye / lock は**ロード済みプールに紐づく状態**なので、ここでは作らない。
+        ロード時に `_reset_source_view_flags` が初期値を書き、アンロードで消える
+        （docs/unload_visibility_reset_plan.md §1）。
+        """
         self.source_colors.setdefault(
             source_id, list(PALETTE_COLORS[(source_id - 1) % len(PALETTE_COLORS)]))
-        self.view_state["source_visible"].setdefault(source_id, True)
-        self.view_state["source_locked"].setdefault(source_id, False)
 
     def _init_tree_state(self, tree_id: int):
+        """色だけを初期化する（`_init_source_state` と同じ理由）。"""
         self.tree_colors.setdefault(
             tree_id, list(PALETTE_COLORS[(tree_id - 1) % len(PALETTE_COLORS)]))
-        self.view_state["tree_visible"].setdefault(tree_id, True)
-        self.view_state["tree_locked"].setdefault(tree_id, False)
+
+    def _reset_source_view_flags(self, source_id: int):
+        """ロード時に eye / lock を初期値へ戻す（`setdefault` ではなく代入）。
+
+        アンロード前の値が残っていても必ず「表示・ロック無し」で載る
+        （docs/unload_visibility_reset_plan.md §2.3）。色は対象外（§1.2）。
+        """
+        self.view_state["source_visible"][source_id] = True
+        self.view_state["source_locked"][source_id] = False
+
+    def _reset_tree_view_flags(self, tree_id: int):
+        """`_reset_source_view_flags` の個体版。"""
+        self.view_state["tree_visible"][tree_id] = True
+        self.view_state["tree_locked"][tree_id] = False
 
     @property
     def source_names(self) -> dict[int, str]:
@@ -679,6 +706,7 @@ class TreeStore:
 
         self.loaded_sources[source_id] = SourcePool(xyz=xyz, local_id=local_id)
         self._init_source_state(source_id)
+        self._reset_source_view_flags(source_id)
         self.view_state["clip_mask"][(POOL_SOURCE, source_id)] = \
             np.ones(len(xyz), dtype=bool)
         self.view_state["clip_history"].clear()  # プール構成が変わるため（§11.5）
@@ -696,6 +724,9 @@ class TreeStore:
         self.view_state["clip_mask"].pop((POOL_SOURCE, source_id), None)
         self._vis_cache.pop((POOL_SOURCE, source_id), None)
         self._xyz_cache.pop((POOL_SOURCE, source_id), None)
+        # eye / lock はロード済みプールに紐づく（docs/unload_visibility_reset_plan.md §1）
+        self.view_state["source_visible"].pop(source_id, None)
+        self.view_state["source_locked"].pop(source_id, None)
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
 
@@ -711,6 +742,7 @@ class TreeStore:
             local_id=np.ascontiguousarray(local_id_arr, dtype=np.int32),
         )
         self._init_tree_state(tree_id)
+        self._reset_tree_view_flags(tree_id)
         self.view_state["clip_mask"][(POOL_TREE, tree_id)] = \
             np.ones(len(xyz), dtype=bool)
         self.view_state["clip_history"].clear()
@@ -733,6 +765,9 @@ class TreeStore:
         self.view_state["clip_mask"].pop((POOL_TREE, tree_id), None)
         self._vis_cache.pop((POOL_TREE, tree_id), None)
         self._xyz_cache.pop((POOL_TREE, tree_id), None)
+        # eye / lock はロード済みプールに紐づく（docs/unload_visibility_reset_plan.md §1）
+        self.view_state["tree_visible"].pop(tree_id, None)
+        self.view_state["tree_locked"].pop(tree_id, None)
         self.view_state["clip_history"].clear()
         self._update_visible_indices()
 
@@ -1029,6 +1064,7 @@ class TreeStore:
         )
         self._refresh_tree_meta(tree_id)
         self._init_tree_state(tree_id)
+        self._reset_tree_view_flags(tree_id)
 
         for source_id, n in gained.items():
             self.meta.sources[source_id].n_assigned += n
