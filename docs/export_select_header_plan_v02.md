@@ -48,7 +48,7 @@ v01 は実装したが、**浮かせた見出しが真っ黒に描かれて使�
 | 見出しウィジェット | **`_GroupPane` の中で自前に組む。** `_section_label` は使わない（`leading` は左マージン 0 固定で、ここで要る実測マージンと噛み合わない）。ただし**関数は消さない**（§5 の 10） |
 | 選択（ハイライト） | `NoSelection`。このダイアログに「行を選ぶ」意味は無い（チェックが選択そのもの） |
 | キーボード | Tab で 2 つの一覧と見出しチェックの間を移動、↑↓ で行移動、Space でチェック。**すべて `QListView` / `QCheckBox` の標準動作**で、自前のキー処理は書かない |
-| 一括チェックの emit | `model.blockSignals` で囲み、`dataChanged` を 1 本にまとめて自分で emit（§4.5） |
+| 一括チェックの emit | `model.blockSignals` で囲み、`dataChanged` を 1 本にまとめて自分で emit（§4.5）。ただし `itemChanged` の本数は減らない（`docs/export_select_all_speed_plan.md` §2.3） |
 | ハンドルの見た目 | `QSplitter::handle:vertical { background-color: #444; height: 5px; }` ＋ hover で `#4a9eff`。既定のままだと暗い背景で境界が見えない（§5 の 13） |
 | 初期サイズ | `resize(300, 500)` は変えない |
 | 新しいファイル | **`ui/select_pane.py`**（`GroupSpec` / 純関数 `_split_sizes` / `_GroupPane`）。`export_dialog.py` は組み立てと結果読みだけの薄い層になる |
@@ -348,6 +348,8 @@ v01 の 3 つの辞書（`_source_checkboxes` / `_tree_checkboxes` / `_group_che
         """全部チェック済みなら全解除、そうでなければ全選択（3 状態への巡回はしない）。
 
         `blockSignals` で囲むのは、行数ぶんの `dataChanged` を 1 本にまとめるため。
+        ただし `itemChanged` の本数は減らない
+        （`docs/export_select_all_speed_plan.md` §2.3）。
         `finally` で必ず戻すこと（§5 の 7）。"""
         model = self._view.model()
         n = model.rowCount()
@@ -356,16 +358,22 @@ v01 の 3 つの辞書（`_source_checkboxes` / `_tree_checkboxes` / `_group_che
         target = Qt.Unchecked if all(model.item(r).checkState() == Qt.Checked
                                      for r in range(n)) else Qt.Checked
         self._syncing = True
-        model.blockSignals(True)
         try:
-            for r in range(n):
-                model.item(r).setCheckState(target)
+            model.blockSignals(True)
+            try:
+                for r in range(n):
+                    model.item(r).setCheckState(target)
+            finally:
+                model.blockSignals(False)
+            model.dataChanged.emit(model.index(0, 0), model.index(n - 1, 0),
+                                   [Qt.CheckStateRole])
         finally:
-            model.blockSignals(False)
             self._syncing = False
-        model.dataChanged.emit(model.index(0, 0), model.index(n - 1, 0), [Qt.CheckStateRole])
         self._sync_header()
 ```
+
+（この一括チェックが `O(n²)` でフリーズしていた不具合とその修正は
+`docs/export_select_all_speed_plan.md` §5.1 を参照。上のコードは修正後のもの）
 
 ### 4.6 `QSplitter`
 

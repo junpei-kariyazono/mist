@@ -37,7 +37,11 @@ _GroupPane._swatch_icon      ：　色見本のQIcon（色ごとにキャッシ�
 _GroupPane._on_item_changed  ：　行のチェックが変わったら見出しの3状態を引き直す
 _GroupPane._sync_header      ：　見出しの3状態を、行の実態（モデルのCheckStateRole）から引き直す
 _GroupPane._on_header_clicked：　見出しのチェック押下時の一括選択/解除（全部チェック済みなら
-                                全解除、そうでなければ全選択。3状態への巡回はしない）
+                                全解除、そうでなければ全選択。3状態への巡回はしない）。
+                                `_syncing`は`dataChanged`の`emit`が終わるまで維持する
+                                （`QStandardItemModel`が範囲`dataChanged`を行数ぶんの
+                                `itemChanged`に展開し直すため。
+                                docs/export_select_all_speed_plan.md）
 
 チェック状態の置き場所は**モデルの `CheckStateRole` ただ1つ**（v01の
 `_source_checkboxes`/`_tree_checkboxes`/`_group_checkboxes`という3つの辞書は無い）。
@@ -197,9 +201,19 @@ class _GroupPane(QWidget):
     def _on_header_clicked(self, _checked=False):
         """全部チェック済みなら全解除、そうでなければ全選択（3状態への巡回はしない）。
 
-        `blockSignals`で囲むのは、行数ぶんの`dataChanged`を1本にまとめるため。
-        `finally`で必ず戻す——途中で例外が出たままモデルの信号が止まると、
-        以後チェックしても画面が更新されない「静かな死に方」をする。
+        `blockSignals`はループ中の行ごとの通知を止めるため、`_syncing`は
+        そのあとの`dataChanged`を`_on_item_changed`に拾わせないため——
+        **止めたい時間の長さが違うので、戻す場所も分ける**
+        （docs/export_select_all_speed_plan.md §3.2）。
+
+        `QStandardItemModel`は範囲`dataChanged`を**行数ぶんの`itemChanged`に
+        展開し直す**（同 §2.3）。`_syncing`を`emit`の前に下ろすと、そのn本が
+        すべて`_sync_header()`（`O(n)`）を呼んでしまい、一括選択が`O(n²)`になる
+        （個体1000件で約2秒、5000件で約52秒フリーズしていた、同 §3.5）。
+
+        どちらも`finally`で必ず戻す——モデルの信号が止まったままだと画面が
+        更新されなくなり、`_syncing`が立ったままだと見出しと件数ラベルが
+        固まる。どちらも落ちも例外も出ない「静かな死に方」をする（同 §4.2）。
         """
         model = self._view.model()
         n = model.rowCount()
@@ -208,14 +222,17 @@ class _GroupPane(QWidget):
         target = Qt.Unchecked if all(model.item(r).checkState() == Qt.Checked
                                      for r in range(n)) else Qt.Checked
         self._syncing = True
-        model.blockSignals(True)
         try:
-            for r in range(n):
-                model.item(r).setCheckState(target)
+            model.blockSignals(True)
+            try:
+                for r in range(n):
+                    model.item(r).setCheckState(target)
+            finally:
+                model.blockSignals(False)
+            model.dataChanged.emit(model.index(0, 0), model.index(n - 1, 0),
+                                   [Qt.CheckStateRole])
         finally:
-            model.blockSignals(False)
             self._syncing = False
-        model.dataChanged.emit(model.index(0, 0), model.index(n - 1, 0), [Qt.CheckStateRole])
         self._sync_header()
 
     def align_header(self):

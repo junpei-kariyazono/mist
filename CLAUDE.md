@@ -416,7 +416,11 @@ ui/
              checkbox is wired to `clicked` (not `stateChanged`/`toggled`), so `_sync_header`'s
              own `setCheckState` can never re-enter `_on_header_clicked`; clicking it is always a
              2-way toggle (select-all if any row is unchecked, else clear-all — no 3-state cycling)
-             using `ui.widgets._group_check_state` (unmodified). `align_header()` measures the
+             using `ui.widgets._group_check_state` (unmodified). `QStandardItemModel` re-emits a
+             range `dataChanged` as one `itemChanged` **per row**, so `_syncing` must stay set
+             until after that emit — dropping it earlier made the bulk toggle `O(n²)` (2.2s for
+             1000 individuals, 52s for 5000); see `docs/export_select_all_speed_plan.md`.
+             `align_header()` measures the
              row checkbox's actual x via `QStyle.SE_ItemViewItemCheckIndicator` (Fusion measures
              3px, but this is never hardcoded) and copies it into the header layout's left
              margin — must run from `showEvent`, since nothing is measurable before layout runs.

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QStandardItem, QStandardItemModel
 
 from ui.widgets import _group_check_state
 from ui.select_pane import _split_sizes
@@ -99,3 +100,43 @@ def test_format_selection_count_single_group():
 
 def test_format_selection_count_empty():
     assert _format_selection_count([]) == ""
+
+
+# ── 一括チェックの計算量（ui/select_pane.py） ─────────────────────
+# docs/export_select_all_speed_plan.md §2.3。`_GroupPane._on_header_clicked` が
+# `_syncing` を `dataChanged` の emit の**後**まで維持しなければならない理由を、
+# Qt の挙動そのものとして固定する。
+
+
+def _checkable_model(n: int) -> QStandardItemModel:
+    model = QStandardItemModel()
+    for i in range(n):
+        item = QStandardItem(f"n{i}")
+        item.setCheckable(True)
+        item.setCheckState(Qt.Checked)
+        model.appendRow(item)
+    return model
+
+
+def test_block_signals_silences_the_bulk_loop():
+    """`blockSignals`中の`setCheckState`は`itemChanged`を1本も出さない。"""
+    model = _checkable_model(5)
+    seen = []
+    model.itemChanged.connect(lambda item: seen.append(item.row()))
+    model.blockSignals(True)
+    try:
+        for r in range(5):
+            model.item(r).setCheckState(Qt.Unchecked)
+    finally:
+        model.blockSignals(False)
+    assert seen == []
+
+
+def test_range_data_changed_reemits_item_changed_per_row():
+    """範囲`dataChanged`を1回emitすると、QStandardItemModelが行数ぶんの
+    `itemChanged`に展開し直す。「行数ぶんの通知を1本にまとめる」は成立しない。"""
+    model = _checkable_model(5)
+    seen = []
+    model.itemChanged.connect(lambda item: seen.append(item.row()))
+    model.dataChanged.emit(model.index(0, 0), model.index(4, 0), [Qt.CheckStateRole])
+    assert seen == [0, 1, 2, 3, 4]
