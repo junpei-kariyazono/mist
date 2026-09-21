@@ -160,6 +160,11 @@ RightPanel.update_loaded_trees   ：　ロード済みパネルのTreeフォル�
                                     （docs/loaded_panel_folder_plan.md §4.6・§5.1、
                                     docs/panel_metric_column_plan.md §4.5、
                                     docs/loaded_panel_treeview_plan.md §4.3）
+RightPanel.update_loaded         ：　ロード済みパネルのSource/Tree両フォルダを1回で再構築する。
+                                    実体は`LoadedTreeView.set_pools`に委譲する（全再構築が1回で
+                                    済む、docs/loaded_panel_stale_args_plan.md §5.3）。
+                                    `update_loaded_sources`/`update_loaded_trees`は片方だけ
+                                    更新する呼び出し元のために残す
 RightPanel.set_highlight         ：　外部（Identify）からハイライト対象を設定する。
                                     実体は`LoadedTreeView.set_highlight`に委譲する
                                     （シグナルは出さない、docs/identify_scroll_plan.md、
@@ -614,6 +619,18 @@ class RightPanel(QWidget):
         実体は`LoadedTreeView.set_trees`に委譲する。
         """
         self._loaded_view.set_trees(tree_names, tree_colors, metrics, tree_locked, tree_visible)
+        self._update_loaded_buttons_enabled()
+
+    def update_loaded(self, source_args: tuple, tree_args: tuple):
+        """ロード済みパネルのSource/Tree両フォルダを1回の`refresh()`でまとめて再構築する。
+
+        `source_args`/`tree_args`はそれぞれ`update_loaded_sources`/`update_loaded_trees`と
+        同じ5つ組（names, colors, metrics, locked, visible）。`update_loaded_sources`→
+        `update_loaded_trees`と2回呼ぶとモデルの全再構築が2回走るため、両方を続けて更新する
+        呼び出し元はこちらを使う（実体は`LoadedTreeView.set_pools`、
+        docs/loaded_panel_stale_args_plan.md §5.3）。
+        """
+        self._loaded_view.set_pools(source_args, tree_args)
         self._update_loaded_buttons_enabled()
 
     def set_highlight(self, source_id: int | None, tree_id: int | None):

@@ -28,11 +28,22 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）。行の右端の値は
                           core.panel_metrics.catalog_source_metrics/pool_metricsで組む
                           （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
-                          直近のC2C結果があれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）
+                          直近のC2C結果があれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）。
+                          実体は`_refresh_project_source_panel()`＋`_refresh_loaded_panel()`
+                          （docs/loaded_panel_stale_args_plan.md §5.3）
 MistApp._refresh_tree_panel   ：　右パネルの個体一覧を再構築（ロード状態を含む）。行の右端の値は
                           core.panel_metrics.catalog_tree_metrics/pool_metricsで組む
                           （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
-                          直近のC2C結果があれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）
+                          直近のC2C結果があれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）。
+                          実体は`_refresh_project_tree_panel()`＋`_refresh_loaded_panel()`
+                          （docs/loaded_panel_stale_args_plan.md §5.3）
+MistApp._refresh_project_source_panel：　プロジェクトパネル側のSourceフォルダだけを再構築（ロード済み
+                          パネルは触らない）。両方続けて更新する箇所は`_refresh_loaded_panel()`と
+                          組み合わせる（docs/loaded_panel_stale_args_plan.md §5.3）
+MistApp._refresh_project_tree_panel：　プロジェクトパネル側のTreeフォルダだけを再構築（同上）
+MistApp._refresh_loaded_panel ：　ロード済みパネル（Source/Tree共通の1つのQTreeView）を
+                          `RightPanel.update_loaded`で1回だけ再構築する
+                          （docs/loaded_panel_stale_args_plan.md §5.3）
 MistApp._loaded_distances     ：　直近のC2C結果をkindで絞り(距離の辞書, 対象ident)にする
                           （docs/c2c_panel_metric_plan.md §4.3）
 MistApp._invalidate_c2c       ：　プールの構成が変わったら直近のC2C結果を捨てる
@@ -475,8 +486,10 @@ class MistApp(QMainWindow):
         self.right_panel.set_highlight(None, None)
         self.panel.set_hide_button_enabled(False)
         self.panel.set_project_open(False)
-        self._refresh_source_panel()
-        self._refresh_tree_panel()
+        # プロジェクト側2つ＋ロード済み1回（docs/loaded_panel_stale_args_plan.md §5.3）
+        self._refresh_project_source_panel()
+        self._refresh_project_tree_panel()
+        self._refresh_loaded_panel()
         self._refresh_view_bounds()
         self._redraw()
         self._update_window_title()
@@ -527,8 +540,10 @@ class MistApp(QMainWindow):
         self.right_panel.set_highlight(None, None)
 
         self._redraw()
-        self._refresh_source_panel()
-        self._refresh_tree_panel()
+        # プロジェクト側2つ＋ロード済み1回（docs/loaded_panel_stale_args_plan.md §5.3）
+        self._refresh_project_source_panel()
+        self._refresh_project_tree_panel()
+        self._refresh_loaded_panel()
         self.panel.set_hide_button_enabled(False)
         self._refresh_view_bounds(reset_camera=True)
         self._update_window_title()
@@ -1152,8 +1167,10 @@ class MistApp(QMainWindow):
         if self._c2c_results is not None:      # ダイアログ内で計算した距離をパネルへ出す
                                                 # （モーダルの裏では反映しない、
                                                 # docs/c2c_panel_metric_plan.md §4.3）
-            self._refresh_source_panel()
-            self._refresh_tree_panel()
+            # プロジェクト側2つ＋ロード済み1回（docs/loaded_panel_stale_args_plan.md §5.3）
+            self._refresh_project_source_panel()
+            self._refresh_project_tree_panel()
+            self._refresh_loaded_panel()
 
     def _compute_c2c_distances(self, kind: str, ident: int) -> dict[tuple[str, int], float | None]:
         """ロード済みAdvanceテーブルのC2C計算（docs/c2c_distance_plan.md §5.4）。
@@ -1227,8 +1244,10 @@ class MistApp(QMainWindow):
         self._invalidate_c2c()
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
-        self._refresh_source_panel()
-        self._refresh_tree_panel()
+        # プロジェクト側2つ＋ロード済み1回（docs/loaded_panel_stale_args_plan.md §5.3）
+        self._refresh_project_source_panel()
+        self._refresh_project_tree_panel()
+        self._refresh_loaded_panel()
         self._refresh_view_bounds(reset_camera=was_empty and self.store.has_loaded_pools())
         self._redraw()
         self._update_window_title()
@@ -1277,66 +1296,106 @@ class MistApp(QMainWindow):
         target = self._c2c_target[1] if self._c2c_target[0] == kind else None
         return dists, target
 
+    def _refresh_project_source_panel(self):
+        """プロジェクトパネル側のSourceフォルダだけを再構築する（全件、未ロードも含む）。
+        ロード済みパネル側は触らない ―― 両方まとめて更新したい呼び出し元は
+        `_refresh_source_panel`（このメソッド＋`_refresh_loaded_panel()`）を使うこと
+        （docs/loaded_panel_stale_args_plan.md §5.3）。"""
+        pct = self.store.unclassified_percent()
+        self.right_panel.update_project_sources(
+            self.store.source_names,
+            catalog_source_metrics(self.store.meta, pct),
+            {sid: self.store.is_source_loaded(sid) for sid in self.store.meta.sources},
+        )
+        self.right_panel.set_advance_enabled(bool(self.store.meta.sources))
+
+    def _refresh_project_tree_panel(self):
+        """プロジェクトパネル側のTreeフォルダだけを再構築する（全件、未ロードも含む）。
+        ロード済みパネル側は触らない ―― 両方まとめて更新したい呼び出し元は
+        `_refresh_tree_panel`（このメソッド＋`_refresh_loaded_panel()`）を使うこと
+        （docs/loaded_panel_stale_args_plan.md §5.3）。"""
+        self.right_panel.update_project_trees(
+            self.store.tree_names,
+            catalog_tree_metrics(self.store.meta),
+            {tid: self.store.is_tree_loaded(tid) for tid in self.store.meta.trees},
+        )
+
+    def _refresh_loaded_panel(self):
+        """ロード済みパネル（Source/Tree共通の1つのQTreeView）を`refresh()`1回でまとめて
+        再構築する。行の右端に出す値（既定Prog.、見出しの⇅で切替可）はプールの実測点数
+        len(pool.xyz)から組む（docs/panel_metric_column_plan.md §4.5）。直近のC2C結果が
+        あれば「距離」も渡す（docs/c2c_panel_metric_plan.md §4.3）。
+
+        Source/Tree両方の5つ組を先に作ってから`RightPanel.update_loaded`を1回だけ呼ぶ ――
+        `update_loaded_sources`→`update_loaded_trees`と2回呼ぶとモデルの全再構築が2回
+        走ってしまう（`LoadedTreeView.refresh()`は毎回両フォルダを組み直すため）。
+        （docs/loaded_panel_stale_args_plan.md §5.3）
+        """
+        self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
+
+        # ロード済みパネルへ渡す5つの辞書は、必ず loaded_names のキー集合から作る。
+        # TreeStore の辞書（source_colors/tree_colors・view_state）をそのまま渡すと、
+        # 渡した後の pop がビューの保持している引数に遅れて効き、名前辞書とずれる
+        # （docs/loaded_panel_stale_args_plan.md §2）。
+        pct = self.store.unclassified_percent()          # 現行は同じものを2回呼んでいる
+        src_loaded_ids = set(self.store.loaded_sources)
+        src_dists, src_target = self._loaded_distances("source")
+        src_loaded_names = {sid: name for sid, name in self.store.source_names.items()
+                            if sid in src_loaded_ids}
+        source_args = (
+            src_loaded_names,
+            {sid: self.store.source_colors[sid] for sid in src_loaded_names},
+            pool_metrics({sid: len(p.xyz) for sid, p in self.store.loaded_sources.items()}, pct,
+                         distances=src_dists, target_ident=src_target),
+            {sid: self.store.view_state["source_locked"].get(sid, False) for sid in src_loaded_names},
+            {sid: self.store.view_state["source_visible"].get(sid, True) for sid in src_loaded_names},
+        )
+
+        tree_loaded_ids = set(self.store.loaded_trees)
+        tree_dists, tree_target = self._loaded_distances("tree")
+        tree_loaded_names = {tid: name for tid, name in self.store.tree_names.items()
+                             if tid in tree_loaded_ids}
+        tree_args = (
+            tree_loaded_names,
+            {tid: self.store.tree_colors[tid] for tid in tree_loaded_names},
+            pool_metrics({tid: len(p.xyz) for tid, p in self.store.loaded_trees.items()},
+                         distances=tree_dists, target_ident=tree_target),
+            {tid: self.store.view_state["tree_locked"].get(tid, False) for tid in tree_loaded_names},
+            {tid: self.store.view_state["tree_visible"].get(tid, True) for tid in tree_loaded_names},
+        )
+
+        self.right_panel.update_loaded(source_args, tree_args)
+
     def _refresh_source_panel(self):
         """右パネルのソース一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。
         行の右端に出す値（既定Prog.、見出しの⇅で切替可）は core.panel_metrics で組む ―
         プロジェクト側は目録（TreeStore.meta）とunclassified_percent()から、ロード済み側は
         プールの実測点数len(pool.xyz)から（docs/panel_metric_column_plan.md §4.5）。
         ロード済み側には直近のC2C結果があれば「距離」も渡す
-        （docs/c2c_panel_metric_plan.md §4.3。プロジェクト側は触らない）。"""
-        pct = self.store.unclassified_percent()          # 現行は同じものを2回呼んでいる
-        self.right_panel.update_project_sources(
-            self.store.source_names,
-            catalog_source_metrics(self.store.meta, pct),
-            {sid: self.store.is_source_loaded(sid) for sid in self.store.meta.sources},
-        )
-        self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
-        loaded_ids = set(self.store.loaded_sources)
-        dists, target = self._loaded_distances("source")
-        # ロード済みパネルへ渡す5つの辞書は、必ず loaded_names のキー集合から作る。
-        # TreeStore の辞書（source_colors / view_state）をそのまま渡すと、
-        # 渡した後の pop がビューの保持している引数に遅れて効き、名前辞書とずれる
-        # （docs/loaded_panel_stale_args_plan.md §2）。
-        loaded_names = {sid: name for sid, name in self.store.source_names.items()
-                        if sid in loaded_ids}
-        self.right_panel.update_loaded_sources(
-            loaded_names,
-            {sid: self.store.source_colors[sid] for sid in loaded_names},
-            pool_metrics({sid: len(p.xyz) for sid, p in self.store.loaded_sources.items()}, pct,
-                         distances=dists, target_ident=target),
-            {sid: self.store.view_state["source_locked"].get(sid, False) for sid in loaded_names},
-            {sid: self.store.view_state["source_visible"].get(sid, True) for sid in loaded_names},
-        )
-        self.right_panel.set_advance_enabled(bool(self.store.meta.sources))
+        （docs/c2c_panel_metric_plan.md §4.3。プロジェクト側は触らない）。
+
+        プロジェクト側の更新＋ロード済みパネルの更新（Source/Treeまとめて1回）の組み合わせ。
+        Source/Tree両方を続けて更新したい場合は、この2メソッドを両方呼ぶより
+        `_refresh_project_source_panel()`＋`_refresh_project_tree_panel()`＋
+        `_refresh_loaded_panel()` の順で呼ぶ方がロード済みパネルの再構築が1回で済む
+        （docs/loaded_panel_stale_args_plan.md §5.3）。
+        """
+        self._refresh_project_source_panel()
+        self._refresh_loaded_panel()
 
     def _refresh_tree_panel(self):
         """右パネルの個体一覧を再構築する（プロジェクトパネル=全件、ロード済みパネル=ロード分のみ）。
         個体はProg.を持たないので、pool_metricsにunclassified_pctは渡さない
         （docs/panel_metric_column_plan.md §4.5）。
         ロード済み側には直近のC2C結果があれば「距離」も渡す
-        （docs/c2c_panel_metric_plan.md §4.3。プロジェクト側は触らない）。"""
-        self.right_panel.update_project_trees(
-            self.store.tree_names,
-            catalog_tree_metrics(self.store.meta),
-            {tid: self.store.is_tree_loaded(tid) for tid in self.store.meta.trees},
-        )
-        self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
-        loaded_ids = set(self.store.loaded_trees)
-        dists, target = self._loaded_distances("tree")
-        # ロード済みパネルへ渡す5つの辞書は、必ず loaded_names のキー集合から作る。
-        # TreeStore の辞書（tree_colors / view_state）をそのまま渡すと、
-        # 渡した後の pop がビューの保持している引数に遅れて効き、名前辞書とずれる
-        # （docs/loaded_panel_stale_args_plan.md §2）。
-        loaded_names = {tid: name for tid, name in self.store.tree_names.items()
-                        if tid in loaded_ids}
-        self.right_panel.update_loaded_trees(
-            loaded_names,
-            {tid: self.store.tree_colors[tid] for tid in loaded_names},
-            pool_metrics({tid: len(p.xyz) for tid, p in self.store.loaded_trees.items()},
-                         distances=dists, target_ident=target),
-            {tid: self.store.view_state["tree_locked"].get(tid, False) for tid in loaded_names},
-            {tid: self.store.view_state["tree_visible"].get(tid, True) for tid in loaded_names},
-        )
+        （docs/c2c_panel_metric_plan.md §4.3。プロジェクト側は触らない）。
+
+        `_refresh_source_panel`と同様、Source/Tree両方を続けて更新する場合は
+        `_refresh_project_source_panel()`＋`_refresh_project_tree_panel()`＋
+        `_refresh_loaded_panel()` を使うこと（§5.3）。
+        """
+        self._refresh_project_tree_panel()
+        self._refresh_loaded_panel()
 
     def _on_start_polygon(self):
         if not self.store.has_loaded_pools():
@@ -1457,8 +1516,10 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
-        self._refresh_tree_panel()
-        self._refresh_source_panel()
+        # プロジェクト側2つ＋ロード済み1回（docs/loaded_panel_stale_args_plan.md §5.3）
+        self._refresh_project_tree_panel()
+        self._refresh_project_source_panel()
+        self._refresh_loaded_panel()
         self._update_window_title()
 
         dlg.setLabelText("保存中...")

@@ -2,6 +2,9 @@
 names/colors/locked/visible を「同じ瞬間・同じ母集合から作った複製」に揃えている
 ことの確認（docs/loaded_panel_stale_args_plan.md §5.1/§6）。
 
+Source/Treeを続けて更新する箇所がロード済みパネルの全再構築を1回にまとめている
+ことの確認（同§5.3）も併せて持つ。
+
 偽ストア・偽パネルで `MistApp._refresh_source_panel`/`_refresh_tree_panel` を
 単体で呼ぶだけなので、GUI/GLは一切起動しない
 （tests/test_loaded_all_visible.py と同じ考え方）。
@@ -63,9 +66,18 @@ class _FakeStore:
 
 
 class _FakeRightPanel:
+    """`LoadedTreeView.refresh()`（重いモデル全再構築）の回数を、それを呼ぶ側の
+    `update_loaded_sources`/`update_loaded_trees`（1回=2引数組のうち片方だけ更新、
+    毎回refresh()相当）と`update_loaded`（1回=両方まとめてrefresh()相当1回）の
+    呼び出し回数として数える偽ビュー（§5.3/§7、Qtは一切起動しない）。"""
+
     def __init__(self):
         self.loaded_sources_args = None
         self.loaded_trees_args = None
+        self.refresh_count = 0             # LoadedTreeView.refresh() 相当の回数
+        self.update_loaded_sources_calls = 0
+        self.update_loaded_trees_calls = 0
+        self.update_loaded_calls = 0
 
     def update_project_sources(self, *args, **kwargs):
         pass
@@ -81,14 +93,29 @@ class _FakeRightPanel:
 
     def update_loaded_sources(self, names, colors, metrics, locked, visible):
         self.loaded_sources_args = (names, colors, metrics, locked, visible)
+        self.update_loaded_sources_calls += 1
+        self.refresh_count += 1
 
     def update_loaded_trees(self, names, colors, metrics, locked, visible):
         self.loaded_trees_args = (names, colors, metrics, locked, visible)
+        self.update_loaded_trees_calls += 1
+        self.refresh_count += 1
+
+    def update_loaded(self, source_args, tree_args):
+        self.loaded_sources_args = source_args
+        self.loaded_trees_args = tree_args
+        self.update_loaded_calls += 1
+        self.refresh_count += 1
 
 
 def _make_app():
     class _DummyApp:
         _loaded_distances = main.MistApp._loaded_distances
+        _refresh_project_source_panel = main.MistApp._refresh_project_source_panel
+        _refresh_project_tree_panel = main.MistApp._refresh_project_tree_panel
+        _refresh_loaded_panel = main.MistApp._refresh_loaded_panel
+        _refresh_source_panel = main.MistApp._refresh_source_panel
+        _refresh_tree_panel = main.MistApp._refresh_tree_panel
 
     app = _DummyApp()
     app.store = _FakeStore()
@@ -193,3 +220,53 @@ def test_build_folder_color_fallback_covers_every_ordered_id():
     assert resolved[1] == [0.1, 0.1, 0.1]
     assert resolved[3] == [0.3, 0.3, 0.3]
     assert resolved[2] == PALETTE_COLORS[(2 - 1) % len(PALETTE_COLORS)]
+
+
+def test_refresh_loaded_panel_replaces_both_pools_in_one_call():
+    """`_refresh_loaded_panel` は `RightPanel.update_loaded` を1回呼ぶだけで、
+    `update_loaded_sources`/`update_loaded_trees`は呼ばないこと
+    （＝ロード済みパネルの全再構築＝refresh()相当が1回で済む、§5.3/§7）。"""
+    app = _make_app()
+    app.store.meta.sources[1] = _Entry("src_001", n_points=10, n_assigned=0)
+    app.store.loaded_sources[1] = _Pool(10)
+    app.store.source_colors[1] = [0.1, 0.1, 0.1]
+    app.store.meta.trees[16] = _Entry("tree_016", n_points=10)
+    app.store.loaded_trees[16] = _Pool(10)
+    app.store.tree_colors[16] = [0.1, 0.2, 0.3]
+
+    main.MistApp._refresh_loaded_panel(app)
+
+    assert app.right_panel.refresh_count == 1
+    assert app.right_panel.update_loaded_calls == 1
+    assert app.right_panel.update_loaded_sources_calls == 0
+    assert app.right_panel.update_loaded_trees_calls == 0
+    assert set(app.right_panel.loaded_sources_args[0]) == {1}
+    assert set(app.right_panel.loaded_trees_args[0]) == {16}
+
+
+def test_after_load_change_pattern_refreshes_loaded_panel_once_not_twice():
+    """`_after_load_change`（および`_close_current_project`/`_open_project`/
+    `_on_create_tree`などSource/Treeを続けて更新する箇所）は、
+    `_refresh_source_panel()`＋`_refresh_tree_panel()`（旧パターン、2回のrefresh()相当）
+    ではなく `_refresh_project_source_panel()`＋`_refresh_project_tree_panel()`＋
+    `_refresh_loaded_panel()`（新パターン）を使い、ロード済みパネルの全再構築が
+    1回で済むこと（§5.3/§7）。"""
+    app = _make_app()
+    app.store.meta.trees[16] = _Entry("tree_016", n_points=10)
+    app.store.loaded_trees[16] = _Pool(10)
+    app.store.tree_colors[16] = [0.1, 0.2, 0.3]
+
+    # 新パターン（実際の呼び出し箇所が使う形）
+    main.MistApp._refresh_project_source_panel(app)
+    main.MistApp._refresh_project_tree_panel(app)
+    main.MistApp._refresh_loaded_panel(app)
+    assert app.right_panel.refresh_count == 1
+
+    # 比較対象: 旧パターン（それぞれが自前でロード済みパネルも更新するため2回になる）
+    app2 = _make_app()
+    app2.store.meta.trees[16] = _Entry("tree_016", n_points=10)
+    app2.store.loaded_trees[16] = _Pool(10)
+    app2.store.tree_colors[16] = [0.1, 0.2, 0.3]
+    main.MistApp._refresh_source_panel(app2)
+    main.MistApp._refresh_tree_panel(app2)
+    assert app2.right_panel.refresh_count == 2

@@ -45,6 +45,8 @@ eye/lock/色見本のクリック（`mousePressEvent`が`super()`を呼ばずに
 LoadedTreeView                     ：　ロード済みパネルの本体（本ファイルで完結する唯一のクラス）
 LoadedTreeView.set_sources         ：　Source側の描画引数（names/colors/metrics/locked/visible）を控えて作り直す
 LoadedTreeView.set_trees           ：　Tree側の描画引数を控えて作り直す
+LoadedTreeView.set_pools           ：　Source/Tree両方の描画引数を控えてrefresh()を1回だけ呼ぶ
+                                      （set_sources+set_trees だと全再構築が2回走る、§5.3）
 LoadedTreeView.set_metric_key      ：　行の右端に出すプロパティ（既定Prog.）を切り替えて作り直す
 LoadedTreeView.metric_key          ：　いまの表示プロパティ（読み取り専用）
 LoadedTreeView.set_distance_available：　C2Cの有無で⇅候補に「距離」を足す/外す
@@ -292,6 +294,18 @@ class LoadedTreeView(QTreeView):
                    tree_locked: dict[int, bool],
                    tree_visible: dict[int, bool] | None = None):
         self._tree_args = (tree_names, tree_colors, metrics, tree_locked, tree_visible)
+        self.refresh()
+
+    def set_pools(self, source_args: tuple, tree_args: tuple):
+        """SourceとTreeの引数を両方差し替えてから`refresh()`を1回だけ呼ぶ。
+
+        `set_sources`→`set_trees`と2回呼ぶとモデルの全再構築が2回走る
+        （`refresh()`は毎回Source/Treeの両フォルダを組み直すため）。呼び出し元が
+        両方を続けて更新するときはこちらを使う（docs/loaded_panel_stale_args_plan.md §5.3）。
+        `set_sources`/`set_trees`は片方だけ更新する呼び出し元のために残す。
+        """
+        self._source_args = source_args
+        self._tree_args = tree_args
         self.refresh()
 
     def set_metric_key(self, key: str):
