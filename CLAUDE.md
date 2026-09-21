@@ -1142,10 +1142,23 @@ from polygon selection:
   `MistApp._on_start_identify`: warns if nothing is loaded yet, otherwise calls
   `PointCloudScene.start_identify_mode()` and the button relabels to "Pick point... (Esc to
   cancel)" until a pick completes or is cancelled (`LeftPanel.reset_identify_button()`).
-- The next left-click in the scene calls back `MistApp._on_identify_pick(screen_pt)`, which scans
-  `TreeStore.view_state["visible_indices"]` (same candidate set the camera-pivot pick uses),
-  projects each pool's candidate points via `PointCloudScene.world_to_screen` and finds the
-  nearest one within `CENTER_PICK_RADIUS_PX` screen pixels.
+- The next left-click in the scene calls back `MistApp._on_identify_pick(screen_pt)`, which shows
+  `_show_busy("検索中...")` and delegates the search to `MistApp._pick_nearest_visible(screen_pt)`
+  (shared with the camera-pivot pick below, docs/identify_speed_plan.md §4) before closing the
+  dialog. `_pick_nearest_visible` scans `TreeStore.view_state["visible_indices"]` (same candidate
+  set the camera-pivot pick and polygon selection use) but never projects every candidate point to
+  screen space the way `PointCloudScene.world_to_screen` does: it turns the click's
+  `±CENTER_PICK_RADIUS_PX` square into 4 linear inequalities on world coordinates
+  (`core.picking.pick_planes`), evaluates those in `PICK_CHUNK`-sized chunks
+  (`core.picking.nearest_on_screen`) so only the handful of points that actually land inside the
+  square ever get a real (divide-by-w) distance computed, and skips whole pools outright via their
+  catalog bbox when that bbox can't reach the square at all (`TreeStore.pool_bbox`,
+  `core.picking.box_rejects` — an O(1) check that reads no `.npy`). The projection matrix itself
+  (`PointCloudScene.screen_projection_matrix()`) is still fetched and verified
+  (`verify_projection_matrix`) exactly once per click, not once per pool. Answers are identical to
+  the old exhaustive scan (see the plan's §4.2 proof and its 2,200-trial cross-check, §4.5) —
+  this only changes how fast the search finds the same nearest point. `PointCloudScene.
+  world_to_screen` itself is unchanged and still used elsewhere (see below).
   - **The winning PoolKey is the answer** — `("src", sid)` highlights the owning source,
     `("tree", tid)` the owning individual. There is no assignment array to consult (docs §6.1),
     which is the same highlight state the right-panel row-selection highlighting uses
@@ -1156,7 +1169,12 @@ from polygon selection:
     view suppresses it), since re-emitting would immediately clear `_identify_active` below.
   - `PointCloudScene.show_pick_label(text)` draws a small Qt overlay label ("source / <name>" or
     "tree / <name>") near the cursor; `hide_pick_label()` removes it.
-  - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color.
+  - Sets `self._identify_active = True` and calls `_redraw()` to apply the highlight color —
+    `dlg.close()` for the busy dialog above happens right after `_redraw()`, not before, since
+    recoloring the hit pool's layer (a GPU re-upload for a large source) is itself part of the
+    wait (docs/identify_speed_plan.md §5.4); `show_pick_label`/`set_status` are called only once
+    the dialog is gone. On a miss the dialog is closed immediately and `hide_pick_label()` runs
+    with no highlight change.
 - Escape (see "Keyboard" below) cancels an in-progress pick via
   `PointCloudScene.cancel_identify_mode()` + `hide_pick_label()` +
   `LeftPanel.reset_identify_button()`, and additionally — if a pick result is currently shown
@@ -1547,32 +1565,49 @@ distance calculation, not a projection change — orthographic-on-Top is deliber
   `scene.zoom_to_fit(loaded_bounds or bounds)` instead, which is a strict upgrade over the old
   mean-position/longest-edge heuristic (that ignored aspect ratio and orientation entirely).
 
-"Set Center"/"Set Pivot" button → `start_center_pick_mode()`: the next left-click finds the
-nearest visible point (`TreeStore.view_state["visible_indices"]`, keyed by PoolKey, within
-`CENTER_PICK_RADIUS_PX`)
-and calls `set_camera_center()`, which animates `view.camera.center` to the picked point over
-~0.3 s (smoothstep eased, via a 60 fps `Timer`). While the camera is being rotated, a yellow
-rotation-pivot gizmo (center dot + colored XYZ axis segments + three axis-aligned circles, sized
-relative to `camera.distance`) is shown at `view.camera.center` (CloudCompare-style); it's hidden
-again on mouse release and during polygon/center-pick mode.
+"Set Center"/"Set Pivot" button → `start_center_pick_mode()`: the next left-click calls
+`MistApp._on_center_pick(screen_pt)`, which shows `_show_busy("検索中...")`, finds the nearest
+visible point via the same `MistApp._pick_nearest_visible(screen_pt)` helper "所属確認 (Identify)"
+above uses (`TreeStore.view_state["visible_indices"]`, keyed by PoolKey, within
+`CENTER_PICK_RADIUS_PX` — the fast box/plane search of docs/identify_speed_plan.md §4, not a
+per-pool `world_to_screen` scan), closes the dialog, and **then** calls `set_camera_center()`,
+which animates `view.camera.center` to the picked point over ~0.3 s (smoothstep eased, via a 60 fps
+`Timer`) — the dialog is closed before starting the animation so the modal doesn't visibly delay
+it. While the camera is being rotated, a yellow rotation-pivot gizmo (center dot + colored XYZ axis
+segments + three axis-aligned circles, sized relative to `camera.distance`) is shown at
+`view.camera.center` (CloudCompare-style); it's hidden again on mouse release and during
+polygon/center-pick mode.
 
 `PointCloudScene.world_to_screen(world_pts)` returns `(canvas_xy, valid)`, not just `canvas_xy`:
 perspective projection gives points behind the camera a negative homogeneous W, and dividing by a
 negative W flips the projected position into the visible screen rect, which used to let
-behind-camera points get falsely picked up. `valid` is `True` only where `W > 0`; all callers
-— `MistApp._on_polygon_selected` (polygon hit-test, via `_select_in_polygon`'s equivalent `w > 0`
-check), `_on_center_pick` (pivot pick), and
-`_on_identify_pick` (identify pick) — AND/mask their candidate points with `valid` (or set their
-distance to `inf` where invalid) before taking the nearest/inside match, so points currently
-outside the camera's forward view can no longer be selected, picked, or identified.
+behind-camera points get falsely picked up. `valid` is `True` only where `W > 0`. Its one
+remaining caller is `MistApp._on_polygon_selected` (polygon hit-test, via `_select_in_polygon`'s
+equivalent `w > 0` check), which AND/masks its candidate points with `valid` before taking the
+inside match, so points currently outside the camera's forward view can no longer be selected.
+
+`_on_center_pick` (pivot pick) and `_on_identify_pick` (identify pick) no longer call
+`world_to_screen` — both go through the shared `MistApp._pick_nearest_visible` helper
+(docs/identify_speed_plan.md §4), which reimplements the same "camera-front point, nearest to the
+click" contract as a set of linear inequalities on world coordinates
+(`core.picking.pick_planes`/`nearest_on_screen`) instead of projecting every candidate point to
+screen space first. That contract is still `w > 0` under the hood — §4.1 of the plan shows the
+four inequalities imply `w >= 0` automatically (no separate check needed) — and the 2,200-trial
+cross-check in the plan (§4.5) confirms the two approaches never disagree, including for points
+directly behind the camera. `world_to_screen` itself is **unchanged and kept** as the reference
+implementation this contract is built from — see below.
 
 Internally `world_to_screen` projects with the composed 4×4 matrix from
 `screen_projection_matrix()` (one matmul, no per-link ChainTransform intermediates), verified per
 call against the chain transform on a ≤1024-point sample (`verify_projection_matrix`). This is the
 only projection path (docs §12.3, phase 4) — `_map_via_chain` is kept only as the verification
 reference, never as a fallback; on mismatch `world_to_screen` raises `ProjectionMismatchError`
-(from `ui/scene.py`) instead of silently switching implementations, and callers (`_on_center_pick`,
-`_on_identify_pick`) catch it to show an error dialog and abort the pick. The API is otherwise
+(from `ui/scene.py`) instead of silently switching implementations. `_pick_nearest_visible` uses
+`screen_projection_matrix()`/`verify_projection_matrix()` directly rather than calling
+`world_to_screen` (it needs the raw matrix for `core.picking.pick_planes`, and only ever verifies
+it once per click across all pools, not once per pool — see "所属確認 (Identify)" above); it
+raises the same `ProjectionMismatchError` on a mismatch, and `_on_center_pick`/`_on_identify_pick`
+catch it to show an error dialog and abort the pick, same as before. `world_to_screen`'s own API is
 unchanged — `(canvas_xy, valid)` — and `valid`'s `W > 0` semantics are unchanged too.
 
 ### Keyboard

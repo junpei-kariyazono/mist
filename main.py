@@ -53,6 +53,8 @@ MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loa
 MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定（docs/rename_tree_plan.md §3.2）
 MistApp._dialog_parent        ：　モーダル表示中はその上に重ねるための親を返す
                           （docs/advance_table_plan.md §3.6/§4.5）
+MistApp._pick_nearest_visible ：　クリック位置に最も近い可視点を探す（Identify/Set Center共通、
+                          docs/identify_speed_plan.md §4）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　**既存の**プロジェクトフォルダ選択ダイアログを開く（プロジェクトでなければ断る）
@@ -138,6 +140,7 @@ from core.las_io import save_las
 from core.format_utils import clamp_height_range, height_slider_bounds
 from core.panel_metrics import catalog_source_metrics, catalog_tree_metrics, pool_metrics
 from core import project_store as ps
+from core import picking as pk
 from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.new_project_dialog import NewProjectDialog
@@ -1738,33 +1741,82 @@ class MistApp(QMainWindow):
             return
         self.scene.start_center_pick_mode()
 
-    def _on_center_pick(self, screen_pt: list[float]):
-        self.panel.reset_center_pick_button()
-        screen_pt = np.array(screen_pt)
+    def _pick_nearest_visible(self, screen_pt) -> tuple[PoolKey, np.ndarray, float] | None:
+        """クリック位置から CENTER_PICK_RADIUS_PX 以内で最も近い可視点を返す。
 
+        戻り値は (key, xyz(3,), 距離²) か、近くに点が無ければ None。
+        Identify（所属表示）と Set Center（回転中心）で共有する
+        （docs/identify_speed_plan.md §4）。
+
+        候補集合は`visible_indices`＝ポリゴン選択と同じ、eye・clip・高さ絞りを
+        通った点だけ。投影行列はクリックごとに1回だけ取って全プールで使い回す
+        （プールごとに取り直すと、途中でカメラが動いたとき別々の行列で投影される）。
+
+        Raises
+        ------
+        ProjectionMismatchError
+            合成行列がvispyのチェーン変換と一致しなかった場合。呼び出し側で
+            エラー表示のうえピックを中止すること。
+        """
+        screen_pt = np.asarray(screen_pt, dtype=np.float64)
+        candidates = self.store.view_state["visible_indices"]
+
+        M = self.scene.screen_projection_matrix()
+        for key, indices in candidates.items():          # 先頭の非空プールで1回だけ検証
+            if len(indices) > 0:
+                sample = self.store.pool_xyz(key)[indices[:1024]]
+                if not self.scene.verify_projection_matrix(M, sample):
+                    raise ProjectionMismatchError(
+                        "投影行列がvispyのチェーン変換と一致しません（カメラ構成に"
+                        "非線形変換が混入した可能性があります）。"
+                    )
+                break
+
+        a, c = pk.pick_planes(M, screen_pt, CENTER_PICK_RADIUS_PX)
+        buf = np.empty((4, pk.PICK_CHUNK), dtype=np.float64)
+
+        best_key = None
         best_xyz = None
-        best_dist2 = None
-        for key, indices in self.store.view_state["visible_indices"].items():
+        best_d2 = np.inf
+        for key, indices in candidates.items():
             if len(indices) == 0:
                 continue
-            xyz = self.store.pool_xyz(key)[indices]
-            try:
-                projected, valid = self.scene.world_to_screen(xyz)
-            except ProjectionMismatchError as e:
-                QMessageBox.critical(self, "エラー", str(e))
-                return
-            if not valid.any():
-                continue
-            d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
-            i = np.argmin(d2)
-            if best_dist2 is None or d2[i] < best_dist2:
-                best_dist2 = d2[i]
-                best_xyz = xyz[i]
+            bbox = self.store.pool_bbox(key)
+            if bbox is not None and pk.box_rejects(a, c, bbox):
+                continue                                  # 1点も触らずに飛ばす（§4.4）
+            xyz = self.store.pool_xyz(key)
+            row, d2 = pk.nearest_on_screen(xyz, indices, M, a, c, screen_pt, buf=buf)
+            if row is not None and d2 < best_d2:
+                best_d2 = d2
+                best_xyz = xyz[row]
+                best_key = key
 
-        if best_xyz is None or best_dist2 > CENTER_PICK_RADIUS_PX ** 2:
+        if best_xyz is None or best_d2 > CENTER_PICK_RADIUS_PX ** 2:
+            return None                                   # 正方形の角は半径より遠い（§4.2）
+        return best_key, best_xyz, best_d2
+
+    def _on_center_pick(self, screen_pt: list[float]):
+        """クリック位置に最も近い可視点へ回転中心を移す。
+
+        探索は`_on_identify_pick`と同じ`_pick_nearest_visible`
+        （docs/identify_speed_plan.md §4）。
+        """
+        self.panel.reset_center_pick_button()
+        dlg = self._show_busy("検索中...")
+        try:
+            hit = self._pick_nearest_visible(screen_pt)
+        except ProjectionMismatchError as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", str(e))
+            return
+
+        if hit is None:
+            dlg.close()
             self.panel.set_status("回転中心: 近くに点が見つかりませんでした")
             return
 
+        _key, best_xyz, _d2 = hit
+        dlg.close()
         self.scene.set_camera_center(best_xyz)
         self.panel.set_status(
             f"回転中心を移動: ({best_xyz[0]:.2f}, {best_xyz[1]:.2f}, {best_xyz[2]:.2f})"
@@ -1781,36 +1833,27 @@ class MistApp(QMainWindow):
         """クリック位置に最も近い可視点の所属を表示する。
 
         点がどのプールにあるかが所属そのものなので、assignmentを引く必要はない（§6.1）。
+        探索は`_pick_nearest_visible`（docs/identify_speed_plan.md §4）。
+        可視点が多いと待たされるのでビジーダイアログを出す。閉じるのは`_redraw()`の後
+        ——ハイライト色の変更は、そのプールのレイヤーをGPUへ積み直させるので、
+        大きいソースを当てたときはそちらも待ち時間のうち（§5.4）。
         """
         self.panel.reset_identify_button()
-        screen_pt = np.array(screen_pt)
+        dlg = self._show_busy("検索中...")
+        try:
+            hit = self._pick_nearest_visible(screen_pt)
+        except ProjectionMismatchError as e:
+            dlg.close()
+            QMessageBox.critical(self, "エラー", str(e))
+            return
 
-        best_xyz = None
-        best_dist2 = None
-        best_key = None
-        for key, indices in self.store.view_state["visible_indices"].items():
-            if len(indices) == 0:
-                continue
-            xyz = self.store.pool_xyz(key)[indices]
-            try:
-                projected, valid = self.scene.world_to_screen(xyz)
-            except ProjectionMismatchError as e:
-                QMessageBox.critical(self, "エラー", str(e))
-                return
-            if not valid.any():
-                continue
-            d2 = np.where(valid, np.sum((projected - screen_pt) ** 2, axis=1), np.inf)
-            i = np.argmin(d2)
-            if best_dist2 is None or d2[i] < best_dist2:
-                best_dist2 = d2[i]
-                best_xyz = xyz[i]
-                best_key = key
-
-        if best_xyz is None or best_dist2 > CENTER_PICK_RADIUS_PX ** 2:
+        if hit is None:
+            dlg.close()
             self.scene.hide_pick_label()
             self.panel.set_status("No point near the click")
             return
 
+        best_key, _best_xyz, _d2 = hit
         kind, ident = best_key
         if kind == POOL_SOURCE:
             text = f"source / {self.store.meta.sources[ident].name}"
@@ -1823,9 +1866,10 @@ class MistApp(QMainWindow):
 
         self._identify_active = True
         self.right_panel.set_highlight(self._highlighted_source_id, self._highlighted_tree_id)
+        self._redraw()
+        dlg.close()
         self.scene.show_pick_label(text)
         self.panel.set_status(text)
-        self._redraw()
 
     def _on_view_preset(self, name: str):
         """ビュープリセット切替。向きだけを変える（距離は変えない、§3）。

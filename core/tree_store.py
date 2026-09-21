@@ -93,6 +93,7 @@ TreeStore.load_tree    ：　Trees/<tid>/の3ファイルを個体プールへ�
 TreeStore.unload_tree  ：　個体プールを破棄する（未保存の変更があれば拒否）
 TreeStore.is_source_loaded / is_tree_loaded / is_tree_dirty / has_loaded_pools
 TreeStore.pool_xyz     ：　PoolKeyからそのプールのxyzを取り出す
+TreeStore.pool_bbox    ：　プール1つ分の目録bbox（ピックの棄却用。実体より広い、docs/identify_speed_plan.md §4.4）
 TreeStore.pool_len     ：　PoolKeyからそのプールの点数を取り出す
 TreeStore._reset_source_view_flags / _reset_tree_view_flags：　ロード時にeye/lockを
                           初期値へ明示代入する（setdefaultではない、docs/unload_visibility_reset_plan.md §2.3）
@@ -674,6 +675,21 @@ class TreeStore:
         kind, ident = key
         pool = self.loaded_sources[ident] if kind == POOL_SOURCE else self.loaded_trees[ident]
         return pool.xyz
+
+    def pool_bbox(self, key: PoolKey) -> ps.BBox | None:
+        """プールの目録bbox。npyもxyzも読まない（§11.4）。
+
+        未分類プールにはソース**全体**の箱（プールはその部分集合）、個体プールには
+        その個体そのものの箱（`_refresh_tree_meta`が編集のたびに測り直す）を返す。
+        clip_maskもheight_rangeも反映していないので、**実際に見えている点より広い**。
+        ピックのプール単位の棄却（docs/identify_speed_plan.md §4.4）専用で、
+        「この箱の外なら1点も無い」という向きにだけ使うこと。
+        実測の箱が要るときは`_pool_xyz_bounds`（そちらは1パス測りに行く）。
+        """
+        kind, ident = key
+        entry = (self.meta.sources.get(ident) if kind == POOL_SOURCE
+                 else self.meta.trees.get(ident))
+        return None if entry is None else entry.bbox
 
     def pool_len(self, key: PoolKey) -> int:
         return len(self.pool_xyz(key))
