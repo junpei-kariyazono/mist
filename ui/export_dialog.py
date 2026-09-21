@@ -137,8 +137,7 @@ class ExportSelectionDialog(QDialog):
             self._splitter.setSizes(memo)
         else:
             panes = list(self._panes.values())
-            self._splitter.setSizes(_split_sizes([p.ideal_height() for p in panes],
-                                                 [p.floor_height() for p in panes],
+            self._splitter.setSizes(_split_sizes([p.floor_height() for p in panes],
                                                  self._splitter.height()))
 
     def selected_source_ids(self) -> list[int]:

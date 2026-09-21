@@ -399,8 +399,9 @@ ui/
              single `QFileDialog.getExistingDirectory` call relying on the file dialog's own
              (easy-to-miss) "create new folder" button.
   select_pane.py - `GroupSpec` (dataclass: key/title/names/colors) + `_split_sizes` (pure
-             function, `QSplitter.setSizes` initial-height rule, no `QApplication`, covered by
-             the pytest suite) + `_GroupPane` (`QWidget`: a fixed header bar — tri-state
+             function, `QSplitter.setSizes` initial-height rule — always an even split across
+             panes, never below a pane's `floor`, no `QApplication`, covered by the pytest suite,
+             docs/export_equal_split_plan.md) + `_GroupPane` (`QWidget`: a fixed header bar — tri-state
              `QCheckBox` + bold `QLabel`, styled like `loaded_tree._FOLDER_BG` — above an
              independent `QListView`/`QStandardItemModel`), used by `ui/export_dialog.py`
              (docs/export_select_header_plan_v02.md). The header bar is an ordinary widget in an
@@ -424,8 +425,10 @@ ui/
              row checkbox's actual x via `QStyle.SE_ItemViewItemCheckIndicator` (Fusion measures
              3px, but this is never hardcoded) and copies it into the header layout's left
              margin — must run from `showEvent`, since nothing is measurable before layout runs.
-             `ideal_height()`/`floor_height()` (header height + N/3 rows respectively) feed
-             `_split_sizes`. Collapsing a pane down to just its header needs two settings
+             `floor_height()` (header height + up to 3 rows) feeds `_split_sizes` as the
+             per-pane minimum — the equal-split rule itself needs no per-pane content size, so
+             there is no `ideal_height()` (docs/export_equal_split_plan.md). Collapsing a pane
+             down to just its header needs two settings
              together, not one: `QSplitter.setChildrenCollapsible(False)` (else Qt stops at
              `minimumSizeHint`, never reaching the header-only state) and the pane's own
              `setMinimumHeight(header height)` (else Qt would let the pane vanish entirely,

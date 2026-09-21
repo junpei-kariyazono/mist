@@ -16,15 +16,15 @@ viewport の子として浮かせたこと」に由来する**（同v02 §2.1）
 クラス・関数一覧：
 ──────────────────────────────────────
 GroupSpec        ：　1ペインぶんの入力（key / title / names / colors）をまとめたdataclass
-_split_sizes     ：　[モジュール関数] `QSplitter.setSizes` に渡す初期の高さを決める純関数
-                    （`QApplication`不要、tests/test_export_group_check.pyで検証）
+_split_sizes     ：　[モジュール関数] `QSplitter.setSizes` に渡す初期の高さを決める純関数——
+                    常に等分（`floor`は下回らせない）（`QApplication`不要、
+                    tests/test_export_group_check.pyで検証、docs/export_equal_split_plan.md）
 _GroupPane       ：　見出しバー（`QWidget`）＋`QListView`＋`QStandardItemModel`の1ペイン
 
 [_GroupPaneの公開API]
 _GroupPane.align_header   ：　見出しのチェックボックスの左端を、行のチェックボックスの
                              実測位置に合わせる（レイアウトが決まってから、showEventで呼ぶ）
-_GroupPane.ideal_height   ：　全行が入りきる高さ（見出し＋全行ぶん）
-_GroupPane.floor_height   ：　最低限見せたい高さ（見出し＋3行ぶん）
+_GroupPane.floor_height   ：　最低限見せたい高さ（見出し＋3行ぶん）。`_split_sizes`の下限に使う
 _GroupPane.checked_ids    ：　チェックされている行のidentのリストを返す
 _GroupPane.counts         ：　(チェック済み件数, 全件数)。ExportSelectionDialog下部の
                              選択件数表示が使う
@@ -77,28 +77,25 @@ class GroupSpec:
     colors: dict[int, list[float]]
 
 
-def _split_sizes(ideals: list[int], floors: list[int], total: int) -> list[int]:
+def _split_sizes(floors: list[int], total: int) -> list[int]:
     """`QSplitter.setSizes` に渡す初期の高さを決める（`QApplication` 不要）。
 
-    `ideals` : そのペインの中身が全部入りきる高さ（見出し＋全行）
     `floors` : そのペインに最低限渡したい高さ（見出し＋3行）
     `total`  : スプリッタの高さ
 
-    規則：
-      * 全部入りきるなら**必要なだけ**渡し、余りは `ideals` が最大のペインへ。
-        ソースが3件・個体が500件のとき、件数比で機械的に割ると
-        ソース側が1行しか見えないという残念な初期状態になるのを避ける
-      * 入りきらないなら `ideals` の比で割り、`floors` を下回らせない
-        （`QSplitter` 側で総和が合わなければ Qt が調整する）
+    規則：**常に等分**する（Source/Treeの縦幅を同じにしたい、という要望に沿う——
+    件数比で配分すると件数の少ない方が極端に小さくなっていた旧仕様の置き換え、
+    docs/export_equal_split_plan.md）。端数は最後のペインへ足し、合計は`total`に
+    保つ。ただし`floors`は下回らせない——それでも足りなければ合計が`total`を
+    超えるが、`QSplitter`側の調整に任せる。
     """
-    if not ideals:
+    if not floors:
         return []
-    if sum(ideals) <= total:
-        sizes = list(ideals)
-        sizes[ideals.index(max(ideals))] += total - sum(ideals)
-        return sizes
-    s = sum(ideals) or 1
-    return [max(total * v // s, f) for v, f in zip(ideals, floors)]
+    n = len(floors)
+    base = total // n
+    sizes = [base] * n
+    sizes[-1] += total - base * n
+    return [max(s, f) for s, f in zip(sizes, floors)]
 
 
 class _GroupPane(QWidget):
@@ -251,12 +248,6 @@ class _GroupPane(QWidget):
         lay = self._header.layout()
         m = lay.contentsMargins()
         lay.setContentsMargins(max(x, 0), m.top(), m.right(), m.bottom())
-
-    def ideal_height(self) -> int:
-        """このペインの中身が全部入りきる高さ（見出し＋全行）。呼び出し元が
-        `_GroupPane`を空のグループでは作らないので、行は必ず1件以上ある。"""
-        model = self._view.model()
-        return self._header.height() + self._view.sizeHintForRow(0) * model.rowCount()
 
     def floor_height(self) -> int:
         """このペインに最低限渡したい高さ（見出し＋最大3行）。"""

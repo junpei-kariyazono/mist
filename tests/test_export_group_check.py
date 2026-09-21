@@ -55,37 +55,32 @@ def test_group_check_state_checked_and_partial_differ():
 # ── _split_sizes（ui/select_pane.py） ─────────────────────────────
 
 def test_split_sizes_empty():
-    assert _split_sizes([], [], 400) == []
+    assert _split_sizes([], 400) == []
 
 
 def test_split_sizes_one_pane():
     # ペインが1つなら全部渡す
-    assert _split_sizes([100], [50], 400) == [400]
+    assert _split_sizes([50], 400) == [400]
 
 
-def test_split_sizes_both_fit():
-    # 両方入りきる → 必要なだけ渡し、余りは大きい方へ
-    assert _split_sizes([100, 200], [50, 50], 400) == [100, 300]
+def test_split_sizes_equal_split():
+    # 常に等分——件数（中身の量）に関わらずSource/Treeの縦幅を同じにする
+    assert _split_sizes([50, 50], 400) == [200, 200]
 
 
-def test_split_sizes_exactly_fit():
-    assert _split_sizes([150, 250], [50, 50], 400) == [150, 250]
-
-
-def test_split_sizes_proportional():
-    # 入りきらない → 必要量の比で割る
-    assert _split_sizes([200, 600], [50, 50], 400) == [100, 300]
+def test_split_sizes_remainder_goes_to_last():
+    # 割り切れない端数は最後のペインへ足す（合計はtotalのまま）
+    assert _split_sizes([50, 50], 401) == [200, 201]
 
 
 def test_split_sizes_respects_floor():
-    # 比だけで割ると上が4pxになる場面でも、下限は割らない
-    sizes = _split_sizes([10, 990], [80, 80], 400)
-    assert sizes[0] == 80
+    # 等分だと下限を割る場面でも、floorは下回らせない
+    assert _split_sizes([80, 80], 100) == [80, 80]
 
 
 def test_split_sizes_total_is_preserved_when_fitting():
-    # 入りきる場合は合計がtotalに一致する（余りを捨てない）
-    assert sum(_split_sizes([100, 200], [50, 50], 400)) == 400
+    # floorに掛からない場合は合計がtotalに一致する（余りを捨てない）
+    assert sum(_split_sizes([50, 50], 400)) == 400
 
 
 # ── _format_selection_count（ui/export_dialog.py） ────────────────
