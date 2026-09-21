@@ -1,7 +1,7 @@
 """LASインポート import_las_to_npy に関するテスト（docs/data_structure_v3.md §10.1）。
 
-インポートの出口は `raw/Sources/<sid>/xyz.npy`（不変・版を持たない）と、
-ゼロ埋めの `data/Sources/<sid>/<rev>/assignment.npy`（全点未分類）の2つ。
+インポートの出口は `raw/sources/<sid>/xyz.npy`（不変・版を持たない）と、
+ゼロ埋めの `data/sources/<sid>/<rev>/assignment.npy`（全点未分類）の2つ。
 目録の更新とコミットはこの関数の責務ではない（`TreeStore.import_las_files` が行う）。
 """
 
@@ -156,6 +156,22 @@ def test_import_reclaims_raw_of_a_sid_absent_from_the_catalog(las_file, tmp_path
     result, rev = _import(path, folder, empty_cat)
     assert result["n_points"] == len(xyz)
     assert np.allclose(np.load(ps.raw_xyz_path(folder, 1)), xyz, atol=1e-3)
+
+
+def test_import_las_into_legacy_project(las_file, built_project):
+    """大文字（`raw/Sources`）で作られた既存プロジェクトへのインポートは大文字側に入る
+    （docs/lowercase_pool_dirs_plan.md §7.2 テスト5）。
+    """
+    path, xyz = las_file
+    folder = built_project.folder
+    (folder / "raw" / "sources").rename(folder / "raw" / "Sources")
+
+    result, rev = _import(path, folder, built_project.meta, source_id=3)
+
+    assert result["n_points"] == len(xyz)
+    assert (folder / "raw" / "Sources" / "0003" / "xyz.npy").exists()
+    # `raw/` 直下に新しい綴りのディレクトリが増えていないこと（実名で確認、§7.2）
+    assert {p.name for p in (folder / "raw").iterdir()} == {"Sources"}
 
 
 def test_import_never_deletes_raw_of_a_sid_in_the_catalog(las_file, tmp_path, built_project):

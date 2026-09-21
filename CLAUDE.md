@@ -677,7 +677,7 @@ pools never intersect (invariant 11):
 - **unclassified pool**, per source — `TreeStore.loaded_sources[sid] = SourcePool(xyz, local_id)`,
   holding only the points whose `assignment == 0`
 - **individual pool**, per individual — `TreeStore.loaded_trees[tid] = TreePool(xyz, source_id,
-  local_id)`, i.e. `data/Trees/<tid>/<ref>/`'s three arrays as-is
+  local_id)`, i.e. `data/trees/<tid>/<ref>/`'s three arrays as-is
 
 There is no in-memory `assignment` array: pool membership *is* the assignment. Each pool carries
 the `local_id` (and the individual pool also the `source_id`) needed to write the assignment back
@@ -691,10 +691,10 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
 - **Load a source** (`TreeStore.load_source`) — reads the current generation's `assignment.npy`
   (via `project_store.load_source_assignment`), applies any unsaved `pending` for that source
   (otherwise points already moved to an individual would reappear as unclassified and break
-  invariant 11), takes `== 0` as `local_id`, and gathers those rows out of `raw/Sources/<sid>/
+  invariant 11), takes `== 0` as `local_id`, and gathers those rows out of `raw/sources/<sid>/
   xyz.npy` via `mmap_mode="r"` in 1M-row chunks, so the whole file is read from disk but only the
   unclassified points stay in RAM.
-- **Load an individual** (`load_tree`) — reads the current generation's `data/Trees/<tid>/<ref>/
+- **Load an individual** (`load_tree`) — reads the current generation's `data/trees/<tid>/<ref>/
   {xyz,source_id,local_id}.npy` (via `project_store.load_tree_arrays`).
 - **Unload** — drops the pool, its `clip_mask` entry and the clip history. Under auto-save a
   source is never unloaded with unsaved `pending` (the only operation that creates `pending`,
@@ -752,32 +752,32 @@ A project folder is a **generational, reference-based store** (json_version: 3,
 <project_folder>/
 ├── project.json                 {json_version:3, rev, prev_rev}  ← the ONLY mutable file
 ├── raw/
-│   └── Sources/0001/xyz.npy     (N,3) float64  immutable, fixed at import, never versioned
+│   └── sources/0001/xyz.npy     (N,3) float64  immutable, fixed at import, never versioned
 ├── revs/
 │   ├── 000012-a3f1.json         catalog for generation 000012-a3f1 — immutable once written
 │   └── 000011-7b09.json         the previous generation's catalog (kept alongside the current one)
 └── data/
-    ├── Sources/0001/000012-a3f1/assignment.npy     (N,) int32
-    └── Trees/0007/000005-2b7c/{xyz,source_id,local_id}.npy
+    ├── sources/0001/000012-a3f1/assignment.npy     (N,) int32
+    └── trees/0007/000005-2b7c/{xyz,source_id,local_id}.npy
 ```
 
 - `project.json` holds nothing but a pointer (`rev` = current generation, `prev_rev` = the one
   before it) and is the **only file ever replaced in place**; every other path is written once
   under a brand-new name and never touched again.
-- `raw/Sources/<sid>/xyz.npy` is the immutable source coordinates from import — it has no
+- `raw/sources/<sid>/xyz.npy` is the immutable source coordinates from import — it has no
   version directory, because it never changes.
 - `revs/<rev>.json` is a **catalog**: the complete state of one generation (every source and
   every individual, including the ones untouched that generation — not a diff). It carries
   `next_source_id`/`next_tree_id` and, per source/individual, a `ref` field pointing at which
   generation's version of that object's data to use.
-- `data/Sources/<sid>/<ref>/assignment.npy` and `data/Trees/<tid>/<ref>/{xyz,source_id,
+- `data/sources/<sid>/<ref>/assignment.npy` and `data/trees/<tid>/<ref>/{xyz,source_id,
   local_id}.npy` are per-object, per-generation versions — `<ref>` is the rev id of the
   generation that *wrote* that version, not necessarily the current one. An object that hasn't
   changed in a while keeps pointing at an old `<ref>`; the current catalog just carries its
   `ref` forward unchanged (v3 §4.4).
 - **Only two generations are kept on disk at a time** (the current `rev` and `prev_rev`);
   garbage collection deletes everything else (see "Generational commit"). `raw/` is the one
-  exception — orphaned `raw/Sources/<sid>/` directories (no catalog references them) are never
+  exception — orphaned `raw/sources/<sid>/` directories (no catalog references them) are never
   auto-deleted, only reported, since re-creating them means re-importing the original LAS.
 - **Colors and view_state (visibility/lock/clip) are still not persisted** — they are reassigned
   from `PALETTE_COLORS` and default flags on every open (v3 §4.2).
@@ -786,6 +786,12 @@ A project folder is a **generational, reference-based store** (json_version: 3,
 `UnsupportedProjectVersionError` when `json_version` is missing or is `2` (or any value other
 than `3`), and `_open_project` shows an error dialog and aborts (v3 §8). There is no migration
 path from v2 or v1.
+
+Directory spelling is lowercase (`raw/sources`, `data/sources`, `data/trees`).
+Projects created before this change use `Sources` / `Trees`; they are read and
+written in place, never renamed — `project_store._pool_dir` falls back to the
+uppercase name when the lowercase one is absent, and reads, writes and garbage
+collection all share that single decision. New directories are always lowercase.
 
 - "Open Project" → `MistApp._on_open_project` picks a folder, refuses it (with a warning dialog,
   no writes) unless `project_store.looks_like_project` says it already is one, then closes
@@ -817,8 +823,8 @@ path from v2 or v1.
 - "Import LAS" → `MistApp._on_import_las` requires `self.project_folder`, then delegates the
   whole batch to `TreeStore.import_las_files(paths, on_file, on_progress)` (v3 §10.1), which:
   allocates **one** rev id for the whole batch; for each file, writes
-  `raw/Sources/<sid>/xyz.npy` via `open_memmap` streamed straight from laspy's `chunk_iterator`
-  (peak RAM = one chunk) plus a zeroed `data/Sources/<sid>/<rev>/assignment.npy`, and registers
+  `raw/sources/<sid>/xyz.npy` via `open_memmap` streamed straight from laspy's `chunk_iterator`
+  (peak RAM = one chunk) plus a zeroed `data/sources/<sid>/<rev>/assignment.npy`, and registers
   it via `TreeStore.add_source`; then writes the new catalog and replaces `project.json` in one
   commit. **The import always finishes unloaded** — the new rows appear in the list, nothing
   appears in the 3D view. If any file fails, nothing was ever committed (writes never touch an
@@ -840,11 +846,11 @@ path from v2 or v1.
   generation is created for a no-op save, though in practice `_on_create_tree` always has
   something to save. Otherwise, in order:
   1. every `tid` in `dirty_trees` → `project_store.write_tree_arrays` writes all three files
-     fresh under `data/Trees/<tid>/<new_rev>/` (an individual is only ever edited while loaded,
+     fresh under `data/trees/<tid>/<new_rev>/` (an individual is only ever edited while loaded,
      so memory holds all of its points, v2 §7.1)
   2. every source in `pending` → read the *current* version's `assignment.npy`, scatter the
      recorded `(local_id array, tree_id)` edits into a copy, write it fresh under
-     `data/Sources/<sid>/<new_rev>/assignment.npy` via `write_source_assignment`; `n_assigned`
+     `data/sources/<sid>/<new_rev>/assignment.npy` via `write_source_assignment`; `n_assigned`
      is recomputed from the written array. **This works for sources that are not loaded**
      (v2 §7.2) since the edits are keyed by `source_id`/`local_id`, not by pool membership
   3. build the new catalog (untouched objects' `ref` carried forward unchanged) and commit it —
@@ -873,7 +879,7 @@ to stage or roll forward/back:
   specifically so that a crashed generation's leftover files (which reuse the same sequence
   number on retry, since the pointer never advanced) can never collide with the retry's files —
   the two are always different names.
-- Object data (`raw/`, `data/Sources/*/*/assignment.npy`, `data/Trees/*/*/*.npy`) is written
+- Object data (`raw/`, `data/sources/*/*/assignment.npy`, `data/trees/*/*/*.npy`) is written
   straight to its final path and fsynced — no temp-file dance, because the path is brand new and
   nothing references it yet.
 - `revs/<rev>.json` and `project.json` *do* go through "temp file → fsync → `os.replace`", since
@@ -885,10 +891,10 @@ to stage or roll forward/back:
   intermediate state to recover from, so v3 has no rollback/roll-forward machinery at all.
 - **Garbage collection** (`project_store.collect_garbage`, called after every save/import/rename
   and on every open) deletes whatever the current and previous catalogs' `sources[*].ref` /
-  `trees[*].ref` don't reference: stale `revs/*.json`, stale `data/Sources/*/*/` and
-  `data/Trees/*/*/` version directories, and entire `data/` object directories for
+  `trees[*].ref` don't reference: stale `revs/*.json`, stale `data/sources/*/*/` and
+  `data/trees/*/*/` version directories, and entire `data/` object directories for
   source/tree ids that have dropped out of both catalogs. It never touches `raw/` — an orphaned
-  `raw/Sources/<sid>/` is only ever reported (`TreeStore.orphan_raw_source_ids`, surfaced as a
+  `raw/sources/<sid>/` is only ever reported (`TreeStore.orphan_raw_source_ids`, surfaced as a
   one-line status-bar note by `_orphan_raw_note` in `main.py`), never deleted, since it's the
   only truly unrecoverable data in the project. **Garbage-collection failures are silently
   ignored** — anything left behind is just an unreferenced file, harmless to correctness, and
@@ -942,7 +948,7 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
   new tree_id), ...]`, the assignment write-backs owed to disk. Appended by `create_tree` for both
   kinds of source (points taken from the unclassified pool and points stolen from another
   individual produce the same record shape).
-- `TreeStore.dirty_trees: set[int]` — individuals whose `data/Trees/<tid>/` files must be written
+- `TreeStore.dirty_trees: set[int]` — individuals whose `data/trees/<tid>/` files must be written
   fresh under the next generation's rev id on save.
   A `create_tree` that steals points puts **both** the new and the robbed individual in here.
   `has_unsaved_changes()` is `bool(pending or dirty_trees)`.
@@ -1002,7 +1008,7 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
 - `TreeStore.rename_tree(tree_id, new_name) -> bool` — `True` if it committed a new generation on
   the spot (no unsaved changes were pending), `False` if the rename was folded into `meta` only
   and will ride along with the next `save()`.
-- `TreeStore.orphan_raw_source_ids: list[int]` — `raw/Sources/<sid>/` directories the last garbage
+- `TreeStore.orphan_raw_source_ids: list[int]` — `raw/sources/<sid>/` directories the last garbage
   collection found unreferenced by either kept catalog; never auto-deleted, surfaced as a status
   note only (see "Generational commit").
 
@@ -1403,12 +1409,12 @@ confirmation before exporting.
 - Otherwise prompts for an output folder via `QFileDialog.getExistingDirectory`.
 - For each selected `source_id`, reads the current generation's `assignment.npy` via
   `project_store.load_source_assignment(folder, meta, source_id)`, takes `== 0`, gathers those
-  rows from `raw/Sources/<sid>/xyz.npy` via `load_source_xyz(..., mmap=True)` (1M-row chunks) —
+  rows from `raw/sources/<sid>/xyz.npy` via `load_source_xyz(..., mmap=True)` (1M-row chunks) —
   independent of load state and of `clip_mask`/`tree_visible`/`source_visible`/`height_range` —
   and writes them via
   `core.las_io.save_las(folder / "sources" / f"{Path(meta.sources[sid].name).stem}.las", xyz)`.
   Sources with zero unclassified points are skipped.
-- For each selected `tree_id`, reads the current generation's `data/Trees/<tid>/<ref>/` arrays
+- For each selected `tree_id`, reads the current generation's `data/trees/<tid>/<ref>/` arrays
   via `project_store.load_tree_arrays(folder, meta, tree_id)` as-is (no source file is opened)
   and writes them via
   `core.las_io.save_las(folder / "trees" / f"{meta.trees[tid].name}.las", xyz)`.

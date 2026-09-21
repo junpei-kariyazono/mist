@@ -89,7 +89,7 @@ MIST/
 ├── project.json                        # {json_version:3, rev, prev_rev} だけを持つポインタ
 │
 ├── raw/
-│   └── Sources/
+│   └── sources/
 │       └── 0001/                       # ソースID（4桁ゼロ埋め、表示名は目録のみが持つ）
 │           └── xyz.npy                 # (N,3) float64  ★不変・版を持たない（インポート時に確定）
 │
@@ -98,11 +98,11 @@ MIST/
 │   └── 000011-7b09.json                # 1つ前の世代の目録
 │
 └── data/
-    ├── Sources/
+    ├── sources/
     │   └── 0001/
     │       └── 000012-a3f1/            # このassignment.npyを書いた世代のrev ID
     │           └── assignment.npy      # (N,)  int32    0=未分類、n>0=個体n
-    └── Trees/
+    └── trees/
         └── 0007/
             └── 000005-2b7c/            # この個体を最後に編集した世代のrev ID
                 ├── xyz.npy             # (M,3) float64  個体に属する点（rawからのコピー）

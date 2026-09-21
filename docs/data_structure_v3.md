@@ -66,7 +66,7 @@ v3 では次を満たす。
 ├── project.json                        # 現在の世代を指すポインタ。数百バイト
 │
 ├── raw/
-│   └── Sources/
+│   └── sources/
 │       ├── 0001/
 │       │   └── xyz.npy                 # (N,3) float64  ★不変・版を持たない
 │       └── 0002/
@@ -77,13 +77,13 @@ v3 では次を満たす。
 │   └── 000011-7b09.json                # 1 つ前
 │
 └── data/
-    ├── Sources/
+    ├── sources/
     │   └── 0001/
     │       ├── 000009-4d81/
     │       │   └── assignment.npy      # (N,) int32
     │       └── 000012-a3f1/
     │           └── assignment.npy
-    └── Trees/
+    └── trees/
         └── 0007/
             ├── 000005-2b7c/
             │   ├── xyz.npy             # (M,3) float64
@@ -94,6 +94,11 @@ v3 では次を満たす。
                 ├── source_id.npy
                 └── local_id.npy
 ```
+
+ディレクトリ名は小文字。json_version:3 の途中まで `Sources` / `Trees` と
+大文字で作っていたため、**小文字のディレクトリが無く大文字のディレクトリがあれば
+そちらを使う**（`project_store._pool_dir`）。改名も移行もしない。
+新しく作るディレクトリは常に小文字で、読み・書き・ゴミ回収は同じ判定を共有する。
 
 ### 2.1 3 つの領域
 
@@ -107,13 +112,13 @@ v3 では次を満たす。
 
 ### 2.2 バージョンディレクトリ
 
-`data/Sources/<sid>/<rev>/` と `data/Trees/<tid>/<rev>/` の `<rev>` は、
+`data/sources/<sid>/<rev>/` と `data/trees/<tid>/<rev>/` の `<rev>` は、
 **その版が書かれた世代の rev ID** であり、現在の世代の rev ID ではない。
 上の例では、個体 0007 は世代 `000005-2b7c` 以降変更されておらず、
 世代 `000012-a3f1` もその版をそのまま参照している。
 
 2 世代しか保持しないため、**各オブジェクトのディレクトリに並ぶ版は最大 2 つ**である。
-`data/Trees/0007/` を開けば、その個体が最後にいつ変更されたかが一目で分かる。
+`data/trees/0007/` を開けば、その個体が最後にいつ変更されたかが一目で分かる。
 
 ソースと個体でディレクトリの構造を揃えてある（ソースのファイルは
 `assignment.npy` 1 つだけだが、`<rev>/` の階層は省略しない）。
@@ -130,11 +135,11 @@ v2 §2.2 / §2.3 から変更しない。`.npy`（非圧縮・生バイナリ）
 
 | ファイル | dtype | 備考 |
 |---|---|---|
-| `raw/Sources/<sid>/xyz.npy` | `float64` (N,3) | 絶対座標をそのまま保持 |
-| `data/Sources/<sid>/<rev>/assignment.npy` | `int32` (N,) | `0`=未分類 / `n>0`=個体 n。**負値は存在しない** |
-| `data/Trees/<tid>/<rev>/xyz.npy` | `float64` (M,3) | `raw` からのコピー（キャッシュ） |
-| `data/Trees/<tid>/<rev>/source_id.npy` | `uint16` (M,) | 最大 65535 ソース。`0` は無効値 |
-| `data/Trees/<tid>/<rev>/local_id.npy` | `int32` (M,) | 由来ソース内インデックス |
+| `raw/sources/<sid>/xyz.npy` | `float64` (N,3) | 絶対座標をそのまま保持 |
+| `data/sources/<sid>/<rev>/assignment.npy` | `int32` (N,) | `0`=未分類 / `n>0`=個体 n。**負値は存在しない** |
+| `data/trees/<tid>/<rev>/xyz.npy` | `float64` (M,3) | `raw` からのコピー（キャッシュ） |
+| `data/trees/<tid>/<rev>/source_id.npy` | `uint16` (M,) | 最大 65535 ソース。`0` は無効値 |
+| `data/trees/<tid>/<rev>/local_id.npy` | `int32` (M,) | 由来ソース内インデックス |
 
 ---
 
@@ -233,12 +238,12 @@ v2 §2.2 / §2.3 から変更しない。`.npy`（非圧縮・生バイナリ）
 | `created_at` | str | 生成時刻（UTC、RFC 3339） |
 | `next_source_id` / `next_tree_id` | int | 次に発行する ID。単調増加 |
 | `sources[sid].name` | str | 元 LAS のファイル名（表示・エクスポート時の stem） |
-| `sources[sid].ref` | str | `data/Sources/<sid>/<ref>/assignment.npy` を指す rev ID |
-| `sources[sid].n_points` | int | `raw/Sources/<sid>/xyz.npy` の行数 |
+| `sources[sid].ref` | str | `data/sources/<sid>/<ref>/assignment.npy` を指す rev ID |
+| `sources[sid].n_points` | int | `raw/sources/<sid>/xyz.npy` の行数 |
 | `sources[sid].n_assigned` | int | `assignment > 0` の点数（未分類 % の算出用キャッシュ） |
 | `sources[sid].bbox` | [[x,y,z],[x,y,z]] | min / max |
 | `trees[tid].name` | str | 個体名（ユーザー入力・任意文字列） |
-| `trees[tid].ref` | str | `data/Trees/<tid>/<ref>/` を指す rev ID |
+| `trees[tid].ref` | str | `data/trees/<tid>/<ref>/` を指す rev ID |
 | `trees[tid].n_points` | int | 個体の点数 |
 | `trees[tid].sources` | {sid(str): 点数(int)} | 由来ソースと点数のサマリ。開始位置は持たない（v2 §8.1） |
 | `trees[tid].bbox` | [[x,y,z],[x,y,z]] | 表示範囲用 |
@@ -252,9 +257,9 @@ v2 §2.2 / §2.3 から変更しない。`.npy`（非圧縮・生バイナリ）
 目録 `cat` を持っているとき、各データの位置は次で決まる。
 
 ```python
-raw_xyz(sid)      = raw/Sources/{sid:04d}/xyz.npy
-assignment(sid)   = data/Sources/{sid:04d}/{cat.sources[sid].ref}/assignment.npy
-tree_dir(tid)     = data/Trees/{tid:04d}/{cat.trees[tid].ref}/
+raw_xyz(sid)      = raw/sources/{sid:04d}/xyz.npy
+assignment(sid)   = data/sources/{sid:04d}/{cat.sources[sid].ref}/assignment.npy
+tree_dir(tid)     = data/trees/{tid:04d}/{cat.trees[tid].ref}/
 ```
 
 **目録を経由しないファイルアクセスを書いてはならない。** パス解決はこの 3 つの
@@ -292,14 +297,14 @@ dirty_trees: set[int]                                  # 書き直すべき個�
 
 1. 現在の目録 `cat_cur` を読み、新しい rev ID `R` を採番する（§3.1）
 2. **dirty な個体を書く。** `dirty_trees` の各 `tid` について
-   `data/Trees/<tid>/R/{xyz,source_id,local_id}.npy` を作成し、`fsync` する。
+   `data/trees/<tid>/R/{xyz,source_id,local_id}.npy` を作成し、`fsync` する。
    個体はロード中にしか変更されず、ロード中は全点がメモリにあるので全書き換えでよい
 3. **assignment を書き戻す。** `pending` の各 `sid` について:
    ```python
    a = np.load(assignment(sid))            # 現在の版を読む。500 万点なら 20 MB
    for local_ids, tid in pending[sid]:
        a[local_ids] = tid                  # 飛び飛びの位置への scatter write
-   np.save(data/Sources/<sid>/R/assignment.npy, a)
+   np.save(data/sources/<sid>/R/assignment.npy, a)
    fsync
    n_assigned = int(np.count_nonzero(a > 0))
    ```
@@ -346,12 +351,12 @@ gather 等で利用してよい（v2 §7.2 の理由は v3 でも有効。特に
 
 削除する:
   - revs/*.json のうち、rev でも prev_rev でもないもの
-  - data/Sources/<sid>/<v>/ のうち、<v> が参照集合に無いもの
-  - data/Trees/<tid>/<v>/  のうち、<v> が参照集合に無いもの
+  - data/sources/<sid>/<v>/ のうち、<v> が参照集合に無いもの
+  - data/trees/<tid>/<v>/  のうち、<v> が参照集合に無いもの
   - data/ のうち、どちらの目録にも存在しない sid / tid のディレクトリ
 
 削除しない（報告のみ）:
-  - raw/Sources/<sid>/ のうち、どちらの目録にも存在しない sid
+  - raw/sources/<sid>/ のうち、どちらの目録にも存在しない sid
 ```
 
 `raw/` だけは自動削除しない。**プロジェクト内で唯一、失うと復旧できないデータ**
@@ -408,9 +413,9 @@ docs/unassign_tree_plan.md）。`trees[tid]` の行が目録から消えるた�
   （1 つ前の世代の目録が同じ `tid` で別のデータを指しているため）
 
 **ゴミ回収との関係。** 削除の世代 R の時点では 1 つ前（R-1）がまだその個体を参照して
-いるので、`data/Trees/<tid>/` は残る。つまり `project.json` を R-1 に書き換えれば
+いるので、`data/trees/<tid>/` は残る。つまり `project.json` を R-1 に書き換えれば
 個体は復活する。次の保存（R+1）で prev が R になり、参照されなくなった
-`data/Trees/<tid>/` が回収される。**戻せるのは 1 世代のあいだだけ**である。
+`data/trees/<tid>/` が回収される。**戻せるのは 1 世代のあいだだけ**である。
 
 実装上の注意: 削除は `TreeStore.meta.trees` から直接キーを取り除く形で行われるため、
 そのままでは `_commit_generation` が返す「1 つ前の世代」のスナップショットまで
@@ -441,9 +446,9 @@ docs/unassign_tree_plan.md）。`trees[tid]` の行が目録から消えるた�
 **目録が参照するファイルが実在するか**のみを確認する。
 
 ```
-sources[*] について  raw/Sources/<sid>/xyz.npy
-                     data/Sources/<sid>/<ref>/assignment.npy
-trees[*] について    data/Trees/<tid>/<ref>/{xyz,source_id,local_id}.npy
+sources[*] について  raw/sources/<sid>/xyz.npy
+                     data/sources/<sid>/<ref>/assignment.npy
+trees[*] について    data/trees/<tid>/<ref>/{xyz,source_id,local_id}.npy
 ```
 
 ファイル 40 本程度に対する `exists()` なので、プロジェクトの規模によらず一瞬で終わる。
@@ -489,7 +494,7 @@ v2 §5 から、番号と内容を引き継ぐ（12 のみ新規）。
 | 5 | 各 `(source_id[i], local_id[i])` について `assignment[local_id[i]] == tid` |
 | 6 | `local_id[i] < sources[source_id[i]].n_points` |
 | 7 | 1 点は高々 1 個体にしか属さない（`assignment` が単一値である以上、自動的に保証される） |
-| 8 | `Trees の xyz[i] == raw の xyz[local_id[i]]` |
+| 8 | `trees の xyz[i] == raw の xyz[local_id[i]]` |
 | 9 | `(assignment >= 0).all()` … 負値は存在しない |
 | 10 | `(source_id >= 1).all()` … `0` は無効値のセンチネル |
 | 11 | メモリ上で、未分類プールと個体プールは点として交わらない |
@@ -622,9 +627,9 @@ v2 §5 から、番号と内容を引き継ぐ（12 のみ新規）。
 1. 新しい rev ID `R` を採番する
 2. 各 LAS について:
    - `next_source_id` から `sid` を発行する
-   - `np.lib.format.open_memmap` で `raw/Sources/<sid>/xyz.npy` を確保し、
+   - `np.lib.format.open_memmap` で `raw/sources/<sid>/xyz.npy` を確保し、
      laspy の `chunk_iterator` から直接書き込む（ピークは 1 チャンク分）
-   - ゼロで埋めた `data/Sources/<sid>/R/assignment.npy` を書く
+   - ゼロで埋めた `data/sources/<sid>/R/assignment.npy` を書く
    - `fsync`
 3. 目録に各ソースのエントリを追加して `revs/R.json` を書く
 4. `project.json` を置換する ← ★ コミット点
@@ -632,19 +637,19 @@ v2 §5 から、番号と内容を引き継ぐ（12 のみ新規）。
 
 複数ファイルの一括インポートも**まとめて 1 つの世代**にする。
 途中で中断した場合、`project.json` は元のままなので、
-書きかけの `raw/Sources/<sid>/` と `data/Sources/<sid>/R/` は
+書きかけの `raw/sources/<sid>/` と `data/sources/<sid>/R/` は
 どちらの目録にも載らない孤児になる。`data/` 側は自動削除され、
 `raw/` 側は報告のみ（§5.4）。
 
 #### 中断したインポートのやり直し
 
-インポートが中断すると `raw/Sources/<sid>/` に書きかけのファイルが残る。
+インポートが中断すると `raw/sources/<sid>/` に書きかけのファイルが残る。
 目録はコミットされていないため `next_source_id` も変わっておらず、
 やり直すと**同じ `sid` が再発行される**。既存ファイルへの書き込みは
 禁止されている（§5.3）ため、このままではやり直しが必ず失敗する。
 
 したがってインポートは、**これから書く `sid` が現在の目録に存在しない場合に限り、
-`raw/Sources/<sid>/` が既に存在すればそれを削除してから書く**。
+`raw/sources/<sid>/` が既に存在すればそれを削除してから書く**。
 
 これは §5.4 の「`raw/` の孤児は自動削除しない」の例外ではない。
 一括の掃除ではなく、**これから使う ID を明示的に回収する**操作であり、

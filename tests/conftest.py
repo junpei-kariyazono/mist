@@ -39,7 +39,7 @@ def _make_bbox(xyz: np.ndarray) -> ps.BBox:
 
 
 def write_raw_xyz(folder: Path, source_id: int, xyz: np.ndarray):
-    """raw/Sources/<sid>/xyz.npy を直接書く（import_las_to_npyを経由しない合成データ用）。
+    """raw/sources/<sid>/xyz.npy を直接書く（import_las_to_npyを経由しない合成データ用）。
 
     `raw/` は版を持たず、インポート時に一度だけ書かれて以後不変（§2.1）。
     """

@@ -34,7 +34,7 @@ def _bbox(xyz: np.ndarray) -> ps.BBox:
 
 
 def _write_raw_xyz(folder: Path, source_id: int, xyz: np.ndarray):
-    """raw/Sources/<sid>/xyz.npy を直接書く（import_las_to_npyを経由しない合成データ用）。"""
+    """raw/sources/<sid>/xyz.npy を直接書く（import_las_to_npyを経由しない合成データ用）。"""
     path = ps.raw_xyz_path(folder, source_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
@@ -197,8 +197,8 @@ def test_round_trip(tmp_path):
 def test_unchanged_objects_not_rewritten(tmp_path):
     folder, cat, raw = _make_synthetic_project(tmp_path)
 
-    src2_versions_before = {p.name for p in (folder / "data" / "Sources" / "0002").iterdir()}
-    tree2_versions_before = {p.name for p in (folder / "data" / "Trees" / "0002").iterdir()}
+    src2_versions_before = {p.name for p in (ps._data_sources_dir(folder) / "0002").iterdir()}
+    tree2_versions_before = {p.name for p in (ps._data_trees_dir(folder) / "0002").iterdir()}
     assert src2_versions_before == {cat.rev}
     assert tree2_versions_before == {cat.rev}
 
@@ -209,13 +209,13 @@ def test_unchanged_objects_not_rewritten(tmp_path):
     assert cat2.rev != cat.rev
 
     # 変更しなかったsource2/tree2には新しい版のディレクトリが増えていない
-    src2_versions_after = {p.name for p in (folder / "data" / "Sources" / "0002").iterdir()}
-    tree2_versions_after = {p.name for p in (folder / "data" / "Trees" / "0002").iterdir()}
+    src2_versions_after = {p.name for p in (ps._data_sources_dir(folder) / "0002").iterdir()}
+    tree2_versions_after = {p.name for p in (ps._data_trees_dir(folder) / "0002").iterdir()}
     assert src2_versions_after == src2_versions_before
     assert tree2_versions_after == tree2_versions_before
 
     # 変更したtree1には新しい版が増えている
-    tree1_versions = {p.name for p in (folder / "data" / "Trees" / "0001").iterdir()}
+    tree1_versions = {p.name for p in (ps._data_trees_dir(folder) / "0001").iterdir()}
     assert tree1_versions == {cat.rev, cat2.rev}
 
     # 目録上もsource2/tree2のrefは変わっていない
@@ -299,7 +299,7 @@ def test_garbage_collection_keeps_only_two_generations(tmp_path):
     cat1 = _save(folder, cat0, dirty_trees={1: (xyz1[:3], sid1[:3], lid1[:3])})
     cat2 = _save(folder, cat1, dirty_trees={1: (xyz1[:1], sid1[:1], lid1[:1])})
 
-    tree1_versions = {p.name for p in (folder / "data" / "Trees" / "0001").iterdir()}
+    tree1_versions = {p.name for p in (ps._data_trees_dir(folder) / "0001").iterdir()}
     assert tree1_versions == {cat1.rev, cat2.rev}
     assert cat0.rev not in tree1_versions
 
@@ -308,9 +308,9 @@ def test_garbage_collection_keeps_only_two_generations(tmp_path):
     assert cat0.rev not in revs_on_disk
 
     # tree2/source1/source2は一度も変更していないので、最初の世代の版のまま残っている
-    tree2_versions = {p.name for p in (folder / "data" / "Trees" / "0002").iterdir()}
+    tree2_versions = {p.name for p in (ps._data_trees_dir(folder) / "0002").iterdir()}
     assert tree2_versions == {cat0.rev}
-    src1_versions = {p.name for p in (folder / "data" / "Sources" / "0001").iterdir()}
+    src1_versions = {p.name for p in (ps._data_sources_dir(folder) / "0001").iterdir()}
     assert src1_versions == {cat0.rev}
 
     # raw/ は最初から一度も書き換わっていない
@@ -712,3 +712,118 @@ def test_is_valid_project_name_rejects_trailing_dot():
 def test_is_valid_project_name_rejects_control_characters():
     assert ps.is_valid_project_name("name\tx") is False
     assert ps.is_valid_project_name("name\nx") is False
+
+
+# ──────────────────────────────────────
+# ディレクトリ名の綴りの後方互換（docs/lowercase_pool_dirs_plan.md §7.2）
+# ──────────────────────────────────────
+
+def _rename_to_legacy(folder: Path) -> None:
+    """小文字で作られたプロジェクトを、大文字で作られた既存プロジェクトの形にする。"""
+    for parent, lower, upper in (
+        (folder / "raw", "sources", "Sources"),
+        (folder / "data", "sources", "Sources"),
+        (folder / "data", "trees", "Trees"),
+    ):
+        src = parent / lower
+        if src.is_dir():
+            src.rename(parent / upper)
+
+
+def _case_sensitive(tmp_path: Path) -> bool:
+    d = tmp_path / "_cs_probe"
+    d.mkdir()
+    return not (tmp_path / "_CS_PROBE").exists()
+
+
+def test_new_project_creates_lowercase_dirs(tmp_path):
+    """新規プロジェクトはディスク上に小文字のディレクトリを作る（実名で確かめる、§7.2）。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+    assert {p.name for p in (folder / "data").iterdir()} == {"sources", "trees"}
+    assert {p.name for p in (folder / "raw").iterdir()} == {"sources"}
+
+
+def test_legacy_uppercase_project_is_readable(tmp_path):
+    """大文字で作られた既存プロジェクトを、改名せずそのまま読める。"""
+    folder, cat, raw = _make_synthetic_project(tmp_path)
+    _rename_to_legacy(folder)
+
+    ptr = ps.load_pointer(folder)
+    loaded = ps.load_catalog(folder, ptr.rev)
+
+    for sid, xyz in raw["source_xyz"].items():
+        np.testing.assert_array_equal(ps.load_source_xyz(folder, sid), xyz)
+        np.testing.assert_array_equal(
+            ps.load_source_assignment(folder, loaded, sid), raw["source_assign"][sid])
+
+    for tid, (xyz, sid_arr, lid_arr) in raw["tree_arrays"].items():
+        loaded_xyz, loaded_sid, loaded_lid = ps.load_tree_arrays(folder, loaded, tid)
+        order = np.argsort(np.asarray(sid_arr), kind="stable")
+        np.testing.assert_array_equal(loaded_xyz, np.asarray(xyz)[order])
+        np.testing.assert_array_equal(loaded_sid, np.asarray(sid_arr)[order])
+        np.testing.assert_array_equal(loaded_lid, np.asarray(lid_arr)[order])
+
+    assert ps.check_refs(folder, loaded) == []
+
+
+def test_saving_into_legacy_project_stays_uppercase(tmp_path):
+    """大文字の既存プロジェクトへ保存しても、小文字のディレクトリは増えない（§3.2）。"""
+    folder, cat, raw = _make_synthetic_project(tmp_path)
+    _rename_to_legacy(folder)
+
+    xyz1, sid1, lid1 = raw["tree_arrays"][1]
+    cat2 = _save(folder, cat, dirty_trees={1: (xyz1[:2], sid1[:2], lid1[:2])}, run_gc=False)
+
+    assert {p.name for p in (folder / "data").iterdir()} == {"Sources", "Trees"}
+    tree1_versions = {p.name for p in (ps._data_trees_dir(folder) / "0001").iterdir()}
+    assert tree1_versions == {cat.rev, cat2.rev}
+
+
+def test_garbage_collection_works_on_legacy_project(tmp_path):
+    """大文字の既存プロジェクトでもゴミ回収が働く（§2.4の直し忘れを捕まえる）。"""
+    folder, cat0, raw = _make_synthetic_project(tmp_path)
+    _rename_to_legacy(folder)
+    xyz1, sid1, lid1 = raw["tree_arrays"][1]
+
+    cat1 = _save(folder, cat0, dirty_trees={1: (xyz1[:3], sid1[:3], lid1[:3])})
+    cat2 = _save(folder, cat1, dirty_trees={1: (xyz1[:1], sid1[:1], lid1[:1])})
+
+    tree1_versions = {p.name for p in (ps._data_trees_dir(folder) / "0001").iterdir()}
+    assert tree1_versions == {cat1.rev, cat2.rev}
+    assert cat0.rev not in tree1_versions
+
+
+def test_pool_dir_prefers_lowercase_when_both_exist(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+
+    # どちらも無ければ小文字（＝これから作る）
+    assert ps._pool_dir(parent, "sources", "Sources") == parent / "sources"
+
+    # 大文字だけあれば大文字
+    (parent / "Sources").mkdir()
+    assert ps._pool_dir(parent, "sources", "Sources") == parent / "Sources"
+
+    # 両方あれば小文字（大小を区別するFSでのみ意味のある分岐）
+    if not _case_sensitive(tmp_path):
+        pytest.skip("大小を区別しないファイルシステムでは検証できない")
+    (parent / "sources").mkdir()
+    assert ps._pool_dir(parent, "sources", "Sources") == parent / "sources"
+
+    # 大文字がファイルなら、ディレクトリとして掴まず小文字を返す
+    parent2 = tmp_path / "parent2"
+    parent2.mkdir()
+    (parent2 / "Sources").write_text("not a directory", encoding="utf-8")
+    assert ps._pool_dir(parent2, "sources", "Sources") == parent2 / "sources"
+
+
+def test_check_refs_on_legacy_project_reports_missing(tmp_path):
+    """フォールバックが「存在しない」を「綴りが違う」と取り違えないことの確認。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+    _rename_to_legacy(folder)
+
+    assignment_file = ps.assignment_path(folder, cat, 1)
+    assignment_file.unlink()
+
+    missing = ps.check_refs(folder, cat)
+    assert str(assignment_file) in missing
