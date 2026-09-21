@@ -67,8 +67,14 @@ core/
                   for "load adjacent sources/individuals" (docs/adjacent_load_plan.md). Reads only
                   the catalog's cached bbox per object, never raw point data, so results never
                   depend on load state (docs §8.5 addendum). Distance is XY-horizontal only (Z is
-                  never in the formula) — the Euclidean gap between two bboxes, not per-axis. No
-                  Qt import, covered by the pytest suite alongside the rest of core/.
+                  never in the formula) — the Euclidean gap between two bboxes, not per-axis. Also
+                  holds source_remaining_points(entry) — a source's unclassified point count
+                  (n_points - n_assigned), catalog-cache only, no npy read
+                  (docs/adjacent_skip_empty_plan.md §3.1) — the single definition
+                  ui/adjacent_load_dialog.py imports to decide which rows the adjacent-load dialog
+                  can check; find_adjacent itself is unchanged and still returns those rows (the
+                  "which candidates exist" and "which are worth loading" layers stay separate, same
+                  doc §2.4). No Qt import, covered by the pytest suite alongside the rest of core/.
   object_table.py - SourceRow/TreeRow + build_source_rows/build_tree_rows/estimate_*_bytes/
                   format_bytes: GUI-independent row data for the Advance table
                   (ui/advance_table_dialog.py, docs/advance_table_plan.md). Reads only the
@@ -478,10 +484,23 @@ ui/
              and changing the distance discards the current list and disables Apply again (so a
              stale list can never be Applied against a new distance). Search calls
              core.adjacency.find_adjacent synchronously (bbox-only, so no _show_busy). Already-
-             loaded rows show disabled/unchecked with "ロード済み" instead of a distance. The
-             bottom row shows a live memory estimate (28 B/pt unclassified, 30 B/pt individual,
-             matching TreeStore's pool dtypes, now imported from core.object_table) that turns
-             red above 2 GB without blocking.
+             loaded rows show disabled/unchecked with "ロード済み" instead of a distance.
+             A source row whose unclassified pool would come up empty
+             (`core.adjacency.source_remaining_points(entry) == 0`) gets the exact same
+             disabled/unchecked treatment, with "残存0" instead of a distance
+             (docs/adjacent_skip_empty_plan.md §1) — the row still appears (§2.4: knowing "it's
+             there but empty" beats disappearing candidates that would otherwise send the user
+             hunting for a wrong bbox gap), it just can't be checked. This applies to every
+             source row regardless of `reason` (adjacent/parent/origin alike) and never touches
+             individuals. Both conditions are decided by one module function,
+             `_row_block_reason(loaded, remaining)` (loaded wins over remaining==0; `remaining`
+             is `None` for individual rows and must not be conflated with `0`), tested by
+             tests/test_adjacent_row_block.py the same way `_group_check_state` is. `core.
+             tree_store`/`core.project_store` and `find_adjacent` itself are untouched by this —
+             it's a read of the already-cached `n_points`/`n_assigned`, nothing new to compute or
+             persist. The bottom row shows a live memory estimate (28 B/pt unclassified, 30 B/pt
+             individual, matching TreeStore's pool dtypes, now imported from core.object_table)
+             that turns red above 2 GB without blocking.
              Bulk selection is a group-header checkbox per Source/Tree section (no more
              全選択/全解除 buttons, docs/adjacent_select_header_plan.md) — it's built by
              `_make_group_header`, which passes a `QCheckBox` as `_section_label`'s `leading`
@@ -491,8 +510,11 @@ ui/
              `stateChanged`/`toggled`, so a programmatic `setCheckState` from
              `_sync_group_headers` never re-enters the handler) is always a 2-way toggle over
              that group's *enabled* rows only — select-all if any is unchecked, else
-             clear-all — never left sitting on ■. Already-loaded rows are excluded from both
-             the toggle and the tri-state count; a group with no enabled row disables its
+             clear-all — never left sitting on ■. Already-loaded rows, and now also
+             残存0 source rows, are excluded from both the toggle and the tri-state count
+             (both are disabled the same way, so `isEnabled()` filtering in
+             `_sync_group_headers`/`_update_memory_estimate` catches both with no new code,
+             docs/adjacent_skip_empty_plan.md §3.2); a group with no enabled row disables its
              header checkbox entirely instead of leaving a dead ☑/☐.
              Returns (source_ids, tree_ids, distance) or None if cancelled.
   advance_table_dialog.py - AdvanceTableDialog: modal dialog (shown from the project panel

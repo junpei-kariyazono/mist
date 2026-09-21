@@ -25,6 +25,9 @@ adjacent_load_dialog.py
 ──────────────────────────────────────
 _group_check_state                        ：　[モジュール関数] 操作できる行のチェック状態の
                                              並びから見出しの3状態を決める（QApplication不要）
+_row_block_reason                         ：　[モジュール関数] 行を操作できない理由（ロード済み／
+                                             残存0／None）を1か所で決める（QApplication不要、
+                                             隣接スキップ計画§2.5, §3.2）
 AdjacentLoadDialog._on_search             ：　検知距離でfind_adjacentを実行し一覧を作り直す
 AdjacentLoadDialog._on_distance_changed   ：　検知距離が変わったら一覧を捨ててApplyを無効に戻す
 AdjacentLoadDialog._build_rows            ：　検索結果から一覧の行（チェックボックス）を組み立てる
@@ -52,7 +55,7 @@ from PyQt5.QtWidgets import (
     QDoubleSpinBox, QDialogButtonBox,
 )
 
-from core.adjacency import AdjacentItem, find_adjacent
+from core.adjacency import AdjacentItem, find_adjacent, source_remaining_points
 from core.format_utils import format_point_count
 from core.object_table import SOURCE_BYTES_PER_POINT, TREE_BYTES_PER_POINT
 from core.tree_store import TreeStore
@@ -85,6 +88,20 @@ def _group_check_state(flags: list[bool]) -> Qt.CheckState:
     if any(flags):
         return Qt.PartiallyChecked
     return Qt.Unchecked
+
+
+def _row_block_reason(loaded: bool, remaining: int | None) -> str | None:
+    """その行を操作できない理由。Noneなら操作できる（隣接スキップ計画§2.5）。
+
+    `remaining` はソースの未分類点数、個体ならNone。`remaining == 0` と
+    `remaining is None` は別物である（`if not remaining` と書くと個体の全行が止まる、
+    同§8-2）。
+    """
+    if loaded:
+        return "ロード済み"
+    if remaining == 0:
+        return "残存0"
+    return None
 
 
 class AdjacentLoadDialog(QDialog):
@@ -214,21 +231,25 @@ class AdjacentLoadDialog(QDialog):
     def _make_row(self, item: AdjacentItem) -> QWidget:
         """1行 = チェック・色見本・名前・点数・(ソースのみ)未分類% ・距離/状態。
 
-        既にロード済みの行はチェックボックスを無効化+既定オフにし、距離欄の代わりに
-        「ロード済み」を出す（追加ロードなので何もすることがない、計画§3.2）。
+        既にロード済みの行、および未分類点が1点も残っていないソースの行は
+        チェックボックスを無効化+既定オフにし、距離欄の代わりに遮断理由を出す
+        （追加ロードなので何もすることがない、計画§3.2、隣接スキップ計画§2.5, §3.2）。
         """
         store = self._store
         is_source = item.kind == "source"
         loaded = (store.is_source_loaded(item.ident) if is_source
                   else store.is_tree_loaded(item.ident))
+        entry = store.meta.sources[item.ident] if is_source else store.meta.trees[item.ident]
+        remaining = source_remaining_points(entry) if is_source else None
+        blocked = _row_block_reason(loaded, remaining)
 
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
 
         checkbox = QCheckBox()
-        checkbox.setEnabled(not loaded)
-        checkbox.setChecked(not loaded)
+        checkbox.setEnabled(blocked is None)
+        checkbox.setChecked(blocked is None)
         checkbox.toggled.connect(self._on_row_toggled)
         h.addWidget(checkbox)
         if is_source:
@@ -239,12 +260,7 @@ class AdjacentLoadDialog(QDialog):
         color = store.source_colors[item.ident] if is_source else store.tree_colors[item.ident]
         h.addWidget(_ColorSwatch(color))
 
-        if is_source:
-            entry = store.meta.sources[item.ident]
-            name = Path(entry.name).stem
-        else:
-            entry = store.meta.trees[item.ident]
-            name = entry.name
+        name = Path(entry.name).stem if is_source else entry.name
         h.addWidget(QLabel(name), 1)
         h.addWidget(QLabel(format_point_count(entry.n_points)))
 
@@ -253,8 +269,8 @@ class AdjacentLoadDialog(QDialog):
             pct_text = "Done" if pct == 0 else f"{pct:.1f}%"
             h.addWidget(QLabel(pct_text))
 
-        if loaded:
-            status_text = "ロード済み"
+        if blocked is not None:
+            status_text = blocked
         elif item.reason == "origin":
             status_text = "起点"
         elif item.reason == "parent":

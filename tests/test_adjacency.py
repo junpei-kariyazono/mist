@@ -11,7 +11,7 @@ core/adjacency.py（docs/adjacent_load_plan.md §6）のテスト。
 from __future__ import annotations
 
 from core import project_store as ps
-from core.adjacency import AdjacentItem, bbox_gap_xy, find_adjacent
+from core.adjacency import AdjacentItem, bbox_gap_xy, find_adjacent, source_remaining_points
 
 
 # ──────────────────────────────────────
@@ -193,3 +193,53 @@ def test_single_source_catalog_returns_only_origin():
 def test_empty_catalog_returns_empty_list_without_error():
     cat = _cat()
     assert find_adjacent(cat, "source", 1, distance=5.0) == []
+
+
+# ──────────────────────────────────────
+# 11. source_remaining_points: n_points - n_assigned をそのまま返す
+#     （隣接スキップ計画§6.2 #1）
+# ──────────────────────────────────────
+
+def test_source_remaining_points_is_n_points_minus_n_assigned():
+    entry = _source("a.las", ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0)), n_points=100, n_assigned=100)
+    assert source_remaining_points(entry) == 0
+
+    entry2 = _source("b.las", ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0)), n_points=100, n_assigned=40)
+    assert source_remaining_points(entry2) == 60
+
+
+# ──────────────────────────────────────
+# 12. 残存0の隣接ソースもfind_adjacentは従来どおり返す（候補の集め方と選択可否は
+#     別の層、隣接スキップ計画§2.4・§6.2 #2の回帰テスト）
+# ──────────────────────────────────────
+
+def test_find_adjacent_still_returns_adjacent_source_with_zero_remaining():
+    a_bbox = ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0))
+    b_bbox = ((1.0, 0.0, 0.0), (2.0, 1.0, 0.0))  # 辺を共有、gap=0
+    cat = _cat(sources={
+        1: _source("a.las", a_bbox, n_points=10, n_assigned=0),
+        2: _source("done.las", b_bbox, n_points=10, n_assigned=10),  # 残存0
+    })
+
+    result = find_adjacent(cat, "source", 1, distance=0.0)
+    assert [it.ident for it in result] == [1, 2]
+    assert result[1].reason == "adjacent"
+    assert source_remaining_points(cat.sources[2]) == 0
+
+
+# ──────────────────────────────────────
+# 13. 残存0の所属ソースもreason="parent"で従来どおり返す
+#     （隣接スキップ計画§2.3は変更なし・§6.2 #3の回帰テスト）
+# ──────────────────────────────────────
+
+def test_find_adjacent_still_returns_parent_source_with_zero_remaining():
+    tree_bbox = ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0))
+    far_source_bbox = ((10_000.0, 10_000.0, 0.0), (10_001.0, 10_001.0, 0.0))
+    cat = _cat(
+        sources={1: _source("far.las", far_source_bbox, n_points=10, n_assigned=10)},  # 残存0
+        trees={7: _tree("tree_007", tree_bbox, sources={1: 5})},
+    )
+
+    result = find_adjacent(cat, "tree", 7, distance=1.0)
+    assert result[1] == AdjacentItem(kind="source", ident=1, gap=None, reason="parent")
+    assert source_remaining_points(cat.sources[1]) == 0

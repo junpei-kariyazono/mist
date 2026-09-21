@@ -165,6 +165,9 @@ def find_adjacent(meta: ps.Catalog, kind: str, ident: int,
   `format_point_count` で整形して出す。ソース名は `Path(name).stem`
 - **既にロード済みの行**はチェックボックスを `setEnabled(False)` ＋既定オフにし、
   距離欄の代わりに「ロード済み」と出す。追加ロードなので何もすることがない
+- **未分類点が1点も残っていないソース**（`n_points - n_assigned == 0`）も同じくチェック
+  不可（`setEnabled(False)` ＋既定オフ、距離欄の代わりに「残存0」）。一覧には出す。
+  判定は `core.adjacency.source_remaining_points`、個体は対象外（`docs/adjacent_skip_empty_plan.md`）
 - 起点は「起点」、所属ソースは「所属」と距離欄に出す（§2.3、§2.4）
 - 結果が 0 件なら一覧の代わりに「隣接するソース・個体はありません」を出し、`Apply` は無効
 - **最下行にメモリ見積もり**を常時更新して出す。しきい値 2 GB を超えたら文字を赤くする。

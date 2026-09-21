@@ -11,9 +11,11 @@ adjacency.py
 
 関数一覧：
 ──────────────────────────────────────
-bbox_gap_xy    ：　2つのbboxの水平方向の隙間（ユークリッド距離）。重なっていれば0.0。Zは無視する
-find_adjacent  ：　起点(kind, ident)から水平距離distance以内のソース・個体を返す（計画§2.2）。
-                目録のbboxのみを見る。npyは読まない
+bbox_gap_xy             ：　2つのbboxの水平方向の隙間（ユークリッド距離）。重なっていれば0.0。Zは無視する
+find_adjacent           ：　起点(kind, ident)から水平距離distance以内のソース・個体を返す（計画§2.2）。
+                          目録のbboxのみを見る。npyは読まない
+source_remaining_points ：　そのソースの未分類点数（n_points - n_assigned）。目録のキャッシュのみ、
+                          npyは読まない（隣接スキップ計画§3.1）
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from core.project_store import BBox, Catalog
+from core.project_store import BBox, Catalog, SourceEntry
 
 
 @dataclass(frozen=True)
@@ -98,3 +100,14 @@ def find_adjacent(meta: Catalog, kind: str, ident: int, distance: float) -> list
     adjacent_items.sort(key=lambda it: (it.gap, _name_of(meta, it)))
     result.extend(adjacent_items)
     return result
+
+
+def source_remaining_points(entry: SourceEntry) -> int:
+    """そのソースの未分類点数（目録のキャッシュだけで求まる、npyは読まない）。
+
+    `n_assigned` は個体の作成・削除のたびにその場で更新され、保存時に書いた配列から
+    数え直される（core/tree_store.py の create_tree / unassign_tree / save）。そのため
+    この値が0であることと、`TreeStore.load_source` が作る未分類プールが空であることは、
+    未保存のpendingが残っていても一致する（隣接スキップ計画§2.3）。
+    """
+    return entry.n_points - entry.n_assigned
