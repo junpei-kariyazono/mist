@@ -35,6 +35,11 @@ eye/lock/色見本のクリック（`mousePressEvent`が`super()`を呼ばずに
 逆なので注意、§3.4の8）、`set_highlight`とモデル作り直し後の選択復元（`_syncing`
 フラグで`sig_*_highlighted`を出さない、§4.7の6）。
 
+`_build_folder`に渡される`colors`は呼び出し側（`main.py`）が`display_names`と
+同じキー集合から作った複製であるのが正だが、それが崩れていても（渡された
+`colors`にキーが欠けていても）パレット既定色に落ちて描画は止まらない保険を持つ
+（docs/loaded_panel_stale_args_plan.md §5.2）。
+
 クラス一覧：
 ──────────────────────────────────────
 LoadedTreeView                     ：　ロード済みパネルの本体（本ファイルで完結する唯一のクラス）
@@ -102,6 +107,7 @@ from core.panel_metrics import (
     METRIC_DISTANCE, METRIC_PROG, MetricSpec, format_metric, loaded_metrics, metric_spec,
     sorted_ids,
 )
+from core.tree_store import PALETTE_COLORS
 from ui.widgets import _load_icon, _load_svg_icon, _show_palette_popup
 
 _ITEM_INDENT = 14          # 子行の字下げ（旧 right_panel._ITEM_INDENT と同じ値）
@@ -470,7 +476,12 @@ class LoadedTreeView(QTreeView):
             display_name = display_names[ident]
             locked = locked_map.get(ident, False)
             visible = visible_map.get(ident, True) if visible_map is not None else True
-            color = colors[ident]
+            # 色だけは欠けると KeyError になるので、eye/lock と同じく落ちない形にする。
+            # 呼び出し側が names と同じキー集合を渡すのが正（main.py 側、§5.1）で、
+            # ここは保険。既定値の式は TreeStore._init_source_state/_init_tree_state の
+            # 「色は目録IDから PALETTE_COLORS を割り当て直す」と揃えてあるので、
+            # 保険が発動しても表示される色が化けない（docs/loaded_panel_stale_args_plan.md §5.2）。
+            color = colors.get(ident) or PALETTE_COLORS[(ident - 1) % len(PALETTE_COLORS)]
 
             lock_item = QStandardItem()
             lock_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)

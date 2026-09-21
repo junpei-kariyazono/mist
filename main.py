@@ -1293,13 +1293,19 @@ class MistApp(QMainWindow):
         self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
         loaded_ids = set(self.store.loaded_sources)
         dists, target = self._loaded_distances("source")
+        # ロード済みパネルへ渡す5つの辞書は、必ず loaded_names のキー集合から作る。
+        # TreeStore の辞書（source_colors / view_state）をそのまま渡すと、
+        # 渡した後の pop がビューの保持している引数に遅れて効き、名前辞書とずれる
+        # （docs/loaded_panel_stale_args_plan.md §2）。
+        loaded_names = {sid: name for sid, name in self.store.source_names.items()
+                        if sid in loaded_ids}
         self.right_panel.update_loaded_sources(
-            {sid: name for sid, name in self.store.source_names.items() if sid in loaded_ids},
-            self.store.source_colors,
+            loaded_names,
+            {sid: self.store.source_colors[sid] for sid in loaded_names},
             pool_metrics({sid: len(p.xyz) for sid, p in self.store.loaded_sources.items()}, pct,
                          distances=dists, target_ident=target),
-            self.store.view_state["source_locked"],
-            self.store.view_state["source_visible"],
+            {sid: self.store.view_state["source_locked"].get(sid, False) for sid in loaded_names},
+            {sid: self.store.view_state["source_visible"].get(sid, True) for sid in loaded_names},
         )
         self.right_panel.set_advance_enabled(bool(self.store.meta.sources))
 
@@ -1317,13 +1323,19 @@ class MistApp(QMainWindow):
         self.right_panel.set_loaded_distance_available(self._c2c_results is not None)
         loaded_ids = set(self.store.loaded_trees)
         dists, target = self._loaded_distances("tree")
+        # ロード済みパネルへ渡す5つの辞書は、必ず loaded_names のキー集合から作る。
+        # TreeStore の辞書（tree_colors / view_state）をそのまま渡すと、
+        # 渡した後の pop がビューの保持している引数に遅れて効き、名前辞書とずれる
+        # （docs/loaded_panel_stale_args_plan.md §2）。
+        loaded_names = {tid: name for tid, name in self.store.tree_names.items()
+                        if tid in loaded_ids}
         self.right_panel.update_loaded_trees(
-            {tid: name for tid, name in self.store.tree_names.items() if tid in loaded_ids},
-            self.store.tree_colors,
+            loaded_names,
+            {tid: self.store.tree_colors[tid] for tid in loaded_names},
             pool_metrics({tid: len(p.xyz) for tid, p in self.store.loaded_trees.items()},
                          distances=dists, target_ident=target),
-            self.store.view_state["tree_locked"],
-            self.store.view_state["tree_visible"],
+            {tid: self.store.view_state["tree_locked"].get(tid, False) for tid in loaded_names},
+            {tid: self.store.view_state["tree_visible"].get(tid, True) for tid in loaded_names},
         )
 
     def _on_start_polygon(self):
