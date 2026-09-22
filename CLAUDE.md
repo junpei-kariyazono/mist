@@ -60,9 +60,19 @@ core/
                   per source / classified per individual), their visibility & clip state,
                   and the pending edits to be written back on save (memory model unchanged
                   by the v3 persistence rewrite, docs/data_structure.md §6)
-  format_utils.py - GUI-independent display helpers used by the right panel: format_point_count
-                  ("5.2M pt"-style formatting) and clamp_height_range (docs §11.4). No Qt import,
-                  so it's covered by the pytest suite alongside the rest of core/.
+  format_utils.py - GUI-independent display helpers used by the right panel and the Height Clip
+                  UI: format_point_count ("5.2M pt"-style formatting), clamp_height_range
+                  (docs §11.4), square_xy_extent and height_slider_bounds (Height Clip preview
+                  plane / Z slider range), plus SCENE_BG_RGB and 7 pure functions for the
+                  bottom-overlay RangeSlider/HeightClipBar — slider_x_at/slider_value_at (value
+                  ⇔ x coordinate), nearest_handle, clamp_handles, dim_color (the out-of-range
+                  dark layer color, mixed toward SCENE_BG_RGB rather than plain-multiplied so a
+                  dark source color never sinks into the background), overlay_bottom_rect (the
+                  bottom-center overlay's (x,y,w,h)) and format_height_range (the left panel's
+                  "Range: 12.30 – 18.40" / "Range: off" label), all used by
+                  ui/height_clip_bar.py and ui/scene.py's SceneCanvas bgcolor
+                  (docs/height_clip_bottom_bar_plan.md §5.1). No Qt import, so it's covered by
+                  the pytest suite alongside the rest of core/.
   adjacency.py    - bbox_gap_xy / AdjacentItem / find_adjacent: GUI-independent adjacency search
                   for "load adjacent sources/individuals" (docs/adjacent_load_plan.md). Reads only
                   the catalog's cached bbox per object, never raw point data, so results never
@@ -142,6 +152,41 @@ ui/
              and "Invert" emits sig_invert_selection (invert the current selection); "keep only the
              selection" is done as Invert→Hide. Module-level _svg_icon() / _png_icon() helpers
              load Tabler SVG and custom PNG assets respectively. Communicates upward only via pyqtSignal.
+             "Height Clip" group (`_make_height_clip_group`) is now just 4 widgets, stacked
+             vertically — the heading, a `Range: 12.30 – 18.40` / `Range: off` label
+             (`core.format_utils.format_height_range`), then `Edit` and `Reset` side by side in
+             an equal-width `QHBoxLayout` row (both `QSizePolicy.Expanding`, stretch 1 each) —
+             with no sliders and no Apply button (docs/height_clip_bottom_bar_plan.md §3.1). The
+             dual-handle range slider and Apply/
+             Cancel live in `ui/height_clip_bar.py: HeightClipBar`, built here
+             (`self._bar = HeightClipBar()`) but never added to this layout — `LeftPanel.
+             height_clip_bar` (property) hands it to `MistApp._setup_ui`, which parents it onto
+             the 3D view via `scene.attach_bottom_overlay` (see "scene.py" and "Height clip"
+             below) instead of stacking it under the 3D view in a layout, so entering/leaving
+             Edit never resizes the 3D viewport. `_apply_height_edit_state` (the sole place that
+             reflects `_height_edit`) now also toggles the bar's visibility, disables the `Edit`
+             button and relabels it `Editing…` while it's shown — Apply/Cancel are bar-only, so
+             there is exactly one way out of Edit besides the bar (`Esc`, still routed through
+             `cancel_height_edit`). `HEIGHT_SLIDER_SCALE` is gone — values are floats end to end,
+             since `QSlider`'s integer requirement was the only reason for that scaling.
+  height_clip_bar.py - `RangeSlider` (a hand-built dual-handle `QWidget`, not `QSlider` — a
+             single slider reads as "one range" better than the old two separate bars, and lets
+             the filled band between the handles be painted) + `HeightClipBar` (Z label +
+             RangeSlider + Apply/Cancel), the floating bar shown at the bottom-center of the 3D
+             view only while Height Clip is in Edit mode (docs/height_clip_bottom_bar_plan.md
+             §5.2). All coordinate math (value/x conversion, nearest-handle hit-testing, bounds
+             clamping) is delegated to the pure functions in `core/format_utils.py` — this file
+             holds no arithmetic of its own. `RangeSlider.sig_moved` fires on every drag tick /
+             arrow-key nudge / click-jump; `sig_released` fires only on mouse release, so
+             keyboard-driven changes never emit it. `HeightClipBar` turns those into the two
+             signals `main.py` actually consumes: `sig_preview` (every tick, feeds the preview
+             planes exactly as before) and `sig_committed` (only on `sig_released` or a 150 ms
+             single-shot `QTimer` that `sig_moved` restarts on every tick, so a held drag never
+             fires it — matching the measured cost of re-splitting the dark/light layers, §4.2).
+             Both widgets ignore `wheelEvent` so scrolling over the bar zooms the 3D view instead
+             of doing nothing; `RangeSlider.keyPressEvent` likewise ignores `Key_Escape` so it
+             propagates up to `MistApp.keyPressEvent` (Qt bubbles an unaccepted key event up the
+             parent widget chain) instead of being swallowed here.
   right_panel.py - RightPanel: right sidebar, 2 groups (docs §11.1).
              - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — the body is
                a single `ui/project_tree.py: ProjectTreeView` (`QTreeView` + `QStandardItemModel`,
@@ -669,17 +714,39 @@ ui/
   scene.py - PointCloudScene: Vispy SceneCanvas wrapper, polygon-selection & camera-center-pick
              mouse handling, world-to-screen projection, rotation-pivot gizmo, and the
              height-clip preview planes. set_layer caches each layer's (xyz, color, size) and
-             skips re-uploading identical data.
+             skips re-uploading identical data. `SceneCanvas(bgcolor=...)` uses
+             `core.format_utils.SCENE_BG_RGB` rather than its own hex literal, so
+             `format_utils.dim_color`'s default target background always matches what's actually
+             behind the points. `attach_bottom_overlay(widget, margin=16)` / `place_bottom_overlay()`
+             (docs/height_clip_bottom_bar_plan.md §5.4) are how the Height Clip bar
+             (`ui/height_clip_bar.py: HeightClipBar`) gets bottom-center-docked onto the 3D view:
+             `attach_bottom_overlay` reparents the widget onto `canvas.native` (the same "Qt child
+             widget stacked on the QOpenGLWidget" trick `_pick_label` already used) and installs a
+             `_BottomOverlayPlacer` (a small `QObject` `eventFilter` watching the host's
+             `Resize`/`Show` events) that repositions it via `core.format_utils.
+             overlay_bottom_rect` on every resize — the placer is kept as an instance attribute
+             since an unreferenced `QObject` would have its filter silently dropped.
+             `place_bottom_overlay()` lets `main.py` force a reposition right after showing the
+             bar (entering Edit), without waiting for a resize event.
 tests/    - pytest suite for core/ (no GUI). conftest.py builds a small synthetic v3 project
             on disk; test_project_store.py covers core/project_store.py in isolation (catalog
             round-trips, generation commit, garbage collection, check_refs) without touching
             TreeStore; test_tree_store.py covers the two-pool model plus TreeStore's own
-            save/open/rename generational behavior; test_atomic_write.py covers the per-target
+            save/open/rename generational behavior; test_tree_store_height_edit.py covers
+            TreeStore.visible_indices_ignoring_height() (the height_range-ignoring candidate set
+            Height Clip's Edit-mode redraw uses to show out-of-range points dimmed): unaffected
+            by height_range, excludes eye-off pools and Hidden rows, the `_novh_cache` `is`-identity
+            cache hit, and no stale results surviving an unload (docs/height_clip_bottom_bar_plan.md
+            §4.3/§5.6); test_atomic_write.py covers the per-target
             write discipline (§5.3: npy written straight to its final path, revs/project.json
             replaced via tmp+fsync+os.replace); test_npy_io.py covers raw/data path resolution
             and dtypes; test_las_import.py covers import_las_to_npy (including the raw/
             orphan-reclaim rule, §10.1); test_format_utils.py covers the format_utils.py
-            helpers; test_adjacency.py covers core/adjacency.py's bbox-only adjacency search;
+            helpers, including the Height Clip bottom-bar coordinate math (slider_x_at/
+            slider_value_at round-trip, nearest_handle tie-breaking on overlap, clamp_handles,
+            dim_color moving each channel toward the background, overlay_bottom_rect's
+            centering/margin/width clamping, and format_height_range);
+            test_adjacency.py covers core/adjacency.py's bbox-only adjacency search;
             test_object_table.py covers core/object_table.py's row-building functions
             (sort order, unclassified%/est_bytes formulas, main-source tie-breaking, empty
             catalogs) with hand-built Catalog/SourceEntry/TreeEntry, no disk or TreeStore;
@@ -1020,7 +1087,19 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
   `visible_bbox()` it reads the loaded pools' actual `xyz`/`clip_mask` rather than the catalog's
   cached bbox, excludes `height_range` from the measurement, and returns `None` with no fallback
   when nothing is visible. `visible_xy_bounds()` is a thin wrapper returning just its first four
-  elements.
+  elements. `_visible_masks()`'s eye+clip_mask (no `height_range`) filter now has **three**
+  readers, not two: `visible_xyz_bounds()` here, `_update_visible_indices()` (which additionally
+  applies `height_range`), and `visible_indices_ignoring_height()` (below) — all three must be
+  kept in sync if that filter ever changes.
+- `TreeStore.visible_indices_ignoring_height()` — `visible_indices` with the `height_range` step
+  skipped (eye + `clip_mask` only), a read-only API with no `view_state` side effects. Feeds
+  Height Clip's Edit-mode redraw (`MistApp._redraw_height_edit`, see "Height clip" below), which
+  needs the out-of-band points too so it can paint them dimmed rather than dropping them.
+  `_novh_cache` caches the per-pool `np.flatnonzero(mask)` result the same `is`-identity way
+  `_vis_cache` does; it must be popped on `unload_source`/`unload_tree`/`unassign_tree` and
+  cleared on `reset_clip()` alongside `_vis_cache`/`_xyz_cache`, or Edit mode would draw stale row
+  numbers into a pool that has since shrunk or been unloaded (docs/height_clip_bottom_bar_plan.md
+  §4.3).
 - `TreeStore.open(folder, rev=None) -> TreeStore` — `rev=None` follows `project.json` as usual;
   passing an explicit rev id opens that generation directly without consulting the pointer, which
   is how `MistApp._open_with_prev_generation` and `_regenerate_pointer` re-open after recovery
@@ -1281,98 +1360,131 @@ from polygon selection:
 
 ### Height clip
 
-The "Height Clip" group in the side panel has an **Edit toggle** (top-right of the header row)
-plus Z min/Z max `QSlider`s (each with a label showing the current value, internally scaled to
-integers via `HEIGHT_SLIDER_SCALE=100`) and "Apply"/"Reset" buttons
-(docs/height_clip_edit_plan.md). The two sliders clamp each other — moving the min slider above
-the max slider's value (or vice versa) drags the other slider along to keep min <= max.
+The "Height Clip" group in the side panel is now just 4 widgets, stacked vertically — a heading, a
+`Range: 12.30 – 18.40` / `Range: off` label, then `Edit` and `Reset` side by side in an
+equal-width row below it (docs/height_clip_bottom_bar_plan.md §3.1). There are no sliders and no
+Apply button in the side
+panel anymore: entering Edit floats `ui/height_clip_bar.py: HeightClipBar` — a single hand-built
+dual-handle `RangeSlider` (values are plain floats; `HEIGHT_SLIDER_SCALE` is gone along with the
+old `QSlider`s that needed it) plus Apply/Cancel — at the bottom-center of the 3D view as a Qt
+child widget of `canvas.native` (`PointCloudScene.attach_bottom_overlay`, see "scene.py" above),
+not stacked under the 3D view in a layout. This was a deliberate choice over a layout-based bar:
+parenting it onto the 3D view means entering/leaving Edit never resizes the viewport, whereas
+adding/removing a row below it would (§8 of the plan). **Edit mode also changes what's drawn**:
+while it's open, points outside the current band are shown too, in a darkened color, instead of
+disappearing the way an applied `height_range` normally makes them — see "Edit-mode dark-out
+rendering" below.
 
 **Edit mode** exists because the old design had no reliable exit for the preview planes: moving a
 slider fired `sig_height_range_preview` regardless of whether Apply/Reset/Close Project ever ran
 afterward, so the planes could be left floating in the scene indefinitely. The fix bundles "planes
-are visible" and "editing" into one state:
+are visible", "the bar is visible", "out-of-range points are drawn", and "editing" into one state:
 
-- **Invariant:** the preview planes are visible **iff** `LeftPanel._height_edit is True`. There is
-  exactly one exit path, `LeftPanel._end_height_edit()`, and it always emits
-  `sig_height_edit_toggled(False)`.
-- **Non-Edit (default):** the sliders and Apply/Reset are disabled, the preview planes are hidden.
-  This is also the state at startup, before any project is open.
-- **Edit:** the Edit button (blue, matching Set Center/Identify) becomes a red "Cancel"; sliders
-  and Apply/Reset become enabled; the preview planes appear.
+- **Invariant:** the preview planes are visible **iff** the bottom bar is visible **iff**
+  out-of-range points are being drawn **iff** `LeftPanel._height_edit is True`. There is exactly
+  one exit path, `LeftPanel._end_height_edit()`, and it always emits `sig_height_edit_toggled(False)`
+  (docs/height_clip_bottom_bar_plan.md §3.3, extending the original 2-way invariant of
+  docs/height_clip_edit_plan.md).
+- **Non-Edit (default):** the bottom bar is hidden, `Reset` is enabled only when a `height_range`
+  is currently applied, and the preview planes are hidden. This is also the state at startup,
+  before any project is open. Unlike Edit itself, `Reset` works from outside Edit too — it doesn't
+  require entering Edit first.
+- **Edit:** the side panel's `Edit` button is disabled and relabels to `Editing…` (its tooltip
+  points at the bar); the bottom bar appears with Apply/Cancel; the preview planes appear; points
+  outside the current band are drawn dimmed.
   - `LeftPanel._begin_height_edit()` sets `_height_edit = True`, emits
     `sig_height_edit_toggled(True)` **before** the first preview so `MistApp` can establish the XY
     extent first, then emits an initial `sig_height_range_preview` so the planes appear
-    immediately even before the user touches a slider.
+    immediately even before the user touches the bar.
   - `MistApp._on_height_edit_toggled(True)` calls `self.store.visible_xyz_bounds()` (an
     **actual-point measurement** over eye + `clip_mask`, deliberately excluding `height_range` —
     see below, docs/height_clip_z_bounds_plan.md, extending docs/height_clip_visible_extent_plan.md)
     **once** and uses the result for both halves of Edit setup: the first four elements
     (`b[:4]`, XY) become `self._clip_xy_bounds` (the preview planes' extent), and the last two
     (`b[4:]`, Z) — combined with whatever `height_range` is currently applied, via
-    `core.format_utils.height_slider_bounds(measured_z, applied)` — become the Z slider's
-    **range** via `panel.set_height_bounds(z_lo, z_hi, applied)`. Both halves come from the same
-    single call, so the plane and the slider always reflect the same instant. This is distinct
+    `core.format_utils.height_slider_bounds(measured_z, applied)` — become the bar's `RangeSlider`
+    **bounds** via `panel.set_height_bounds(z_lo, z_hi, applied)`. Both halves come from the same
+    single call, so the plane and the bar always reflect the same instant. This is distinct
     from `_fit_bbox()`/`TreeStore.visible_bbox()`/`loaded_bbox()`, which stay catalog-bbox-based
     and are used only by Zoom to Fit / view presets / the clamp baseline — using those here would
-    balloon the plane (and the slider's travel) to a whole source's extent whenever that source
+    balloon the plane (and the bar's travel) to a whole source's extent whenever that source
     is still loaded, even if the user is only working on one small individual carved out of it
     (the catalog bbox for a loaded source is always the *whole* source, never what's actually
     left visible after Hide/polygon-clip, and it doesn't look at eye state at all). `height_range`
     is excluded from the measurement because including it would make Apply-then-reedit shrink the
     result every cycle — a self-referential shrink, since applying a height band drops the
     out-of-band points from `visible_indices`, so re-measuring after Apply would measure only the
-    already-narrowed remainder. For the plane this just looks worse each cycle; for the Z slider
+    already-narrowed remainder. For the plane this just looks worse each cycle; for the bar
     it is worse than cosmetic — once the travel has shrunk to the applied band, the user can never
     drag back out of it, so the filter becomes permanent. `height_slider_bounds` avoids this by
     taking the **union** of the measured Z and the currently-applied `height_range`, so the
-    applied band is always representable on the slider even right after a Hide has shrunk the
+    applied band is always representable on the bar even right after a Hide has shrunk the
     measured extent below it (docs/height_clip_z_bounds_plan.md §1.3) — when nothing is applied
-    (`applied is None`) the union has nothing to add, so the slider range is just the measured Z.
-    `_on_height_edit_toggled` never calls `store.set_height_range()` or `_redraw()` — pressing
-    Edit only changes what the slider can reach, never what is actually clipped, so
-    `visible_indices` (and the rendered points) never change just from entering Edit mode. It is
-    deliberately **not** recomputed while dragging or on an eye toggle — refitting mid-drag would
-    make the plane/slider visibly resize under the user's cursor, and eye toggles must stay off
-    `_redraw()`'s fast path (see "Interaction LOD" below). If `visible_xyz_bounds()` returns
-    `None` (nothing visible — there is no fallback chain here, unlike `_fit_bbox()`), it calls
-    `panel.cancel_height_edit()` and reports a status message instead of entering Edit with a
-    stale/empty extent. **There are now three separate range-lookup systems, and they must not be
-    conflated**:
+    (`applied is None`) the union has nothing to add, so the bar's range is just the measured Z.
+    Right after `set_height_bounds`, `_on_height_edit_toggled` also sets
+    `self._height_edit_range = applied or (z_lo, z_hi)`, clears `_draw_cache`, calls `_redraw()`
+    (which now takes the Edit-mode dark-out path, see below), and calls
+    `scene.place_bottom_overlay()` to dock the bar immediately rather than waiting for the next
+    resize event. It still never calls `store.set_height_range()` — pressing Edit only changes
+    what's drawn and what the bar can reach, never `view_state["height_range"]` itself, so
+    `visible_indices` (the set that Hide/polygon-selection/Create Tree/Export all read) never
+    changes just from entering Edit mode. The XY/Z measurement itself is deliberately **not**
+    recomputed while dragging or on an eye toggle — refitting mid-drag would make the plane/bar
+    visibly resize under the user's cursor, and eye toggles must stay off `_redraw()`'s fast path
+    (see "Interaction LOD" below). If `visible_xyz_bounds()` returns `None` (nothing visible —
+    there is no fallback chain here, unlike `_fit_bbox()`), it calls `panel.cancel_height_edit()`
+    and reports a status message instead of entering Edit with a stale/empty extent. **There are
+    now three separate range-lookup systems, and they must not be conflated**:
     - `TreeStore.loaded_bbox()` → `MistApp._refresh_view_bounds` — the **clamp baseline** and
       group enable/disable, on load/unload/import/project open-close only. Catalog bbox, does not
       look at eye at all.
     - `TreeStore.visible_bbox()`/`_fit_bbox()` — **Zoom to Fit and view presets**. Catalog bbox
       (loaded + eye-on pools), with an unloaded-pool fallback chain.
-    - `TreeStore.visible_xyz_bounds()` — **the Height Clip plane's XY extent and the Z slider's
+    - `TreeStore.visible_xyz_bounds()` — **the Height Clip plane's XY extent and the bar's Z
       travel**. Actual-point measurement, eye + `clip_mask` only, `height_range` ignored, no
       fallback (see the `None` case above).
-  - While dragging, `LeftPanel`'s slider slots only emit `sig_height_range_preview(z_min, z_max)`
-    when `self._height_edit` is true — `MistApp._on_height_range_preview` forwards it to
-    `PointCloudScene.set_height_clip_preview(z_min, z_max, self._clip_xy_bounds)`.
-  - **Apply** (`LeftPanel._on_height_apply_clicked`) records `_applied_range`, calls
-    `_end_height_edit(restore=False)` (Edit ends, values are kept as-is), then emits
-    `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
-    `TreeStore.set_height_range(...)`, clears `self._selected`, and redraws.
+  - While dragging, `RangeSlider.sig_moved` → `HeightClipBar.sig_preview` → (connected straight
+    through in `LeftPanel._make_height_clip_group`) `sig_height_range_preview(z_min, z_max)` fires
+    on every tick — `MistApp._on_height_range_preview` sets `self._height_edit_range = (z_min,
+    z_max)` (so a later redraw always uses the latest band even if no commit fires yet) and, when
+    `self._clip_xy_bounds` is set, forwards to `PointCloudScene.set_height_clip_preview(z_min,
+    z_max, self._clip_xy_bounds)` — it never calls `_redraw()` itself (see "Edit-mode dark-out
+    rendering" below for why splitting is debounced separately from the plane).
+  - **Apply** (`LeftPanel._on_height_apply_clicked`) reads `self._bar.values()`, records
+    `_applied_range`, calls `_end_height_edit(restore=False)` (Edit ends, values are kept as-is),
+    then emits `sig_height_range_changed(z_min, z_max)` → `MistApp._on_height_range_changed` →
+    `TreeStore.set_height_range(...)`, clears `self._selected` and `self._height_edit_range`
+    (normally already cleared via the `toggled(False)` path triggered inside `_end_height_edit`,
+    but set again here so the outcome doesn't depend on signal-emission order), and redraws.
   - **Reset** (`_on_height_reset_clicked`) clears `_applied_range` to `None`, ends Edit the same
     way, emits `sig_height_range_reset` → `TreeStore.set_height_range(None)`, and snaps the
-    sliders back to `_z_bounds` via `set_height_bounds(*self._z_bounds)` — while Edit is open
+    bar back to `_z_bounds` via `set_height_bounds(*self._z_bounds)` — while Edit is open
     this is the **measured** range from `_on_height_edit_toggled` (the union described above), so
-    Reset opens the sliders to their full measured travel, not to the pre-Edit catalog baseline.
-  - **Cancel** (`LeftPanel.cancel_height_edit()`, the public API `main.py` calls) rewinds the
-    sliders to `self._applied_range` (the height_range actually applied to `TreeStore` — kept in
-    sync by `set_height_bounds`'s `current` argument every time `_refresh_view_bounds` runs) via
-    `_end_height_edit(restore=True)`, discarding whatever the sliders were showing. `None` means
-    "no filter" → sliders reopen to the full `_z_bounds` range.
+    Reset opens the bar to its full measured travel, not to the pre-Edit catalog baseline.
+  - **Cancel** (`LeftPanel.cancel_height_edit()`, the public API `main.py` calls, wired from both
+    `HeightClipBar.sig_cancel` and `Esc`) rewinds the bar to `self._applied_range` (the
+    height_range actually applied to `TreeStore` — kept in sync by `set_height_bounds`'s `current`
+    argument every time `_refresh_view_bounds` runs) via `_end_height_edit(restore=True)`,
+    discarding whatever the bar was showing. `None` means "no filter" → the bar reopens to the
+    full `_z_bounds` range.
   - **Esc** and **Close Project** both call `panel.cancel_height_edit()` so Edit can never be left
     running behind a mode switch or a project close (`main.py`'s `keyPressEvent` and
-    `_close_project`).
+    `_close_project`). `RangeSlider.keyPressEvent` deliberately ignores `Key_Escape` (rather than
+    consuming it) so the event bubbles up to `MistApp.keyPressEvent` even while the bar has
+    keyboard focus.
   - `LeftPanel.set_height_clip_enabled(False)` (nothing loaded — see below) also force-ends Edit
     via `_end_height_edit(restore=False)` before disabling the group, so unloading everything while
-    mid-edit can't leave the planes floating with no group to re-enable them.
+    mid-edit can't leave the planes floating with no group to re-enable them. `_refresh_view_bounds`
+    itself now also unconditionally calls `panel.cancel_height_edit()` at its very top — the plane's
+    XY and the bar's Z range are both frozen at whatever was visible when Edit started
+    (`height_clip_edit_plan.md` §1.2), so any load/unload/import that reaches
+    `_refresh_view_bounds` invalidates that snapshot and Edit is closed rather than left showing
+    stale extents (docs/height_clip_bottom_bar_plan.md §1.1).
   - `LeftPanel._apply_height_edit_state()` is the **single** place that reflects `_height_edit`
-    onto widget state (slider/button enabled-ness, the Edit/Cancel label and color) — every
-    transition above ends by calling it (directly or via `_end_height_edit`/`_begin_height_edit`).
-- The slider **range** (`_z_bounds`) has a baseline that still tracks `TreeStore.loaded_bbox()` —
+    onto widget state (the bar's visibility, the `Edit`/`Reset` buttons' enabled-ness and label,
+    the Range label text) — every transition above ends by calling it (directly or via
+    `_end_height_edit`/`_begin_height_edit`).
+- The bar's **range** (`_z_bounds`) has a baseline that still tracks `TreeStore.loaded_bbox()` —
   the Z extent of the currently loaded sources/individuals only, not the whole project (docs
   §11.4) — recomputed by `MistApp._refresh_view_bounds` after project open/import/load/unload
   (never on an eye toggle, see "Color customization" above; `loaded_bbox()` doesn't look at eye
@@ -1381,20 +1493,22 @@ are visible" and "editing" into one state:
   baseline is what `_refresh_view_bounds` sets, but it is not the final word** — the moment Edit
   is entered, `_on_height_edit_toggled` re-measures and replaces it with the actual-point
   `visible_xyz_bounds()` union (see above); the baseline only matters between Edit sessions and
-  right after a load/unload/eye-toggle change while Edit is closed (the slider is disabled then,
-  so it's not visibly wrong, just not yet re-measured).
+  right after a load/unload/eye-toggle change while Edit is closed (the bar is hidden then, so
+  it's not visibly wrong, just not yet re-measured).
   - If nothing is loaded (`loaded_bbox() is None`), `TreeStore.set_height_range(None)` is forced
     and `LeftPanel.set_height_clip_enabled(False)` disables the whole group. This is
     `_refresh_view_bounds`'s job specifically — **not** `visible_xyz_bounds()`'s, which has no
     unloaded-pool fallback and would need one to answer "is anything loaded at all" (§1.4 —
     deliberately not given one, so the clamp baseline and the measured range stay two different
     layers with two different jobs: physically-possible-to-load vs. actually-visible-right-now).
-  - Otherwise `core.format_utils.clamp_height_range(current, (z_lo, z_hi))` decides the sliders'
+  - Otherwise `core.format_utils.clamp_height_range(current, (z_lo, z_hi))` decides the bar's
     **current value**: `None` (no filter applied) stays `None` — only the range end stops move;
     an applied range is clamped into the new bounds and collapses to `None` (filter lifted) if
     clamping would leave `z_min >= z_max`. `LeftPanel.set_height_bounds(z_min, z_max, current)`
     takes this clamped value as its optional third argument, which it also stores into
-    `_applied_range` (so Cancel's rewind target always matches what's actually applied).
+    `_applied_range` and, via `_apply_height_edit_state()` at the end of `set_height_bounds`,
+    refreshes `Reset`'s enabled state and the Range label (so Cancel's rewind target and the
+    label always match what's actually applied).
 - The preview planes' **XY extent** is no longer the whole project's bbox — `MistApp._xy_bounds`
   is gone, replaced by `MistApp._clip_xy_bounds`, which is only ever set once per Edit session (see
   above) and cleared back to `None` when Edit ends. `PointCloudScene.set_height_clip_preview` turns
@@ -1403,13 +1517,66 @@ are visible" and "editing" into one state:
   `max(dx, dy) * 1.2`, centered on the bbox center) — a square makes the plane's edge visibly
   overhang the point cloud from a Top view instead of nearly coinciding with it. The two planes
   are a **unit-size** (1×1) `Plane` created once and thereafter repositioned/resized purely via
-  `STTransform(scale=(side, side, 1), translate=(cx, cy, z))`, so dragging a slider never
+  `STTransform(scale=(side, side, 1), translate=(cx, cy, z))`, so dragging the bar never
   regenerates the plane's vertex buffer (only every Edit-session entry/exit pays that cost, at
   human interaction speed). `hide_height_clip_preview()` still just detaches (`parent = None`) and
   clears both planes.
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
-  respect the height clip with no extra wiring.
+  respect the height clip with no extra wiring — this is true whether or not Edit is currently
+  open, since Edit never touches `height_range` (see above).
+
+**Edit-mode dark-out rendering** (docs/height_clip_bottom_bar_plan.md §4) — while Edit is open,
+points outside the current band are drawn too, dimmed, instead of disappearing the way an applied
+`height_range` normally makes them (`_update_visible_indices` drops them from `visible_indices`
+entirely). This needed a second read path, since `height_range`-filtering happens once, inside
+`TreeStore`, with no way to ask for "the excluded rows too":
+
+- `TreeStore.visible_indices_ignoring_height()` (see "Data model" above) returns the eye+`clip_mask`
+  candidates with `height_range` skipped — Hide and eye are still respected, only the height band
+  itself is bypassed. `MistApp._redraw_height_edit()` uses this instead of
+  `view_state["visible_indices"]`, splits each pool's rows into `z >= z_min & z <= z_max` (inside)
+  and the complement (outside) with a plain boolean mask on `xyz[idx, 2]`, and draws two layers per
+  pool: `<layer_id>` (e.g. `src:12`) at the pool's normal color for the inside rows, and
+  `<layer_id>:dim` (e.g. `src:12:dim`) at `core.format_utils.dim_color(color)` for the outside
+  rows. Selected rows get the same in/out split on the shared `sel`/`sel:dim` layers instead of
+  their own suffix. `dim_color` mixes each channel **toward the background** (`c*factor +
+  bg*(1-factor)`, not a flat `c*factor`) specifically so a source whose own color is already dark
+  doesn't sink into the `#1a1a1a` background and become indistinguishable from empty space — see
+  `core/format_utils.py`.
+  - This is a genuinely separate rendering path from the normal one, not a parameterization of it:
+    `_redraw()` branches to `_redraw_height_edit()` at its very top whenever
+    `self._height_edit_range is not None` (a new `MistApp` field, `None` outside Edit) and returns,
+    skipping the single-layer-per-pool code entirely.
+    `MistApp._draw_cache` (the `is`-identity cache that skips re-gathering `xyz[indices]` when
+    `indices`/`sel_mask` haven't changed, see "Invariant V" below) is **not used** by
+    `_redraw_height_edit` — the band moving doesn't change `indices`/`sel_mask` at all, so the
+    cache would wrongly hit and keep drawing the split from before the band moved. `_draw_cache` is
+    instead `clear()`-ed once on Edit entry and once on Edit exit (`_on_height_edit_toggled`) so
+    the first redraw after either transition is never served a stale gather from the other mode.
+  - **Two `set_layer` calls per pool per redraw is the cost of this feature**, and it isn't paid
+    on every frame: `_redraw_height_edit()` only runs when `MistApp._on_height_range_committed`
+    fires, and that's throttled by `HeightClipBar`'s own debounce (below), *not* on every
+    `sig_preview` tick. `_on_height_range_preview` only updates `self._height_edit_range` and the
+    preview plane's Z, deliberately without calling `_redraw()` — the plane is cheap (an
+    `STTransform` update on an existing `Plane`, no redraw), the dark/light split is not.
+  - **Why the split is debounced separately from the plane** — a plain boolean mask + two gather
+    copies per visible pool, measured (in this sandbox, not on real hardware — treat only the
+    order of magnitude as meaningful) at roughly 25ms/1M pts and 140ms/5M pts, before the GPU
+    upload `commit_layers()` adds on top. Re-running that on every drag tick would visibly stutter
+    a multi-million-point drag. So `RangeSlider.sig_moved` (every tick) only ever reaches
+    `sig_height_range_preview`/`_on_height_range_preview` (plane-only, cheap); the split-triggering
+    `sig_height_range_committed`/`_on_height_range_committed` fires only on `RangeSlider.
+    sig_released` (mouse up) or a 150ms single-shot `QTimer` inside `HeightClipBar` that every
+    `sig_moved` tick restarts — so a continuous drag never lets that timer fire, and a
+    keyboard-driven nudge (no release event at all) still gets picked up by the timer once
+    movement stops. `_on_height_range_committed` just updates `self._height_edit_range` and calls
+    `_redraw()` (which takes the `_redraw_height_edit` branch again).
+  - `commit_layers()`'s **sticky stride** (see "Scene layer convention" below) is deliberately left
+    alone here: entering Edit roughly doubles the total visible point count (inside + outside
+    layers together), which can push `total` over `_stride_basis` and raise the stride — that's
+    the intended LOD behavior, not a bug, and it settles back down 400ms after Edit exits via the
+    existing `_on_stride_settle` timer with no Height-Clip-specific code needed.
 
 ### Export
 

@@ -48,6 +48,12 @@ GPUへアップロード済みで、切替は_enter_lod/_exit_lodによるvisibl
 PointCloudScene.set_height_clip_preview ：　表示中の点群のXY範囲に合わせた正方形のZ min/max平面を表示・更新
 PointCloudScene.hide_height_clip_preview：　プレビュー平面を非表示
 
+[公開API：高さクリップ 下部オーバーレイバー（main.pyから呼ばれる、docs/height_clip_bottom_bar_plan.md §5.4）]
+PointCloudScene.attach_bottom_overlay：　バーをcanvas.nativeの子として中央下へ配置し、
+                                    以後ホストのリサイズに追従させる（一度だけ呼ぶ）
+PointCloudScene.place_bottom_overlay ：　バーを現在のホストサイズに合わせて置き直す
+                                    （バーをshow()した直後にmain.py側から呼ぶ）
+
 [公開API：カメラ操作（main.pyから呼ばれる）]
 PointCloudScene.set_view_preset  ：　azimuth/elevationをプリセット値にする（bbox指定時は続けてfit）
 PointCloudScene.zoom_to_fit      ：　現在の向きのままbboxに合わせてcenter/distanceを調整
@@ -101,16 +107,16 @@ from vispy import scene
 from vispy.app import use_app, Timer
 use_app('pyqt5')
 
-from PyQt5.QtWidgets import QLabel
+from PyQt5.QtWidgets import QLabel, QWidget
 from PyQt5.QtGui import QCursor
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QObject, QEvent
 
 from vispy.scene import SceneCanvas
 from vispy.scene.visuals import Markers, Line, Plane
 from vispy.visuals.transforms import STTransform
 
 from ui.camera_fit import VIEW_PRESETS, fit_camera
-from core.format_utils import square_xy_extent
+from core.format_utils import square_xy_extent, overlay_bottom_rect, SCENE_BG_RGB
 
 
 SOURCE_COLOR   = [1.0, 1.0, 1.0]
@@ -158,6 +164,35 @@ class ProjectionMismatchError(RuntimeError):
     """
 
 
+class _BottomOverlayPlacer(QObject):
+    """ホストのリサイズに合わせて、子ウィジェットを中央下へ置き直す
+    （docs/height_clip_bottom_bar_plan.md §5.4）。
+
+    `_pick_label`（§2.5）と同じく`canvas.native`へQtの子ウィジェットを重ねる方法だが、
+    あちらはカーソル位置に置くだけでリサイズ追従が無い。バーは中央下に固定したいので、
+    ホストの`Resize`/`Show`イベントを`eventFilter`で拾って置き直す。
+    """
+
+    def __init__(self, host: QWidget, widget: QWidget, margin: int = 16):
+        super().__init__(host)
+        self._host = host
+        self._widget = widget
+        self._margin = margin
+        host.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self._host and event.type() in (QEvent.Resize, QEvent.Show):
+            self.place()
+        return False
+
+    def place(self):
+        x, y, w, h = overlay_bottom_rect(
+            self._host.width(), self._host.height(),
+            self._widget.sizeHint().height(), self._margin)
+        self._widget.setGeometry(x, y, w, h)
+        self._widget.raise_()
+
+
 class PointCloudScene:
 
     def __init__(self, on_polygon_selected: Optional[Callable] = None,
@@ -171,7 +206,7 @@ class PointCloudScene:
 
         self.canvas = SceneCanvas(
             keys=None,
-            bgcolor='#1a1a1a',
+            bgcolor=SCENE_BG_RGB,
             show=False,
         )
         self.view = self.canvas.central_widget.add_view()
@@ -474,6 +509,23 @@ class PointCloudScene:
         for plane in self._height_planes.values():
             plane.parent = None
         self._height_planes.clear()
+
+    # ──────────────────────────────────────
+    # 高さクリップ 下部オーバーレイバー（§5.4）
+    # ──────────────────────────────────────
+
+    def attach_bottom_overlay(self, widget: QWidget, margin: int = 16):
+        """バーを`canvas.native`の子にし、以後リサイズに追従して中央下へ置き直す。
+
+        参照は`_BottomOverlayPlacer`のQObjectをインスタンスへ保持する
+        （手放すとeventFilterが外れて追従しなくなる）。main.pyから一度だけ呼ぶこと。
+        """
+        widget.setParent(self.canvas.native)
+        self._bottom_overlay_placer = _BottomOverlayPlacer(self.canvas.native, widget, margin)
+
+    def place_bottom_overlay(self):
+        """バーを現在のホストサイズに合わせて置き直す（バーをshow()した直後に呼ぶ）。"""
+        self._bottom_overlay_placer.place()
 
     # ──────────────────────────────────────
     # カメラ

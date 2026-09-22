@@ -57,6 +57,7 @@ def _make_app(visible_indices: dict, xyz_by_key: dict) -> object:
     app._draw_cache = {}
     app._highlighted_source_id = None
     app._highlighted_tree_id = None
+    app._height_edit_range = None
     return app
 
 

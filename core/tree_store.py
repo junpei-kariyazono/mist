@@ -82,6 +82,9 @@ TreeStore.visible_xyz_bounds：　表示中の点の実測XYZ範囲（Height Cli
                           範囲用、npyは読まない）。visible_bboxと違い目録bboxではなくxyzを実測する
                           （docs/height_clip_z_bounds_plan.md）
 TreeStore.visible_xy_bounds：　visible_xyz_boundsのXYだけを返す薄いラッパ
+TreeStore.visible_indices_ignoring_height：　height_rangeを無視したvisible_indices（Height Clip
+                          のEdit中、範囲外を暗く描くための読み取り専用API。view_stateは変更しない、
+                          docs/height_clip_bottom_bar_plan.md §4.3）
 TreeStore.add_source   ：　インポート済みソースをmetaに登録しsource_idを発行する（ロードはしない）
 TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」としてインポートする（v3 §10.1）。
                           同名は弾く（`find_duplicate_sources`、docs/duplicate_source_plan.md）
@@ -127,9 +130,12 @@ TreeStore._shrink_clip_mask：　行削除に伴いclip_maskを新しい行番�
 TreeStore._update_visible_indices：　プール単位でvisible_indices/selectable_indicesを再計算する
 TreeStore._vis_cache   ：　visible_indicesのflatnonzero結果のキャッシュ（`is`判定、§4.4(1)）
 TreeStore._visible_masks：　_update_visible_indicesのeye+clip_mask絞り込みをheight_range抜きで再現する
-                          （visible_xyz_bounds用、docs/height_clip_visible_extent_plan.md §3.2）
+                          （visible_xyz_bounds / visible_indices_ignoring_height用、
+                          docs/height_clip_visible_extent_plan.md §3.2）
 TreeStore._pool_xyz_bounds：　プール1つ分の実測XYZ範囲。`is`判定の`_xyz_cache`で当たる
 TreeStore._xyz_cache   ：　visible_xyz_boundsの実測結果のキャッシュ（`is`判定）
+TreeStore._novh_cache  ：　visible_indices_ignoring_heightのflatnonzero結果のキャッシュ（`is`判定、
+                          _vis_cacheと同じ規約。docs/height_clip_bottom_bar_plan.md §4.3）
 """
 
 from __future__ import annotations
@@ -336,6 +342,11 @@ class TreeStore:
         # _vis_cache と同じく `is` 判定のみで当たる（不変条件V）。アンロード時にpopすること
         # （docs/height_clip_z_bounds_plan.md §3.1）。
         self._xyz_cache: dict[PoolKey, tuple] = {}
+
+        # visible_indices_ignoring_height のプールごとのflatnonzero結果のキャッシュ
+        # （key -> (xyz, mask, idx)）。_vis_cache と同じく `is` 判定のみで当たる（不変条件V）。
+        # アンロード時にpopすること（docs/height_clip_bottom_bar_plan.md §4.3）。
+        self._novh_cache: dict[PoolKey, tuple] = {}
 
         self.source_colors: dict[int, list[float]] = {}
         self.tree_colors: dict[int, list[float]] = {}
@@ -557,6 +568,25 @@ class TreeStore:
         b = self.visible_xyz_bounds()
         return None if b is None else b[:4]
 
+    def visible_indices_ignoring_height(self) -> dict[PoolKey, np.ndarray]:
+        """height_range を無視した visible_indices（Height Clip の Edit 中の描画用）。
+
+        絞り込みは _visible_masks() と同じ（eye + clip_mask まで）。view_state は
+        一切変更しない。_novh_cache が `is` 判定で当たる（_vis_cache と同じ規約）。
+        """
+        out: dict[PoolKey, np.ndarray] = {}
+        for key, mask in self._visible_masks():
+            xyz = self.pool_xyz(key)
+            c = self._novh_cache.get(key)
+            if c is not None and c[0] is xyz and c[1] is mask:
+                idx = c[2]
+            else:
+                idx = np.flatnonzero(mask)
+                self._novh_cache[key] = (xyz, mask, idx)
+            if len(idx):
+                out[key] = idx
+        return out
+
     def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str) -> int:
         """インポート済みのソースをmetaへ登録しsource_idを発行する。
 
@@ -740,6 +770,7 @@ class TreeStore:
         self.view_state["clip_mask"].pop((POOL_SOURCE, source_id), None)
         self._vis_cache.pop((POOL_SOURCE, source_id), None)
         self._xyz_cache.pop((POOL_SOURCE, source_id), None)
+        self._novh_cache.pop((POOL_SOURCE, source_id), None)
         # eye / lock はロード済みプールに紐づく（docs/unload_visibility_reset_plan.md §1）
         self.view_state["source_visible"].pop(source_id, None)
         self.view_state["source_locked"].pop(source_id, None)
@@ -781,6 +812,7 @@ class TreeStore:
         self.view_state["clip_mask"].pop((POOL_TREE, tree_id), None)
         self._vis_cache.pop((POOL_TREE, tree_id), None)
         self._xyz_cache.pop((POOL_TREE, tree_id), None)
+        self._novh_cache.pop((POOL_TREE, tree_id), None)
         # eye / lock はロード済みプールに紐づく（docs/unload_visibility_reset_plan.md §1）
         self.view_state["tree_visible"].pop(tree_id, None)
         self.view_state["tree_locked"].pop(tree_id, None)
@@ -862,8 +894,9 @@ class TreeStore:
         """eye ONかつロード済みのプールについて (key, clip_mask) を順に返す。
 
         _update_visible_indices の _add と同じ絞り込み条件（height_range を除く）。
-        条件を変えるときは両方を必ず一緒に直すこと
-        （docs/height_clip_visible_extent_plan.md §3.2）。
+        条件を変えるときは3か所（_update_visible_indices / visible_xyz_bounds /
+        visible_indices_ignoring_height）を必ず一緒に直すこと
+        （docs/height_clip_visible_extent_plan.md §3.2、docs/height_clip_bottom_bar_plan.md §2.6）。
         """
         clip_mask = self.view_state["clip_mask"]
         for source_id in self.loaded_sources:
@@ -954,6 +987,7 @@ class TreeStore:
         """ロード済みの全プールを表示に戻す。"""
         self.view_state["clip_history"].clear()
         self._vis_cache.clear()  # clip_maskを全部作り直すので明示的に捨てる（自動的にも外れる）
+        self._novh_cache.clear()
         for source_id, pool in self.loaded_sources.items():
             self.view_state["clip_mask"][(POOL_SOURCE, source_id)] = \
                 np.ones(len(pool.xyz), dtype=bool)
@@ -1160,6 +1194,7 @@ class TreeStore:
         self.view_state["clip_mask"].pop((POOL_TREE, tree_id), None)
         self._vis_cache.pop((POOL_TREE, tree_id), None)
         self._xyz_cache.pop((POOL_TREE, tree_id), None)
+        self._novh_cache.pop((POOL_TREE, tree_id), None)
         self.view_state["tree_visible"].pop(tree_id, None)
         self.view_state["tree_locked"].pop(tree_id, None)
         self.tree_colors.pop(tree_id, None)

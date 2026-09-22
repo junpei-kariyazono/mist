@@ -24,7 +24,11 @@ MistApp._regenerate_pointer   ：　project.jsonを失ったとき、連番最�
 MistApp._redraw                ：　visible_indices + 選択状態をレイヤーに反映し、
                           その場で1フレーム描き切る（docs/load_progress_plan.md §1.2）。
                           `_draw_cache` でgatherコピーの再実行を避ける
-                          （docs/visibility_toggle_perf_plan.md §4.4(2)）
+                          （docs/visibility_toggle_perf_plan.md §4.4(2)）。Height ClipのEdit中
+                          （`_height_edit_range is not None`）は`_redraw_height_edit`へ分岐する
+MistApp._redraw_height_edit   ：　Height ClipのEdit中専用の描画。範囲外の点も暗い色の別レイヤ
+                          （`<layer>:dim`）で描く。`_draw_cache`は使わない
+                          （docs/height_clip_bottom_bar_plan.md §4.1/§4.4）
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）。行の右端の値は
                           core.panel_metrics.catalog_source_metrics/pool_metricsで組む
                           （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
@@ -97,10 +101,12 @@ MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
-MistApp._on_height_range_preview：　高さクリップスライダー操作中のプレビュー平面を表示
+MistApp._on_height_range_preview：　高さクリップバー操作中のプレビュー平面を毎ティック更新
+MistApp._on_height_range_committed：　範囲外ダークアウトの組み直し（離した時/150ms後だけ、
+                          docs/height_clip_bottom_bar_plan.md §4.2）
 MistApp._on_height_edit_toggled ：　高さクリップEditモードの開始/終了（表示中点群の実測XYZから
                           板の範囲とZスライダー範囲を確定）（docs/height_clip_edit_plan.md §3.2,
-                          docs/height_clip_z_bounds_plan.md）
+                          docs/height_clip_z_bounds_plan.md、docs/height_clip_bottom_bar_plan.md §5.5）
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
 MistApp._on_view_preset      ：　ビュープリセット切替（向きのみ。距離は変えない）
@@ -137,7 +143,7 @@ from core.tree_store import (
     find_duplicate_sources,
 )
 from core.las_io import save_las
-from core.format_utils import clamp_height_range, height_slider_bounds
+from core.format_utils import clamp_height_range, height_slider_bounds, dim_color
 from core.panel_metrics import catalog_source_metrics, catalog_tree_metrics, pool_metrics
 from core import project_store as ps
 from core import picking as pk
@@ -160,6 +166,7 @@ POINT_SIZE = 1.5
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 _EXPORT_CHUNK = 1_000_000  # エクスポート時にxyz.npyから拾うチャンクの点数
 _DUP_PREVIEW = 10  # 同名インポート警告ダイアログの本文に並べる最大件数
+_EMPTY_XYZ = np.empty((0, 3), dtype=np.float32)  # Height Clip Edit中、空レイヤをset_layerへ渡す用
 
 
 class MistApp(QMainWindow):
@@ -180,6 +187,9 @@ class MistApp(QMainWindow):
         self._draw_cache: dict[str, tuple] = {}
         self.project_folder: Path | None = None
         self._clip_xy_bounds: tuple[float, float, float, float] | None = None  # Edit開始時に確定する、表示中点群のXY範囲
+        # Edit中の帯 (z_min, z_max)。Noneなら非Edit（_redrawの分岐に使う、
+        # docs/height_clip_bottom_bar_plan.md §4.4）
+        self._height_edit_range: tuple[float, float] | None = None
         self._highlighted_source_id: int | None = None
         self._highlighted_tree_id: int | None = None
         self._identify_active = False  # Identify由来のハイライト中か（Escで戻す対象）
@@ -242,6 +252,7 @@ class MistApp(QMainWindow):
             on_identify_pick=self._on_identify_pick,
         )
         splitter.addWidget(self.scene.canvas.native)
+        self.scene.attach_bottom_overlay(self.panel.height_clip_bar)
 
         self.right_panel = RightPanel()
         splitter.addWidget(self.right_panel)
@@ -295,6 +306,7 @@ class MistApp(QMainWindow):
         p.sig_height_range_changed.connect(self._on_height_range_changed)
         p.sig_height_range_reset.connect(self._on_height_range_reset)
         p.sig_height_range_preview.connect(self._on_height_range_preview)
+        p.sig_height_range_committed.connect(self._on_height_range_committed)
         p.sig_height_edit_toggled.connect(self._on_height_edit_toggled)
 
         rp = self.right_panel
@@ -667,7 +679,13 @@ class MistApp(QMainWindow):
         bbox は目録のキャッシュから合成するので npy を読む必要がない（§11.4）。
         高さクリップのスライダー範囲は「ロード済みソース＋ロード済み個体」のZ範囲にする。
         呼び出しはロード/アンロード/インポート直後のみ（eyeトグルでは呼ばない）。
+
+        先頭でEditを畳む（`cancel_height_edit()`）。下部バーの板のXYとZ範囲はEdit開始時の
+        実測に固定されているため（`height_clip_edit_plan.md` §1.2）、ロード構成が変わると
+        前提が崩れる（docs/height_clip_bottom_bar_plan.md §1.1）。
         """
+        self.panel.cancel_height_edit()
+
         bounds = self.store.project_bbox()
         loaded_bounds = self.store.loaded_bbox()
 
@@ -883,7 +901,14 @@ class MistApp(QMainWindow):
         `indices`/`sel_mask` のオブジェクト同一性でgatherコピーの再実行を避ける
         （不変条件V、docs/visibility_toggle_perf_plan.md §4.4(2)）。クリップも高さ絞りも
         無ければ `pts` は `xyz` そのもの（コピー無し）。
+
+        Height ClipのEdit中（`_height_edit_range is not None`）は`_redraw_height_edit`へ
+        分岐する（範囲外の点も暗く描く、docs/height_clip_bottom_bar_plan.md §4.4）。
         """
+        if self._height_edit_range is not None:
+            self._redraw_height_edit()
+            return
+
         candidates = self.store.view_state["visible_indices"]
         live = {layer_id(k) for k in candidates}
         for lid in list(self._draw_cache):
@@ -933,6 +958,58 @@ class MistApp(QMainWindow):
         # commit_layersは予約までで、実際のGPUアップロードは次のpaintGLの中で起きる。
         # 進行中ダイアログを閉じる前に画面を更新し終えるため、ここで同期的に1フレーム描く
         # （docs/load_progress_plan.md §1.1）
+        self.scene.flush_to_screen()
+
+    def _redraw_height_edit(self):
+        """Height ClipのEdit中の描画。帯の内側は通常どおり、外側は暗い色の別レイヤで描く
+        （docs/height_clip_bottom_bar_plan.md §4.1/§4.4）。
+
+        `height_range`を無視した候補（`visible_indices_ignoring_height`）を使うので、
+        Hide・ポリゴンクリップ・eyeは従来どおり効いたまま、帯の外だけが暗く見える。
+
+        `_draw_cache`は使わない（Edit開始/終了時にclearされる）。帯が動いても`indices`/
+        `sel_mask`自体はオブジェクトとして変わらないため、素通しで使うと`is`判定の
+        キャッシュが誤ってヒットし、古い分割のまま描き続けてしまう（§4.4）。
+        """
+        z_min, z_max = self._height_edit_range
+        candidates = self.store.visible_indices_ignoring_height()
+        self.scene.clear_all_layers()
+        sel_in: list[np.ndarray] = []
+        sel_out: list[np.ndarray] = []
+
+        for key, idx in candidates.items():
+            kind, ident = key
+            xyz = self.store.pool_xyz(key)
+            z = xyz[idx, 2]
+            inside = (z >= z_min) & (z <= z_max)
+            sel_mask = self._selected.get(key)
+            hit = None if sel_mask is None else sel_mask[idx]
+
+            if kind == POOL_SOURCE:
+                color = (HIGHLIGHT_COLOR if ident == self._highlighted_source_id
+                         else self.store.source_colors[ident])
+            else:
+                color = (HIGHLIGHT_COLOR if ident == self._highlighted_tree_id
+                         else self.store.tree_colors[ident])
+
+            lid = layer_id(key)
+            for part, suffix, base_color in ((inside, "", color), (~inside, ":dim", dim_color(color))):
+                if hit is None:
+                    rows = idx[part]
+                else:
+                    rows = idx[part & ~hit]
+                    sel_rows = idx[part & hit]
+                    if len(sel_rows):
+                        (sel_in if suffix == "" else sel_out).append(xyz[sel_rows])
+                self.scene.set_layer(lid + suffix, xyz[rows], base_color, point_size=POINT_SIZE)
+
+        self.scene.set_layer(
+            "sel", np.vstack(sel_in) if sel_in else _EMPTY_XYZ, SELECTED_COLOR, point_size=POINT_SIZE)
+        self.scene.set_layer(
+            "sel:dim", np.vstack(sel_out) if sel_out else _EMPTY_XYZ, dim_color(SELECTED_COLOR),
+            point_size=POINT_SIZE)
+
+        self.scene.commit_layers()
         self.scene.flush_to_screen()
 
     def _visible_point_count(self) -> int:
@@ -1664,6 +1741,7 @@ class MistApp(QMainWindow):
     def _on_height_range_changed(self, z_min: float, z_max: float):
         self.store.set_height_range((z_min, z_max))
         self._selected = {}
+        self._height_edit_range = None  # 通常、toggled(False)経由で既にNoneだが順序に依存させない
         self.panel.set_hide_button_enabled(False)
         self.scene.hide_height_clip_preview()
         self._redraw()
@@ -1673,6 +1751,7 @@ class MistApp(QMainWindow):
     def _on_height_range_reset(self):
         self.store.set_height_range(None)
         self._selected = {}
+        self._height_edit_range = None  # 通常、toggled(False)経由で既にNoneだが順序に依存させない
         self.panel.set_hide_button_enabled(False)
         self.scene.hide_height_clip_preview()
         self._redraw()
@@ -1694,7 +1773,10 @@ class MistApp(QMainWindow):
         """
         if not active:
             self._clip_xy_bounds = None
+            self._height_edit_range = None
             self.scene.hide_height_clip_preview()
+            self._draw_cache.clear()
+            self._redraw()
             return
 
         b = self.store.visible_xyz_bounds()   # eye + clip_mask 実測。height_rangeは無視（§1.1）
@@ -1711,10 +1793,26 @@ class MistApp(QMainWindow):
         z_lo, z_hi = height_slider_bounds((b[4], b[5]), applied)
         self.panel.set_height_bounds(z_lo, z_hi, applied)
 
+        # Edit中の描画（範囲外を暗く出す）へ切り替える。まずは適用中の帯があればそれを、
+        # 無ければ実測の全域を初期の帯にする（docs/height_clip_bottom_bar_plan.md §4.4）
+        self._height_edit_range = applied if applied is not None else (z_lo, z_hi)
+        self._draw_cache.clear()
+        self._redraw()
+        self.scene.place_bottom_overlay()
+
     def _on_height_range_preview(self, z_min: float, z_max: float):
+        self._height_edit_range = (z_min, z_max)
         if self._clip_xy_bounds is None:
             return
         self.scene.set_height_clip_preview(z_min, z_max, self._clip_xy_bounds)
+
+    def _on_height_range_committed(self, z_min: float, z_max: float):
+        """スライダーから手が離れた（または値が止まった）ときだけ、帯の内外を描き分け直す
+        （docs/height_clip_bottom_bar_plan.md §4.2）。"""
+        if self._height_edit_range is None:
+            return
+        self._height_edit_range = (z_min, z_max)
+        self._redraw()
 
     def _on_clip_undo(self):
         dlg = self._show_busy("処理中...")
