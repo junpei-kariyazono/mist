@@ -166,7 +166,7 @@ class ProjectPointerMissingError(Exception):
 
     def __init__(self, latest_rev: str):
         super().__init__(
-            f"project.json が見つかりません。目録 {latest_rev} から再生成できます。"
+            f"project.json not found. It can be rebuilt from catalog {latest_rev}."
         )
         self.latest_rev = latest_rev
 
@@ -180,7 +180,7 @@ class ProjectRefsMissingError(Exception):
 
     def __init__(self, rev: str, missing: list[str], prev_rev: str | None):
         super().__init__(
-            f"世代 {rev} が参照するファイルが {len(missing)} 件見つかりません。"
+            f"Revision {rev} references {len(missing)} file(s) that are missing."
         )
         self.rev = rev
         self.missing = missing
@@ -198,7 +198,7 @@ class DuplicateSourceNameError(ValueError):
 
     def __init__(self, duplicates: list["DuplicateSource"]):
         super().__init__(
-            f"同名のソースがあるためインポートを中止しました（{len(duplicates)} 件）。"
+            f"Import cancelled: {len(duplicates)} source name(s) already exist."
         )
         self.duplicates = duplicates
 
@@ -438,7 +438,7 @@ class TreeStore:
             latest = ps.find_latest_rev(folder) if from_pointer else None
             if latest is None:
                 raise FileNotFoundError(
-                    f"目録が読めません（rev={rev}）。revs/ に目録が残っていません。"
+                    f"Cannot read the catalog (rev={rev}). No catalog is left under revs/."
                 )
             raise ProjectPointerMissingError(latest)
 
@@ -675,7 +675,7 @@ class TreeStore:
         folder = self._require_folder()
         if self.has_unsaved_changes():
             raise ValueError(
-                "未保存の変更があります。LASのインポートの前に保存してください。"
+                "There are unsaved changes. Save before importing LAS files."
             )
 
         duplicates = find_duplicate_sources(paths, self.source_names)
@@ -718,7 +718,7 @@ class TreeStore:
 
     def _require_folder(self) -> Path:
         if self.folder is None:
-            raise RuntimeError("プロジェクトフォルダが開かれていません")
+            raise RuntimeError("No project folder is open")
         return self.folder
 
     def is_source_loaded(self, source_id: int) -> bool:
@@ -837,8 +837,8 @@ class TreeStore:
             return
         if tree_id in self.dirty_trees:
             raise ValueError(
-                f"個体 {self.meta.trees[tree_id].name} には未保存の変更があります。"
-                "先に保存してください。"
+                f"Tree {self.meta.trees[tree_id].name} has unsaved changes. "
+                "Save first."
             )
         del self.loaded_trees[tree_id]
         self.view_state["clip_mask"].pop((POOL_TREE, tree_id), None)
@@ -1312,7 +1312,7 @@ class TreeStore:
             pool = self.loaded_trees.get(tree_id)
             if pool is None:
                 # 個体はロード中にしか編集されないため、ここに来るのは実装バグ
-                raise RuntimeError(f"個体 {tree_id} に未保存の変更があるがロードされていない")
+                raise RuntimeError(f"Tree {tree_id} has unsaved changes but is not loaded")
             ps.write_tree_arrays(folder, tree_id, rev,
                                  pool.xyz, pool.source_id, pool.local_id)
             new_trees[tree_id] = replace(self.meta.trees[tree_id], ref=rev)

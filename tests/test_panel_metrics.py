@@ -116,7 +116,7 @@ def test_format_metric():
 def test_metric_spec_known_and_unknown_key():
     spec = metric_spec(PROJECT_METRICS, METRIC_POINTS)
     assert spec.key == METRIC_POINTS
-    assert spec.label == "点数"
+    assert spec.label == "Points"
 
     fallback = metric_spec(PROJECT_METRICS, "unknown")
     assert fallback is PROJECT_METRICS[0]
@@ -204,7 +204,7 @@ def test_pool_metrics_missing_or_none_distance_is_none():
 def test_format_metric_distance():
     assert format_metric(METRIC_DISTANCE, 12.3456) == "12.346 m"
     assert format_metric(METRIC_DISTANCE, 0.0) == "0.000 m"
-    assert format_metric(METRIC_DISTANCE, DISTANCE_TARGET) == "対象"
+    assert format_metric(METRIC_DISTANCE, DISTANCE_TARGET) == "Target"
     assert format_metric(METRIC_DISTANCE, None) == ""
 
 

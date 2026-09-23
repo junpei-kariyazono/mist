@@ -219,7 +219,7 @@ class MistApp(QMainWindow):
 
     def _show_busy(self, message: str) -> QProgressDialog:
         dlg = QProgressDialog(message, None, 0, 0, self._dialog_parent())
-        dlg.setWindowTitle("処理中")
+        dlg.setWindowTitle("Working")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setCancelButton(None)
@@ -353,15 +353,15 @@ class MistApp(QMainWindow):
         未オープンの状態からしか来ない。末尾の `_close_current_project()` は
         `_open_project` を呼ぶ他の経路に対する防御として残してある。
         """
-        folder = QFileDialog.getExistingDirectory(self, "プロジェクトフォルダを選択")
+        folder = QFileDialog.getExistingDirectory(self, "Select a project folder")
         if not folder:
             return
         folder = Path(folder)
         if not ps.looks_like_project(folder):
             QMessageBox.warning(
-                self, "プロジェクトではありません",
-                f"{folder.name} に project.json も revs/ の目録もありません。\n\n"
-                "新しいプロジェクトを作るには「New Project」を使ってください。"
+                self, "Not a project",
+                f"{folder.name} has no project.json and no catalog under revs/.\n\n"
+                "Use New Project to create one."
             )
             return
         if not self._close_current_project():
@@ -394,9 +394,9 @@ class MistApp(QMainWindow):
 
         if ps.looks_like_project(folder):
             QMessageBox.warning(
-                self, "既にプロジェクトです",
-                f"{folder.name} は既に MIST のプロジェクトフォルダです。\n\n"
-                "開くには「Open Project」を使ってください。"
+                self, "Already a project",
+                f"{folder.name} is already a MIST project folder.\n\n"
+                "Use Open Project to open it."
             )
             return
 
@@ -407,10 +407,10 @@ class MistApp(QMainWindow):
                 not_empty = True   # 読めないフォルダは「空ではない」側に寄せて確認を出す（§3.2）
             if not_empty:
                 answer = QMessageBox.question(
-                    self, "空でないフォルダです",
-                    f"{folder.name} は空ではありません。\n"
-                    "このフォルダを新しいプロジェクトにしますか？\n\n"
-                    "project.json と revs/ が作られます。既存のファイルは消しません。",
+                    self, "Folder is not empty",
+                    f"{folder.name} is not empty.\n"
+                    "Make this folder a new project?\n\n"
+                    "project.json and revs/ will be created. Existing files are left alone.",
                     QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
                 )
                 if answer != QMessageBox.Yes:
@@ -420,7 +420,7 @@ class MistApp(QMainWindow):
                 folder.mkdir(parents=True)
             except OSError as e:
                 QMessageBox.critical(
-                    self, "フォルダを作成できませんでした", f"{folder}\n\n{e}"
+                    self, "Could not create the folder", f"{folder}\n\n{e}"
                 )
                 return
 
@@ -435,7 +435,7 @@ class MistApp(QMainWindow):
             return                      # ボタンは無効なので通常は来ない
         name = self.project_folder.name
         if self._close_current_project():
-            self.panel.set_status(f"{name} を閉じました")
+            self.panel.set_status(f"Closed {name}")
 
     def _close_current_project(self) -> bool:
         """開いているプロジェクトを閉じ、閉じたか（＝呼び出し元が先へ進んでよいか）を返す。
@@ -462,23 +462,23 @@ class MistApp(QMainWindow):
         if self.store.has_loaded_pools():
             n = len(self.store.loaded_sources) + len(self.store.loaded_trees)
             answer = QMessageBox.question(
-                self, "プロジェクトを閉じる",
-                f"ロード済みの {n} 件を降ろしてプロジェクトを閉じます。よろしいですか？\n"
-                "開き直したときは、もう一度ロードが必要です。",
+                self, "Close project",
+                f"Closing the project will unload {n} loaded item(s). Continue?\n"
+                "You will have to load them again next time.",
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
             )
             if answer != QMessageBox.Yes:
                 return False
 
         if self.store.has_unsaved_changes():
-            dlg = self._show_busy("保存中...")
+            dlg = self._show_busy("Saving...")
             try:
                 self.store.save()
             except Exception as e:
                 dlg.close()
                 QMessageBox.critical(
-                    self, "エラー",
-                    f"保存に失敗したため閉じませんでした:\n{e}"
+                    self, "Error",
+                    f"Not closed — saving failed:\n{e}"
                 )
                 return False
             dlg.close()
@@ -543,7 +543,7 @@ class MistApp(QMainWindow):
         try:
             store = TreeStore.open(folder, rev)
         except ps.UnsupportedProjectVersionError as e:
-            QMessageBox.critical(self, "対応していないプロジェクト形式", str(e))
+            QMessageBox.critical(self, "Unsupported project format", str(e))
             return
         except ProjectPointerMissingError as e:
             self._regenerate_pointer(folder, e.latest_rev)
@@ -552,7 +552,7 @@ class MistApp(QMainWindow):
             self._open_with_prev_generation(folder, e)
             return
         except Exception as e:
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self, "Error", str(e))
             return
 
         self.store = store
@@ -574,13 +574,13 @@ class MistApp(QMainWindow):
         self.panel.set_project_open(True)
         if created:
             self.panel.set_status(
-                f"新規プロジェクトを作成しました: {folder.name}"
-                "（「Import LAS」でLASファイルを追加してください）"
+                f"Created project {folder.name}"
+                " — use Import LAS to add LAS files"
             )
         else:
             self.panel.set_status(
-                f"プロジェクトを開きました: {len(self.store.meta.sources)} ソース / "
-                f"{len(self.store.meta.trees)} 個体（未ロード）{self._orphan_raw_note()}"
+                f"Opened {len(self.store.meta.sources)} source(s) / "
+                f"{len(self.store.meta.trees)} tree(s) (not loaded){self._orphan_raw_note()}"
             )
 
     def _orphan_raw_note(self) -> str:
@@ -593,8 +593,8 @@ class MistApp(QMainWindow):
         orphans = self.store.orphan_raw_source_ids
         if not orphans:
             return ""
-        ids = "、".join(f"{sid:04d}" for sid in orphans)
-        return f"（raw/ に目録が参照しないソース {ids} が残っています）"
+        ids = ", ".join(f"{sid:04d}" for sid in orphans)
+        return f" (raw/ still holds source(s) {ids} that the catalog does not reference)"
 
     def _open_with_prev_generation(self, folder: Path, err: "ProjectRefsMissingError"):
         """目録の参照先が欠けているときの「1つ前の世代で開く / 中止」（§6.1 手順4）。
@@ -605,20 +605,20 @@ class MistApp(QMainWindow):
         """
         detail = "\n".join(err.missing[:10])
         if len(err.missing) > 10:
-            detail += f"\n...ほか {len(err.missing) - 10} 件"
+            detail += f"\n...and {len(err.missing) - 10} more"
 
         if err.prev_rev is None:
             QMessageBox.critical(
-                self, "プロジェクトを開けません",
-                f"{err}\n\n{detail}\n\n1つ前の世代がないため復旧できません。"
+                self, "Cannot open project",
+                f"{err}\n\n{detail}\n\nThere is no previous revision to fall back to."
             )
             return
 
         answer = QMessageBox.question(
-            self, "プロジェクトを開けません",
+            self, "Cannot open project",
             f"{err}\n\n{detail}\n\n"
-            f"1つ前の世代（{err.prev_rev}）で開きますか？\n"
-            "開いた場合、project.json はその世代を指すように書き換えられます。",
+            f"Open the previous revision ({err.prev_rev}) instead?\n"
+            "project.json will be rewritten to point at that revision.",
             QMessageBox.Open | QMessageBox.Cancel, QMessageBox.Cancel,
         )
         if answer != QMessageBox.Open:
@@ -632,14 +632,14 @@ class MistApp(QMainWindow):
             still_missing = ps.check_refs(folder, prev_cat)
         except Exception as e:
             QMessageBox.critical(
-                self, "プロジェクトを開けません",
-                f"1つ前の世代の目録が読めませんでした: {e}"
+                self, "Cannot open project",
+                f"Could not read the previous revision's catalog: {e}"
             )
             return
         if still_missing:
             QMessageBox.critical(
-                self, "プロジェクトを開けません",
-                "1つ前の世代でも参照先のファイルが欠けています。"
+                self, "Cannot open project",
+                "The previous revision is missing files too."
             )
             return
 
@@ -653,10 +653,10 @@ class MistApp(QMainWindow):
         **自動では書き込まず、再生成の可否をユーザーに確認する。**
         """
         answer = QMessageBox.question(
-            self, "project.json が見つかりません",
-            f"project.json がありません。目録から現在の世代を推定できます。\n\n"
-            f"現在の世代とみなす目録: {latest_rev}\n\n"
-            "project.json を再生成して開きますか？",
+            self, "project.json not found",
+            "project.json is missing. The current revision can be inferred from the catalog.\n\n"
+            f"Revision to use: {latest_rev}\n\n"
+            "Rebuild project.json and open?",
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
         )
         if answer != QMessageBox.Yes:
@@ -666,7 +666,7 @@ class MistApp(QMainWindow):
             cat = ps.load_catalog(folder, latest_rev)
             ps.write_pointer(folder, cat.rev, cat.parent)
         except Exception as e:
-            QMessageBox.critical(self, "再生成に失敗しました", str(e))
+            QMessageBox.critical(self, "Rebuild failed", str(e))
             return
         self._open_project(folder)
 
@@ -738,11 +738,11 @@ class MistApp(QMainWindow):
         プロジェクトパネルに行が増えるだけである。
         """
         if self.project_folder is None:
-            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
+            QMessageBox.warning(self, "Warning", "Open a project first.")
             return
 
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "LASファイルを選択", "", "LAS files (*.las *.laz)"
+            self, "Select LAS files", "", "LAS files (*.las *.laz)"
         )
         if not paths:
             return
@@ -755,8 +755,8 @@ class MistApp(QMainWindow):
             self._warn_duplicate_sources(duplicates)
             return
 
-        progress = QProgressDialog("LASファイルを読み込み中...", None, 0, len(paths), self)
-        progress.setWindowTitle("読み込み中")
+        progress = QProgressDialog("Reading LAS files...", None, 0, len(paths), self)
+        progress.setWindowTitle("Reading")
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)
         progress.setCancelButton(None)
@@ -772,7 +772,7 @@ class MistApp(QMainWindow):
         def _on_progress(done, total):
             pct = int(done / total * 100) if total else 0
             progress.setLabelText(
-                f"読み込み中: {current_name}\n{done:,} / {total:,} pts  ({pct}%)"
+                f"Reading: {current_name}\n{done:,} / {total:,} pts  ({pct}%)"
             )
             QApplication.processEvents()
 
@@ -782,7 +782,7 @@ class MistApp(QMainWindow):
             progress.setValue(len(paths))
         except Exception as e:
             progress.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self, "Error", str(e))
             # コミット点の前で失敗しているのでディスクは元のまま。メモリも
             # import_las_files が巻き戻すので、開き直す必要はない
             return
@@ -793,24 +793,24 @@ class MistApp(QMainWindow):
         self._refresh_view_bounds(reset_camera=not self.store.has_loaded_pools())
         self._update_window_title()
         self.panel.set_status(
-            f"{len(added)} ファイルをインポートしました（未ロード。右クリックでロード）"
+            f"Imported {len(added)} file(s) — not loaded; right-click to load"
             + self._orphan_raw_note()
         )
 
     def _warn_duplicate_sources(self, duplicates):
         """同名のためインポートを中止したことを伝える（docs/duplicate_source_plan.md §4.2）。"""
         lines = [
-            f"・{d.path.name} … 既にプロジェクトにあります（{d.conflict}）"
+            f"• {d.path.name} — already in the project ({d.conflict})"
             if d.in_catalog else
-            f"・{d.path.name} … 今回選択した {d.conflict} と同名です"
+            f"• {d.path.name} — same name as {d.conflict} in this selection"
             for d in duplicates
         ]
         body = "\n".join(lines[:_DUP_PREVIEW])
         if len(lines) > _DUP_PREVIEW:
-            body += f"\n… ほか {len(lines) - _DUP_PREVIEW} 件"
-        box = QMessageBox(QMessageBox.Warning, "インポートを中止しました",
-                          "同名のソースがあるため、1 ファイルもインポートしていません。\n"
-                          "ファイル名を変えてから選び直してください。\n\n" + body,
+            body += f"\n… and {len(lines) - _DUP_PREVIEW} more"
+        box = QMessageBox(QMessageBox.Warning, "Import cancelled",
+                          "No files were imported because some names clash with existing sources.\n"
+                          "Rename the files and select them again.\n\n" + body,
                           QMessageBox.Ok, self)
         if len(lines) > _DUP_PREVIEW:
             box.setDetailedText("\n".join(lines))
@@ -825,10 +825,10 @@ class MistApp(QMainWindow):
         パス解決が目録（`self.store.meta`）経由になった点だけである。
         """
         if not self.store.meta.sources and not self.store.meta.trees:
-            QMessageBox.warning(self, "警告", "出力可能な点群がありません")
+            QMessageBox.warning(self, "Warning", "No clouds available to export.")
             return
         if self.project_folder is None:
-            QMessageBox.warning(self, "警告", "先にプロジェクトを開いてください")
+            QMessageBox.warning(self, "Warning", "Open a project first.")
             return
 
         selection = ExportSelectionDialog.get_selected_ids(
@@ -839,15 +839,15 @@ class MistApp(QMainWindow):
             return
         selected_source_ids, selected_tree_ids = selection
         if not selected_source_ids and not selected_tree_ids:
-            QMessageBox.warning(self, "警告", "出力対象が選択されていません")
+            QMessageBox.warning(self, "Warning", "Nothing selected to export.")
             return
 
-        out_folder = QFileDialog.getExistingDirectory(self, "出力先フォルダを選択")
+        out_folder = QFileDialog.getExistingDirectory(self, "Select the output folder")
         if not out_folder:
             return
         out_folder = Path(out_folder)
 
-        dlg = self._show_busy("LASを書き出し中...")
+        dlg = self._show_busy("Writing LAS...")
         try:
             n_sources = 0
             if selected_source_ids:
@@ -884,12 +884,12 @@ class MistApp(QMainWindow):
                     n_trees += 1
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self, "Error", str(e))
             return
         dlg.close()
 
         self.panel.set_status(
-            f"{n_sources} ソース・{n_trees} 個体をLAS出力しました: {out_folder}"
+            f"Exported {n_sources} source(s) and {n_trees} tree(s) to LAS: {out_folder}"
         )
 
     # ──────────────────────────────────────
@@ -1087,7 +1087,7 @@ class MistApp(QMainWindow):
         （個体作成の直後に必ず保存されるため）。
         """
         was_empty = not self.store.has_loaded_pools()
-        dlg = self._show_busy("ロード中..." if load else "アンロード中...")
+        dlg = self._show_busy("Loading..." if load else "Unloading...")
         try:
             if load:
                 self.store.load_source(source_id)
@@ -1095,17 +1095,17 @@ class MistApp(QMainWindow):
                 self.store.unload_source(source_id)
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self._dialog_parent(), "エラー", str(e))
+            QMessageBox.critical(self._dialog_parent(), "Error", str(e))
             return
         # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
         # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
-        dlg.setLabelText("表示を更新中...")
+        dlg.setLabelText("Updating view...")
         QApplication.processEvents()
         self._after_load_change(was_empty)
         dlg.close()
         name = self.store.meta.sources[source_id].name
         self.panel.set_status(
-            f"ソースを{'ロード' if load else 'アンロード'}しました: {name}"
+            f"{'Loaded' if load else 'Unloaded'} source: {name}"
         )
 
     def _on_tree_load_requested(self, tree_id: int, load: bool):
@@ -1115,7 +1115,7 @@ class MistApp(QMainWindow):
         TreeStore側で拒否される（§11.5）。
         """
         was_empty = not self.store.has_loaded_pools()
-        dlg = self._show_busy("ロード中..." if load else "アンロード中...")
+        dlg = self._show_busy("Loading..." if load else "Unloading...")
         try:
             if load:
                 self.store.load_tree(tree_id)
@@ -1123,21 +1123,21 @@ class MistApp(QMainWindow):
                 self.store.unload_tree(tree_id)
         except ValueError as e:
             dlg.close()
-            QMessageBox.warning(self._dialog_parent(), "未保存の変更があります", str(e))
+            QMessageBox.warning(self._dialog_parent(), "Unsaved changes", str(e))
             return
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self._dialog_parent(), "エラー", str(e))
+            QMessageBox.critical(self._dialog_parent(), "Error", str(e))
             return
         # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
         # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
-        dlg.setLabelText("表示を更新中...")
+        dlg.setLabelText("Updating view...")
         QApplication.processEvents()
         self._after_load_change(was_empty)
         dlg.close()
         name = self.store.meta.trees[tree_id].name
         self.panel.set_status(
-            f"個体を{'ロード' if load else 'アンロード'}しました: {name}"
+            f"{'Loaded' if load else 'Unloaded'} tree: {name}"
         )
 
     def _on_adjacent_load_requested(self, kind: str, ident: int):
@@ -1156,12 +1156,12 @@ class MistApp(QMainWindow):
 
         was_empty = not self.store.has_loaded_pools()
         total = len(source_ids) + len(tree_ids)
-        dlg = self._show_busy(f"ロード中... (0/{total})")
+        dlg = self._show_busy(f"Loading... (0/{total})")
         failed: list[str] = []
         done = 0
         for source_id in source_ids:
             done += 1
-            dlg.setLabelText(f"ロード中... ({done}/{total}) {self.store.meta.sources[source_id].name}")
+            dlg.setLabelText(f"Loading... ({done}/{total}) {self.store.meta.sources[source_id].name}")
             QApplication.processEvents()
             try:
                 self.store.load_source(source_id)
@@ -1169,7 +1169,7 @@ class MistApp(QMainWindow):
                 failed.append(f"{self.store.meta.sources[source_id].name}: {e}")
         for tree_id in tree_ids:
             done += 1
-            dlg.setLabelText(f"ロード中... ({done}/{total}) {self.store.meta.trees[tree_id].name}")
+            dlg.setLabelText(f"Loading... ({done}/{total}) {self.store.meta.trees[tree_id].name}")
             QApplication.processEvents()
             try:
                 self.store.load_tree(tree_id)
@@ -1177,13 +1177,13 @@ class MistApp(QMainWindow):
                 failed.append(f"{self.store.meta.trees[tree_id].name}: {e}")
         # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
         # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
-        dlg.setLabelText("表示を更新中...")
+        dlg.setLabelText("Updating view...")
         QApplication.processEvents()
         self._after_load_change(was_empty)
         dlg.close()
         if failed:
-            QMessageBox.warning(self._dialog_parent(), "一部をロードできませんでした", "\n".join(failed))
-        self.panel.set_status(f"{total - len(failed)} 件をロードしました")
+            QMessageBox.warning(self._dialog_parent(), "Some items could not be loaded", "\n".join(failed))
+        self.panel.set_status(f"Loaded {total - len(failed)} item(s)")
 
     def _on_unload_all_requested(self):
         """ロード済みパネル下部の「Unload All」から呼ばれる。
@@ -1199,20 +1199,20 @@ class MistApp(QMainWindow):
 
         parts = []
         if source_ids:
-            parts.append(f"ソース {len(source_ids)} 件")
+            parts.append(f"{len(source_ids)} source(s)")
         if tree_ids:
-            parts.append(f"個体 {len(tree_ids)} 件")
+            parts.append(f"{len(tree_ids)} tree(s)")
         answer = QMessageBox.question(
             self, "Unload All",
-            f"{'・'.join(parts)}をアンロードします。よろしいですか？\n"
-            "ロードし直すには再度ロードが必要です。",
+            f"Unload {' and '.join(parts)}?\n"
+            "You will have to load them again.",
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
         )
         if answer != QMessageBox.Yes:
             return
 
         was_empty = not self.store.has_loaded_pools()      # 常に False だが規約どおり渡す
-        dlg = self._show_busy("アンロード中...")
+        dlg = self._show_busy("Unloading...")
         failed: list[str] = []
         for source_id in source_ids:
             self.store.unload_source(source_id)
@@ -1223,16 +1223,16 @@ class MistApp(QMainWindow):
                 failed.append(str(e))
         # ここから先（パネル再構築・GPUアップロード・最初の1フレーム）もダイアログで覆う
         # ―― 閉じてから表示されるまでの空白を無くす（docs/load_progress_plan.md §2.1）
-        dlg.setLabelText("表示を更新中...")
+        dlg.setLabelText("Updating view...")
         QApplication.processEvents()
         self._after_load_change(was_empty)
         dlg.close()
         if failed:
-            QMessageBox.warning(self, "一部をアンロードできませんでした", "\n".join(failed))
+            QMessageBox.warning(self, "Some items could not be unloaded", "\n".join(failed))
         done = total - len(failed)
         self.panel.set_status(
-            f"{done} 件をアンロードしました"
-            + (f"（{len(failed)} 件は未保存のため残しました）" if failed else "")
+            f"Unloaded {done} item(s)"
+            + (f" ({len(failed)} kept — unsaved changes)" if failed else "")
         )
 
     def _on_advance_requested(self):
@@ -1246,7 +1246,7 @@ class MistApp(QMainWindow):
         docs/advance_open_speed_plan.md §2.3）。`_on_loaded_advance_requested` と同じく
         組み終えるまで busy を被せ、押してから何も起きない時間を作らない。
         """
-        busy = self._show_busy("集計中...")
+        busy = self._show_busy("Collecting...")
         try:
             dlg = AdvanceTableDialog(self, self.store)
         finally:
@@ -1287,7 +1287,7 @@ class MistApp(QMainWindow):
         行の算出はプールのmin/maxなので500万点で約230ms要る（同 §3.2）。
         テーブルを開く前にbusyを出し、組み終えてから閉じる。
         """
-        busy = self._show_busy("集計中...")
+        busy = self._show_busy("Collecting...")
         try:
             source_rows = build_loaded_rows(
                 {sid: pool.xyz for sid, pool in self.store.loaded_sources.items()},
@@ -1338,10 +1338,10 @@ class MistApp(QMainWindow):
                 others[("tree", tid)] = pool.xyz
 
         total = len(others)
-        busy = self._show_busy(f"点群間距離を計算中... (0/{total})")   # KD木構築の前に出す（§3.6）
+        busy = self._show_busy(f"Computing C2C... (0/{total})")   # KD木構築の前に出す（§3.6）
         try:
             def on_progress(done: int, tot: int):
-                busy.setLabelText(f"点群間距離を計算中... ({done}/{tot})")
+                busy.setLabelText(f"Computing C2C... ({done}/{tot})")
                 QApplication.processEvents()
             results = min_distance_to_many(target, others, on_progress=on_progress,
                                             step=DEFAULT_DOWNSAMPLE_STEP)
@@ -1540,7 +1540,7 @@ class MistApp(QMainWindow):
 
     def _on_start_polygon(self):
         if not self.store.has_loaded_pools():
-            QMessageBox.warning(self, "警告", "先にソースまたは個体をロードしてください")
+            QMessageBox.warning(self, "Warning", "Load a source or a tree first.")
             self.panel.reset_polygon_button()
             return
         self.scene.start_polygon_selection()
@@ -1560,7 +1560,7 @@ class MistApp(QMainWindow):
         不一致ならエラー表示のうえ選択を中止する（黙って別実装へ切り替えない）。
         """
         self.panel.reset_polygon_button()
-        dlg = self._show_busy("選択範囲を計算中...")
+        dlg = self._show_busy("Computing selection...")
 
         candidates = self.store.view_state["selectable_indices"]
         screen_pts = np.asarray(screen_pts, dtype=np.float64)
@@ -1572,8 +1572,8 @@ class MistApp(QMainWindow):
                 if not self.scene.verify_projection_matrix(M, sample):
                     dlg.close()
                     QMessageBox.critical(
-                        self, "エラー",
-                        "投影行列がvispyのチェーン変換と一致しません。選択を中止しました。"
+                        self, "Error",
+                        "The projection matrix does not match vispy's chained transform. Selection cancelled."
                     )
                     return
                 break
@@ -1598,7 +1598,7 @@ class MistApp(QMainWindow):
         self._redraw()
         dlg.close()
 
-        self.panel.set_status(f"選択: {n_sel:,} pts → 非表示ボタンで隠す")
+        self.panel.set_status(f"Selected: {n_sel:,} pts — press Hide to hide them")
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
 
     def _on_selection_cancelled(self):
@@ -1607,19 +1607,19 @@ class MistApp(QMainWindow):
     def _on_hide_selected(self):
         if not self._selected:
             return
-        dlg = self._show_busy("クリップ中...")
+        dlg = self._show_busy("Clipping...")
         self.store.clip_by_indices_exclude(self._selected_as_indices())
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
         dlg.close()
-        self.panel.set_status(f"非表示にしました: 残り {self._visible_point_count():,} pts")
+        self.panel.set_status(f"Hidden — {self._visible_point_count():,} pts left")
 
     def _on_invert_selection(self):
         """選択範囲を反転する。selectable_indices（選択可能な点）を母集合とし、
         現在の選択を差し引いた残りを新しい選択にする。ロック点・非表示点・既選択点は
         母集合に含まれないため自動的に反転対象外になる。"""
-        dlg = self._show_busy("処理中...")
+        dlg = self._show_busy("Working...")
         candidates = self.store.view_state["selectable_indices"]
         new_sel = {}
         for key, sel_idx in candidates.items():
@@ -1635,7 +1635,7 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(len(self._selected) > 0)
         self._redraw()
         dlg.close()
-        self.panel.set_status(f"選択を反転: {n:,} pts")
+        self.panel.set_status(f"Selection inverted: {n:,} pts")
 
     def _on_create_tree(self):
         """選択点を新しい個体へ移す。
@@ -1646,12 +1646,12 @@ class MistApp(QMainWindow):
         if not self._selected:
             return
         default_name = f"tree_{self.store.meta.next_tree_id:03d}"
-        name, ok = QInputDialog.getText(self, "個体を作成", "個体名:", text=default_name)
+        name, ok = QInputDialog.getText(self, "Create Tree", "Tree name:", text=default_name)
         if not ok:
             return
         name = name.strip() or default_name
 
-        dlg = self._show_busy("個体を作成中...")
+        dlg = self._show_busy("Creating tree...")
         self.store.create_tree(name, self._selected_as_indices())
         self._invalidate_c2c()   # 未分類プールから点が抜けるので距離も捨てる（§2.5）
         self._selected = {}
@@ -1663,17 +1663,17 @@ class MistApp(QMainWindow):
         self._refresh_loaded_panel()
         self._update_window_title()
 
-        dlg.setLabelText("保存中...")
+        dlg.setLabelText("Saving...")
         QApplication.processEvents()
         try:
             self.store.save()
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", f"自動保存に失敗しました:\n{e}")
+            QMessageBox.critical(self, "Error", f"Auto-save failed:\n{e}")
             return
         dlg.close()
         self.panel.set_status(
-            f"{name} を作成しました（計{len(self.store.meta.trees)}個体 / 世代 {self.store.meta.rev}）"
+            f"Created {name} ({len(self.store.meta.trees)} tree(s) total / revision {self.store.meta.rev})"
         )
 
     def _on_clear_selection(self):
@@ -1682,7 +1682,7 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
-        self.panel.set_status("選択を解除しました")
+        self.panel.set_status("Selection cleared")
 
     def _on_tree_visibility(self, tree_id: int, visible: bool):
         self.store.set_tree_visible(tree_id, visible)
@@ -1741,8 +1741,8 @@ class MistApp(QMainWindow):
         """
         if self._tree_name_taken(new_name, exclude_id=tree_id):
             QMessageBox.warning(
-                self, "名前を変更できません",
-                f"「{new_name}」という個体が既にあります。\n別の名前を付けてください。",
+                self, "Cannot rename",
+                f'A tree named "{new_name}" already exists.\nChoose a different name.',
             )
             self._refresh_tree_panel()
             return
@@ -1764,38 +1764,38 @@ class MistApp(QMainWindow):
                      if not self.store.is_source_loaded(sid))
 
         answer = QMessageBox.question(
-            self, "未分類に戻す",
-            f"{name}（{n_points:,} pts）を未分類に戻します。個体は削除されます。\n"
-            "元に戻せるのは次の保存までです。よろしいですか？",
+            self, "Return to Unassigned",
+            f"Return {name} ({n_points:,} pts) to unassigned? The tree will be deleted.\n"
+            "This can only be undone until the next save.",
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
         )
         if answer != QMessageBox.Yes:
             return
 
-        dlg = self._show_busy("未分類に戻しています...")
+        dlg = self._show_busy("Returning to unassigned...")
         try:
             self.store.unassign_tree(tree_id)
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self, "Error", str(e))
             return
 
         if self._highlighted_tree_id == tree_id:
             self._highlighted_tree_id = None  # 消えた個体をハイライト対象にしたままにしない
         self._after_load_change(was_empty=False)
 
-        dlg.setLabelText("保存中...")
+        dlg.setLabelText("Saving...")
         QApplication.processEvents()
         try:
             self.store.save()
         except Exception as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", f"自動保存に失敗しました:\n{e}")
+            QMessageBox.critical(self, "Error", f"Auto-save failed:\n{e}")
             return
         dlg.close()
         self.panel.set_status(
-            f"{name} を未分類に戻しました（{n_points:,} pts / 世代 {self.store.meta.rev}）"
-            + (f"（うち {hidden:,} pts は未ロードのソース由来のため表示されません）"
+            f"Returned {name} to unassigned ({n_points:,} pts / revision {self.store.meta.rev})"
+            + (f" ({hidden:,} pts are not shown — they come from sources that are not loaded)"
                if hidden else "")
         )
 
@@ -1807,7 +1807,7 @@ class MistApp(QMainWindow):
         self.scene.hide_height_clip_preview()
         self._redraw()
         n = self._visible_point_count()
-        self.panel.set_status(f"高さクリップを適用: Z={z_min:.2f}〜{z_max:.2f} ({n:,} pts)")
+        self.panel.set_status(f"Height clip applied: Z={z_min:.2f}–{z_max:.2f} ({n:,} pts)")
 
     def _on_height_range_reset(self):
         self.store.set_height_range(None)
@@ -1817,7 +1817,7 @@ class MistApp(QMainWindow):
         self.scene.hide_height_clip_preview()
         self._redraw()
         n = self._visible_point_count()
-        self.panel.set_status(f"高さクリップを解除しました: {n:,} pts")
+        self.panel.set_status(f"Height clip cleared: {n:,} pts")
 
     def _on_height_edit_toggled(self, active: bool):
         """Height Clip の Edit モード開始/終了（docs/height_clip_edit_plan.md §3.2）。
@@ -1844,7 +1844,7 @@ class MistApp(QMainWindow):
         b = self.store.visible_xyz_bounds()   # eye + clip_mask 実測。height_rangeは無視（§1.1）
         if b is None:
             self.panel.cancel_height_edit()   # 表示中0点ならEditに入らない（フォールバックしない）
-            self.panel.set_status("表示中の点群がありません")
+            self.panel.set_status("No points are visible")
             return
 
         self._clip_xy_bounds = b[:4]
@@ -1889,26 +1889,26 @@ class MistApp(QMainWindow):
         self._redraw()
 
     def _on_clip_undo(self):
-        dlg = self._show_busy("処理中...")
+        dlg = self._show_busy("Working...")
         ok = self.store.undo_clip()
         if ok:
             self._redraw()
             dlg.close()
-            self.panel.set_status("Undo しました")
+            self.panel.set_status("Undone")
         else:
             dlg.close()
-            self.panel.set_status("履歴がありません")
+            self.panel.set_status("Nothing to undo")
 
     def _on_clip_reset(self):
-        dlg = self._show_busy("処理中...")
+        dlg = self._show_busy("Working...")
         self.store.reset_clip()
         self._redraw()
         dlg.close()
-        self.panel.set_status(f"全表示に戻しました: {self._visible_point_count():,} pts")
+        self.panel.set_status(f"All points shown again: {self._visible_point_count():,} pts")
 
     def _on_start_center_pick(self):
         if not self.store.has_loaded_pools():
-            QMessageBox.warning(self, "警告", "先にソースまたは個体をロードしてください")
+            QMessageBox.warning(self, "Warning", "Load a source or a tree first.")
             self.panel.reset_center_pick_button()
             return
         self.scene.start_center_pick_mode()
@@ -1939,8 +1939,8 @@ class MistApp(QMainWindow):
                 sample = self.store.pool_xyz(key)[indices[:1024]]
                 if not self.scene.verify_projection_matrix(M, sample):
                     raise ProjectionMismatchError(
-                        "投影行列がvispyのチェーン変換と一致しません（カメラ構成に"
-                        "非線形変換が混入した可能性があります）。"
+                        "The projection matrix does not match vispy's chained transform "
+                        "(a non-linear transform may have entered the camera chain)."
                     )
                 break
 
@@ -1974,29 +1974,29 @@ class MistApp(QMainWindow):
         （docs/identify_speed_plan.md §4）。
         """
         self.panel.reset_center_pick_button()
-        dlg = self._show_busy("検索中...")
+        dlg = self._show_busy("Searching...")
         try:
             hit = self._pick_nearest_visible(screen_pt)
         except ProjectionMismatchError as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self, "Error", str(e))
             return
 
         if hit is None:
             dlg.close()
-            self.panel.set_status("回転中心: 近くに点が見つかりませんでした")
+            self.panel.set_status("Pivot: no point found nearby")
             return
 
         _key, best_xyz, _d2 = hit
         dlg.close()
         self.scene.set_camera_center(best_xyz)
         self.panel.set_status(
-            f"回転中心を移動: ({best_xyz[0]:.2f}, {best_xyz[1]:.2f}, {best_xyz[2]:.2f})"
+            f"Pivot moved to ({best_xyz[0]:.2f}, {best_xyz[1]:.2f}, {best_xyz[2]:.2f})"
         )
 
     def _on_start_identify(self):
         if not self.store.has_loaded_pools():
-            QMessageBox.warning(self, "警告", "先にソースまたは個体をロードしてください")
+            QMessageBox.warning(self, "Warning", "Load a source or a tree first.")
             self.panel.reset_identify_button()
             return
         self.scene.start_identify_mode()
@@ -2011,12 +2011,12 @@ class MistApp(QMainWindow):
         大きいソースを当てたときはそちらも待ち時間のうち（§5.4）。
         """
         self.panel.reset_identify_button()
-        dlg = self._show_busy("検索中...")
+        dlg = self._show_busy("Searching...")
         try:
             hit = self._pick_nearest_visible(screen_pt)
         except ProjectionMismatchError as e:
             dlg.close()
-            QMessageBox.critical(self, "エラー", str(e))
+            QMessageBox.critical(self, "Error", str(e))
             return
 
         if hit is None:
@@ -2212,9 +2212,9 @@ def main():
             # UIと同じ規則にする。引数で渡したフォルダが黙ってプロジェクトになる経路を
             # 残すと、New/Openを分けた意味が無い（docs/project_open_close_plan.md §1）
             QMessageBox.warning(
-                window, "プロジェクトではありません",
-                f"{folder} は MIST のプロジェクトフォルダではありません。\n\n"
-                "新しいプロジェクトを作るには「New Project」を使ってください。"
+                window, "Not a project",
+                f"{folder} is not a MIST project folder.\n\n"
+                "Use New Project to create one."
             )
 
     sys.exit(app.exec_())

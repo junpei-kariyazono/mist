@@ -1020,8 +1020,8 @@ class PointCloudScene:
 
         if not self.verify_projection_matrix(M, world_pts):
             raise ProjectionMismatchError(
-                "投影行列がvispyのチェーン変換と一致しません（カメラ構成に非線形変換が"
-                "混入した可能性があります）。"
+                "The projection matrix does not match vispy's chained transform "
+                "(a non-linear transform may have entered the camera chain)."
             )
         # 同次w=1の展開: pts_h @ M == xyz @ M[:3] + M[3]（(N,1)のones結合が不要）
         mapped = world_pts @ M[:3, :] + M[3, :]  # (N,4) homogeneous canvas座標

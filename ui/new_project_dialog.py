@@ -34,18 +34,18 @@ class NewProjectDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        layout.addWidget(QLabel("プロジェクト名:"))
+        layout.addWidget(QLabel("Project name:"))
         self._name_edit = QLineEdit()
-        self._name_edit.setPlaceholderText("例: forest_plot_01")
+        self._name_edit.setPlaceholderText("e.g. forest_plot_01")
         self._name_edit.textChanged.connect(self._on_input_changed)
         layout.addWidget(self._name_edit)
 
-        layout.addWidget(QLabel("作成先:"))
+        layout.addWidget(QLabel("Location:"))
         location_row = QHBoxLayout()
         self._location_edit = QLineEdit(str(Path.home()))
         self._location_edit.setReadOnly(True)
         self._location_edit.textChanged.connect(self._on_input_changed)
-        btn_browse = QPushButton("参照...")
+        btn_browse = QPushButton("Browse...")
         btn_browse.clicked.connect(self._on_browse_clicked)
         location_row.addWidget(self._location_edit, stretch=1)
         location_row.addWidget(btn_browse)
@@ -66,7 +66,7 @@ class NewProjectDialog(QDialog):
 
     def _on_browse_clicked(self):
         chosen = QFileDialog.getExistingDirectory(
-            self, "作成先のフォルダを選択", self._location_edit.text()
+            self, "Select the parent folder", self._location_edit.text()
         )
         if chosen:
             self._location_edit.setText(chosen)
@@ -76,7 +76,7 @@ class NewProjectDialog(QDialog):
         ok_button = self._buttons.button(QDialogButtonBox.Ok)
         ok_button.setEnabled(bool(name) and bool(self._location_edit.text()))
         self._preview_label.setText(
-            f"作成されるフォルダ: {self.folder()}" if name else ""
+            f"Will create: {self.folder()}" if name else ""
         )
 
     def folder(self) -> Path:
@@ -88,11 +88,11 @@ class NewProjectDialog(QDialog):
         name = self._name_edit.text().strip()
         if not ps.is_valid_project_name(name):
             QMessageBox.warning(
-                self, "使えないプロジェクト名です",
-                f"「{name}」はフォルダ名として使えません。\n\n"
-                "次を確認してください: 空でないこと、"
-                '\\ / : * ? " < > | を含まないこと、'
-                "末尾が空白やピリオドでないこと。"
+                self, "Invalid project name",
+                f'"{name}" cannot be used as a folder name.\n\n'
+                "It must not be empty, must not contain "
+                '\\ / : * ? " < > | , '
+                "and must not end with a space or a period."
             )
             return
         super().accept()

@@ -325,7 +325,7 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self._btn_project_metric = self._make_icon_button("ti-arrows-sort.svg", "行に表示する値を選ぶ")
+        self._btn_project_metric = self._make_icon_button("ti-arrows-sort.svg", "Choose the value shown on each row")
         self._btn_project_metric.setEnabled(False)    # プロジェクトを開くまで無効（Advanceと同条件）
         self._btn_project_metric.clicked.connect(
             lambda: self._show_metric_menu(self._btn_project_metric, PROJECT_METRICS,
@@ -333,11 +333,11 @@ class RightPanel(QWidget):
         # Advanceは一覧表を開くのでテーブルアイコン。ラベルが消えるぶん機能名は
         # ツールチップの先頭に残す
         self._btn_advance = self._make_icon_button(
-            "ti-table.svg", "Advance: ソース・個体の詳細を一覧する")
+            "ti-table.svg", "Advance: list details for every source and tree")
         self._btn_advance.setEnabled(False)           # プロジェクトを開くまで無効
         self._btn_advance.clicked.connect(self.sig_advance_requested.emit)
         self._project_header = _GroupHeader(
-            "プロジェクト", right_widgets=[self._btn_project_metric, self._btn_advance])
+            "Project", right_widgets=[self._btn_project_metric, self._btn_advance])
         self._project_header.clicked.connect(self._toggle_project_group)
         v.addWidget(self._project_header)
 
@@ -419,16 +419,16 @@ class RightPanel(QWidget):
         渡しても動く（docs/loaded_panel_treeview_plan.md §4.3）。
         """
         menu = QMenu(self)
-        act_load = menu.addAction("アンロード" if loaded else "ロード")
-        act_adjacent = menu.addAction("隣接ソース・個体もロード...")
+        act_load = menu.addAction("Unload" if loaded else "Load")
+        act_adjacent = menu.addAction("Load Neighbors...")
         act_rename = None
         if on_rename is not None:
             menu.addSeparator()
-            act_rename = menu.addAction("名前を変更")
+            act_rename = menu.addAction("Rename")
         act_unassign = None
         if on_unassign is not None:
             menu.addSeparator()
-            act_unassign = menu.addAction("未分類に戻す")
+            act_unassign = menu.addAction("Return to Unassigned")
         chosen = menu.exec_(row.mapToGlobal(pos))
         if chosen is act_load:
             on_chosen(not loaded)
@@ -448,17 +448,17 @@ class RightPanel(QWidget):
         v = QVBoxLayout(container)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self._btn_loaded_metric = self._make_icon_button("ti-arrows-sort.svg", "行に表示する値を選ぶ")
+        self._btn_loaded_metric = self._make_icon_button("ti-arrows-sort.svg", "Choose the value shown on each row")
         self._btn_loaded_metric.setEnabled(False)     # ロード済み0件では無効（Advanceと同条件）
         self._btn_loaded_metric.clicked.connect(
             lambda: self._show_metric_menu(self._btn_loaded_metric, self._loaded_view.metric_specs,
                                             self._loaded_view.metric_key, self._on_loaded_metric_picked))
         self._btn_loaded_advance = self._make_icon_button(
-            "ti-table.svg", "Advance: ロード済みのソース・個体の実測値を一覧する")
+            "ti-table.svg", "Advance: list measured values for loaded sources and trees")
         self._btn_loaded_advance.setEnabled(False)           # ロード済み0件では無効
         self._btn_loaded_advance.clicked.connect(self.sig_loaded_advance_requested.emit)
         self._loaded_header = _GroupHeader(
-            "ロード済み", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance])
+            "Loaded", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance])
         self._loaded_header.clicked.connect(self._toggle_loaded_group)
         v.addWidget(self._loaded_header)
 
@@ -581,7 +581,7 @@ class RightPanel(QWidget):
         """ロード済み⇅ボタンのツールチップを、`LoadedTreeView`が持つキー・候補から更新する
         （キー・候補の持ち主をビューへ移したことに伴う、docs/loaded_panel_treeview_plan.md §4.4）。"""
         spec = metric_spec(self._loaded_view.metric_specs, self._loaded_view.metric_key)
-        self._btn_loaded_metric.setToolTip(f"行に表示する値を選ぶ（いま: {spec.label}）")
+        self._btn_loaded_metric.setToolTip(f"Choose the value shown on each row (now: {spec.label})")
 
     def _on_loaded_metric_picked(self, key: str):
         """見出しの⇅メニューでロード済みパネルの表示プロパティを切り替える

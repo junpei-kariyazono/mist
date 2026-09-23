@@ -98,9 +98,9 @@ def _row_block_reason(loaded: bool, remaining: int | None) -> str | None:
     同§8-2）。
     """
     if loaded:
-        return "ロード済み"
+        return "Loaded"
     if remaining == 0:
-        return "残存0"
+        return "Empty"
     return None
 
 
@@ -108,7 +108,7 @@ class AdjacentLoadDialog(QDialog):
 
     def __init__(self, parent, store: TreeStore, kind: str, ident: int, distance: float):
         super().__init__(parent)
-        self.setWindowTitle("隣接ソース・個体のロード")
+        self.setWindowTitle("Load Neighbors")
 
         self._store = store
         self._kind = kind
@@ -128,10 +128,10 @@ class AdjacentLoadDialog(QDialog):
         else:
             origin_name = store.meta.trees[ident].name
             origin_kind_label = "Tree"
-        layout.addWidget(QLabel(f"起点: {origin_name} ({origin_kind_label})"))
+        layout.addWidget(QLabel(f"Origin: {origin_name} ({origin_kind_label})"))
 
         search_row = QHBoxLayout()
-        search_row.addWidget(QLabel("検知距離"))
+        search_row.addWidget(QLabel("Search distance"))
         self._distance_spin = QDoubleSpinBox()
         self._distance_spin.setRange(0.0, 1000.0)
         self._distance_spin.setDecimals(2)
@@ -139,7 +139,7 @@ class AdjacentLoadDialog(QDialog):
         self._distance_spin.setValue(distance)
         self._distance_spin.valueChanged.connect(self._on_distance_changed)
         search_row.addWidget(self._distance_spin)
-        btn_search = QPushButton("サーチ")
+        btn_search = QPushButton("Search")
         btn_search.clicked.connect(self._on_search)
         search_row.addWidget(btn_search)
         search_row.addStretch()
@@ -160,14 +160,14 @@ class AdjacentLoadDialog(QDialog):
 
         self._buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self._buttons.button(QDialogButtonBox.Ok).setText("Apply")
-        self._buttons.button(QDialogButtonBox.Cancel).setText("閉じる")
+        self._buttons.button(QDialogButtonBox.Cancel).setText("Close")
         self._buttons.accepted.connect(self.accept)
         self._buttons.rejected.connect(self.reject)
         layout.addWidget(self._buttons)
 
         self.resize(420, 520)
         self._set_apply_enabled(False)
-        self._show_placeholder("サーチを押してください")
+        self._show_placeholder("Press Search.")
 
     # ──────────────────────────────────────
 
@@ -197,7 +197,7 @@ class AdjacentLoadDialog(QDialog):
         """検知距離が変わったら一覧を捨てApplyを無効に戻す（計画§3.2:
         古い距離で出た一覧を新しい距離の結果だと誤認してApplyする事故の防止）。"""
         self._set_apply_enabled(False)
-        self._show_placeholder("サーチを押してください")
+        self._show_placeholder("Press Search.")
 
     def _on_search(self):
         """bbox比較だけなので同期・即時に実行する（`_show_busy`は使わない）。"""
@@ -205,7 +205,7 @@ class AdjacentLoadDialog(QDialog):
         self._result_distance = distance
         items = find_adjacent(self._store.meta, self._kind, self._ident, distance)
         if not items:
-            self._show_placeholder("隣接するソース・個体はありません")
+            self._show_placeholder("No adjacent sources or trees.")
             self._set_apply_enabled(False)
             return
         self._build_rows(items)
@@ -272,9 +272,9 @@ class AdjacentLoadDialog(QDialog):
         if blocked is not None:
             status_text = blocked
         elif item.reason == "origin":
-            status_text = "起点"
+            status_text = "Origin"
         elif item.reason == "parent":
-            status_text = "所属"
+            status_text = "Parent"
         else:
             status_text = f"{item.gap:.2f} m"
         h.addWidget(QLabel(status_text))
@@ -287,7 +287,7 @@ class AdjacentLoadDialog(QDialog):
         左端がそろう（§3.4）。"""
         checkbox = QCheckBox()
         checkbox.setTristate(True)   # 一部選択を■で表す。巡回は_on_group_header_clickedが潰す（§3.1）
-        checkbox.setToolTip("このグループをまとめて選択 / 解除")
+        checkbox.setToolTip("Select or clear this whole group")
         # `clicked`は人の操作のときだけ出る。プログラムの`setCheckState`では出ないので、
         # `_sync_group_headers`からここへ戻る再入は起きない（§3.1）
         checkbox.clicked.connect(lambda _checked=False, k=kind: self._on_group_header_clicked(k))
@@ -364,7 +364,7 @@ class AdjacentLoadDialog(QDialog):
 
         mb = total_bytes / (1024 ** 2)
         self._memory_label.setText(
-            f"選択 {n_selected} 件 / 追加 {format_point_count(total_points)}（約 {mb:.0f} MB）"
+            f"{n_selected} selected / {format_point_count(total_points)} to add (~{mb:.0f} MB)"
         )
         self._memory_label.setStyleSheet("color: red;" if total_bytes > _MEMORY_WARN_BYTES else "")
 

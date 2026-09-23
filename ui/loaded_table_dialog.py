@@ -92,10 +92,10 @@ from ui.advance_table_dialog import (
 from ui.adjacent_load_dialog import _MEMORY_WARN_BYTES
 from ui.widgets import _EyeToggle, _keep_cell_widgets_positioned
 
-_COLUMNS = ["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "距離(m)", "操作"]
+_COLUMNS = ["", "Name", "Points", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "C2C (m)", "Actions"]
 _NAME_COL = _COLUMNS.index("Name")
-_DIST_COL = _COLUMNS.index("距離(m)")
-_ACTION_COL = _COLUMNS.index("操作")
+_DIST_COL = _COLUMNS.index("C2C (m)")
+_ACTION_COL = _COLUMNS.index("Actions")
 
 
 class LoadedTableDialog(QDialog):
@@ -108,7 +108,7 @@ class LoadedTableDialog(QDialog):
                  unload_fn,             # (kind, ident) -> bool。Trueなら実際に降りた
                  distance_fn=None):     # (kind, ident) -> {(kind, ident): float | None}
         super().__init__(parent)
-        self.setWindowTitle("Advance（ロード済み）")
+        self.setWindowTitle("Advance (Loaded)")
         self._source_rows = source_rows
         self._tree_rows = tree_rows
         # 開いた時点の値を自分の写しとして持つ（以後どちらが真かで迷わない、§4.3）
@@ -137,7 +137,7 @@ class LoadedTableDialog(QDialog):
         self._update_summary()
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.button(QDialogButtonBox.Close).setText("閉じる")
+        buttons.button(QDialogButtonBox.Close).setText("Close")
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
@@ -157,7 +157,7 @@ class LoadedTableDialog(QDialog):
         delegate = _ActionDelegate(table, [
             _ActionSpec(
                 icon=lambda index: _action_icon("ti-arrow-back-up.svg"),
-                tooltip=lambda index: "アンロード",
+                tooltip=lambda index: "Unload",
                 on_click=self._on_unload_clicked),
         ])
         table.setItemDelegateForColumn(_ACTION_COL, delegate)
@@ -194,7 +194,7 @@ class LoadedTableDialog(QDialog):
         h = QHBoxLayout(cell)
         h.setContentsMargins(0, 0, 0, 0)
         eye = _EyeToggle(checked=visible)
-        eye.setToolTip("表示 / 非表示")
+        eye.setToolTip("Show / hide")
         eye.toggled.connect(
             lambda checked, k=kind, i=ident: self._on_eye_toggled(k, i, checked))
         h.addWidget(eye, alignment=Qt.AlignCenter)
@@ -259,10 +259,10 @@ class LoadedTableDialog(QDialog):
         total_bytes = (sum(r.n_points * SOURCE_BYTES_PER_POINT for r in self._source_rows)
                         + sum(r.n_points * TREE_BYTES_PER_POINT for r in self._tree_rows))
         self._summary_label.setText(
-            f"ソース {n_sources} 件（表示 {n_sources_visible} 件）/ "
-            f"個体 {n_trees} 件（表示 {n_trees_visible} 件） ・ "
-            f"ロード済み点数 {format_point_count(total_points)} ・ "
-            f"実メモリ 約 {format_bytes(total_bytes)}"
+            f"{n_sources} source(s) ({n_sources_visible} shown) / "
+            f"{n_trees} tree(s) ({n_trees_visible} shown) · "
+            f"{format_point_count(total_points)} loaded · "
+            f"~{format_bytes(total_bytes)} in memory"
         )
         self._summary_label.setStyleSheet(
             "color: red;" if total_bytes > _MEMORY_WARN_BYTES else "")
@@ -277,14 +277,14 @@ class LoadedTableDialog(QDialog):
         h = QHBoxLayout(bar)
         h.setContentsMargins(0, 0, 0, 0)
 
-        h.addWidget(QLabel("C2C 対象:"))
+        h.addWidget(QLabel("C2C target:"))
         self._c2c_combo = QComboBox()
         h.addWidget(self._c2c_combo, stretch=1)
 
-        self._c2c_button = QPushButton("計算")
+        self._c2c_button = QPushButton("Compute")
         self._c2c_button.setToolTip(
-            "点数が多い点群は自動的に約10%に間引いてから計算します"
-            "（結果は真の最短距離以上の安全側の近似値になることがあります）")
+            "Clouds with many points are thinned to about 10% before the calculation "
+            "(the result can be a safe over-estimate of the true shortest distance).")
         self._c2c_button.clicked.connect(self._on_c2c_clicked)
         h.addWidget(self._c2c_button)
 
@@ -298,14 +298,14 @@ class LoadedTableDialog(QDialog):
         """対象コンボを現在の行リストから組み直す（アンロードで候補が減るため）。"""
         self._c2c_combo.clear()
         for r in self._source_rows:
-            self._c2c_combo.addItem(f"ソース / {Path(r.name).stem}", ("source", r.ident))
+            self._c2c_combo.addItem(f"Source / {Path(r.name).stem}", ("source", r.ident))
         for r in self._tree_rows:
-            self._c2c_combo.addItem(f"個体 / {r.name}", ("tree", r.ident))
+            self._c2c_combo.addItem(f"Tree / {r.name}", ("tree", r.ident))
         enough = len(self._source_rows) + len(self._tree_rows) > 1
         self._c2c_button.setEnabled(enough)
         self._c2c_combo.setEnabled(enough)
         if not enough:
-            self._c2c_status.setText("比較する相手がありません（2 件以上ロードしてください）")
+            self._c2c_status.setText("Nothing to compare against (load at least 2).")
 
     def _on_c2c_clicked(self):
         kind, ident = self._c2c_combo.currentData()
@@ -319,11 +319,11 @@ class LoadedTableDialog(QDialog):
 
         self._apply_c2c_results(results, (kind, ident))
 
-        target_label = f"ソース / {Path(target_row.name).stem}" if kind == "source" \
-            else f"個体 / {target_row.name}"
+        target_label = f"Source / {Path(target_row.name).stem}" if kind == "source" \
+            else f"Tree / {target_row.name}"
         self._c2c_status.setText(
-            f"対象: {target_label}（{format_point_count(target_row.n_points)}） ・ "
-            f"{elapsed:.1f} 秒")
+            f"Target: {target_label} ({format_point_count(target_row.n_points)}) · "
+            f"{elapsed:.1f} s")
 
     def _apply_c2c_results(self, results: dict, target_key: tuple[str, int]):
         for kind, table in (("source", self._source_table), ("tree", self._tree_table)):
@@ -332,7 +332,7 @@ class LoadedTableDialog(QDialog):
                 ident = table.item(row, _NAME_COL).data(Qt.UserRole)
                 key = (kind, ident)
                 if key == target_key:
-                    item = _NumItem("対象", -math.inf)
+                    item = _NumItem("Target", -math.inf)
                 else:
                     d = results.get(key)
                     item = _NumItem("—", math.inf) if d is None else _NumItem(f"{d:.3f}", d)

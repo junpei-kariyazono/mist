@@ -94,15 +94,15 @@ _UNLOADED_COLOR = QColor("#888")
 
 # ID・rev（識別子）とSourceの個体数（n_treesの再掲）は表示しない。ΔX/ΔY/ΔZ=bboxの辺長、
 # X/Y=bbox中心座標、と見出しで役割を分ける。
-_SOURCE_COLUMNS = ["", "Name", "点数", "未分類", "Prog.",
-                   "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "メモリ", "操作"]
-_TREE_COLUMNS = ["", "未保存", "Name", "点数", "由来", "主な由来",
-                 "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "メモリ", "操作"]
+_SOURCE_COLUMNS = ["", "Name", "Points", "Unassigned", "Prog.",
+                   "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "Memory", "Actions"]
+_TREE_COLUMNS = ["", "Unsaved", "Name", "Points", "Sources", "Main Source",
+                 "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "Memory", "Actions"]
 
 _SOURCE_NAME_COL = _SOURCE_COLUMNS.index("Name")   # 1
 _TREE_NAME_COL = _TREE_COLUMNS.index("Name")       # 2
-_SOURCE_ACTION_COL = _SOURCE_COLUMNS.index("操作")   # 11
-_TREE_ACTION_COL = _TREE_COLUMNS.index("操作")       # 12
+_SOURCE_ACTION_COL = _SOURCE_COLUMNS.index("Actions")   # 11
+_TREE_ACTION_COL = _TREE_COLUMNS.index("Actions")       # 12
 # 目録の名前の生値（拡張子つき、§3.4）。Qt.UserRoleは避ける —
 # ui/loaded_table_dialog.py がNameセルのUserRoleにident（別の意味）を入れているため
 # （docs/advance_search_plan.md §3.4）。
@@ -386,7 +386,7 @@ class AdvanceTableDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         close_button = buttons.button(QDialogButtonBox.Close)
-        close_button.setText("閉じる")
+        close_button.setText("Close")
         close_button.setAutoDefault(False)  # 検索欄のEnterで閉じない（§3.2）
         close_button.setDefault(False)
         buttons.rejected.connect(self.reject)
@@ -411,7 +411,7 @@ class AdvanceTableDialog(QDialog):
             loaded = self._store.is_source_loaded(r.source_id)
             dot = _NumItem("●", 1 if loaded else 0)
             dot.setForeground(_LOADED_COLOR if loaded else _UNLOADED_COLOR)
-            dot.setToolTip("ロード済み" if loaded else "未ロード")
+            dot.setToolTip("Loaded" if loaded else "Not loaded")
             table.setItem(row, 0, dot)
             self._source_dot_items[r.source_id] = dot
 
@@ -454,13 +454,13 @@ class AdvanceTableDialog(QDialog):
 
             dot = _NumItem("●", 1 if loaded else 0)
             dot.setForeground(_LOADED_COLOR if loaded else _UNLOADED_COLOR)
-            dot.setToolTip("ロード済み" if loaded else "未ロード")
+            dot.setToolTip("Loaded" if loaded else "Not loaded")
             table.setItem(row, 0, dot)
             self._tree_dot_items[r.tree_id] = dot
 
             dirty_item = _NumItem("●" if dirty else "", 1 if dirty else 0)
             if dirty:
-                dirty_item.setToolTip("未保存の変更があるためアンロードできません")
+                dirty_item.setToolTip("Has unsaved changes — cannot be unloaded")
             table.setItem(row, 1, dirty_item)
             self._tree_dirty_items[r.tree_id] = dirty_item
 
@@ -493,9 +493,9 @@ class AdvanceTableDialog(QDialog):
         bar = QWidget()
         h = QHBoxLayout(bar)
         h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(QLabel("検索:"))
+        h.addWidget(QLabel("Search:"))
         self._search_edit = QLineEdit()
-        self._search_edit.setPlaceholderText("ソース名・個体名の一部（空白区切りでAND）")
+        self._search_edit.setPlaceholderText("Part of a source or tree name (space-separated terms are ANDed)")
         self._search_edit.setClearButtonEnabled(True)
         self._search_edit.textChanged.connect(lambda _text: self._apply_filter())
         h.addWidget(self._search_edit, stretch=1)
@@ -542,11 +542,11 @@ class AdvanceTableDialog(QDialog):
                     "ti-arrow-back-up.svg" if index.data(_LOADED_ROLE)
                     else "ti-arrow-right.svg"),
                 tooltip=lambda index: (
-                    "アンロード" if index.data(_LOADED_ROLE) else "ロード"),
+                    "Unload" if index.data(_LOADED_ROLE) else "Load"),
                 on_click=self._on_load_clicked),
             _ActionSpec(
                 icon=lambda index: _action_icon("ti-arrow-right-double.svg"),
-                tooltip=lambda index: "隣接ソース・個体も含めてロード...",
+                tooltip=lambda index: "Load Neighbors...",
                 on_click=self._on_adjacent_clicked),
         ])
 
@@ -575,21 +575,21 @@ class AdvanceTableDialog(QDialog):
             loaded = self._store.is_source_loaded(sid)
             dot._value = 1 if loaded else 0
             dot.setForeground(_LOADED_COLOR if loaded else _UNLOADED_COLOR)
-            dot.setToolTip("ロード済み" if loaded else "未ロード")
+            dot.setToolTip("Loaded" if loaded else "Not loaded")
             self._source_action_items[sid].setData(_LOADED_ROLE, loaded)
 
         for tid, dot in self._tree_dot_items.items():
             loaded = self._store.is_tree_loaded(tid)
             dot._value = 1 if loaded else 0
             dot.setForeground(_LOADED_COLOR if loaded else _UNLOADED_COLOR)
-            dot.setToolTip("ロード済み" if loaded else "未ロード")
+            dot.setToolTip("Loaded" if loaded else "Not loaded")
             self._tree_action_items[tid].setData(_LOADED_ROLE, loaded)
 
             dirty = self._store.is_tree_dirty(tid)
             dirty_item = self._tree_dirty_items[tid]
             dirty_item.setText("●" if dirty else "")
             dirty_item._value = 1 if dirty else 0
-            dirty_item.setToolTip("未保存の変更があるためアンロードできません" if dirty else "")
+            dirty_item.setToolTip("Has unsaved changes — cannot be unloaded" if dirty else "")
 
         self._source_table.viewport().update()
         self._tree_table.viewport().update()
@@ -603,9 +603,9 @@ class AdvanceTableDialog(QDialog):
         total_bytes = (sum(r.est_bytes for r in self._source_rows)
                         + sum(r.est_bytes for r in self._tree_rows))
         self._summary_label.setText(
-            f"ソース {n_sources} 件 / 個体 {n_trees} 件 ・ "
-            f"全点数 {format_point_count(total_points)} ・ "
-            f"全ロードで約 {format_bytes(total_bytes)}"
+            f"{n_sources} source(s) / {n_trees} tree(s) · "
+            f"{format_point_count(total_points)} total · "
+            f"~{format_bytes(total_bytes)} if all loaded"
         )
         self._summary_label.setStyleSheet(
             "color: red;" if total_bytes > _MEMORY_WARN_BYTES else "")

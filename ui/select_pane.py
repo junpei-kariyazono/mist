@@ -110,7 +110,7 @@ class _GroupPane(QWidget):
 
         self._check = QCheckBox()
         self._check.setTristate(True)      # ■（一部選択）を出すため
-        self._check.setToolTip("このグループをまとめて選択 / 解除")
+        self._check.setToolTip("Select or clear this whole group")
         # `clicked` は人の操作（マウス・Space）のときだけ出る。`_sync_header`の`setCheckState`
         # では出ないので、そこから戻ってくる再入は起きない
         self._check.clicked.connect(self._on_header_clicked)

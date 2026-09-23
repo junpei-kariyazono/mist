@@ -52,18 +52,18 @@ METRIC_UNASSIGNED = "unassigned"
 
 PROJECT_METRICS: tuple[MetricSpec, ...] = (
     MetricSpec(METRIC_PROG, "Prog.",
-               "未分類点の割合。目録の値なので未ロードのソースでも出る"),
-    MetricSpec(METRIC_POINTS, "点数",
-               "全点数。目録の値なので未ロードのソースでも出る"),
-    MetricSpec(METRIC_UNASSIGNED, "未分類点数",
-               "未分類点の点数。目録の値なので未ロードのソースでも出る"),
+               "Share of unassigned points. Comes from the catalog, so it shows for sources that are not loaded."),
+    MetricSpec(METRIC_POINTS, "Points",
+               "Total points. Comes from the catalog, so it shows for sources that are not loaded."),
+    MetricSpec(METRIC_UNASSIGNED, "Unassigned",
+               "Number of unassigned points. Comes from the catalog, so it shows for sources that are not loaded."),
 )
 
 LOADED_METRICS: tuple[MetricSpec, ...] = (
     MetricSpec(METRIC_PROG, "Prog.",
-               "未分類点の割合。目録の値のまま（プールの実測ではない）"),
-    MetricSpec(METRIC_POINTS, "点数",
-               "いまプールにある点数の実測（未保存の編集が出る）"),
+               "Share of unassigned points. Still the catalog value, not measured from the pool."),
+    MetricSpec(METRIC_POINTS, "Points",
+               "Points currently in the pool, measured live (includes unsaved edits)."),
 )
 
 METRIC_DISTANCE = "distance"
@@ -71,9 +71,10 @@ METRIC_DISTANCE = "distance"
 DISTANCE_TARGET = -math.inf      # 「その行が計算の対象だった」ことを表す番兵
 
 DISTANCE_METRIC = MetricSpec(
-    METRIC_DISTANCE, "距離",
-    "ロード済みAdvanceで最後に計算したC2C最短距離（m）。大きい点群は約10%に間引いて"
-    "測るので真の値以上の近似になることがある。ロード構成が変わると消える")
+    METRIC_DISTANCE, "C2C",
+    "Shortest C2C distance (m) from the last calculation in the loaded Advance table. "
+    "Large clouds are thinned to about 10%, so the value can be an over-estimate. "
+    "Cleared when the load set changes.")
 
 
 def loaded_metrics(distance_available: bool) -> tuple[MetricSpec, ...]:
@@ -162,7 +163,7 @@ def format_metric(key: str, value: float | int | None) -> str:
     if key in (METRIC_POINTS, METRIC_UNASSIGNED):
         return format_point_count(int(value))
     if key == METRIC_DISTANCE:
-        return "対象" if value == DISTANCE_TARGET else f"{value:.3f} m"
+        return "Target" if value == DISTANCE_TARGET else f"{value:.3f} m"
     return ""
 
 

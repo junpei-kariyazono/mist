@@ -10,15 +10,15 @@ from ui.adjacent_load_dialog import _row_block_reason
 
 
 def test_loaded_wins_even_with_remaining():
-    assert _row_block_reason(loaded=True, remaining=100) == "ロード済み"
+    assert _row_block_reason(loaded=True, remaining=100) == "Loaded"
 
 
 def test_loaded_wins_over_remaining_zero():
-    assert _row_block_reason(loaded=True, remaining=0) == "ロード済み"
+    assert _row_block_reason(loaded=True, remaining=0) == "Loaded"
 
 
 def test_remaining_zero_is_blocked():
-    assert _row_block_reason(loaded=False, remaining=0) == "残存0"
+    assert _row_block_reason(loaded=False, remaining=0) == "Empty"
 
 
 def test_remaining_nonzero_is_not_blocked():

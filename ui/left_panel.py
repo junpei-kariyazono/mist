@@ -177,12 +177,12 @@ class LeftPanel(QWidget):
         # New / Open はプロジェクトを開いている間は無効になる（set_project_open）。
         # 乗り換えは必ず Close Project を経由させるため、理由をツールチップに書く。
         self._btn_new_project = _project_btn("New Project", "folder-plus")
-        self._btn_new_project.setToolTip("プロジェクトを閉じてから使えます")
+        self._btn_new_project.setToolTip("Available after the current project is closed")
         self._btn_new_project.clicked.connect(self.sig_new_project.emit)
         layout.addWidget(self._btn_new_project)
 
         self._btn_open_project = _project_btn("Open Project", "folder-open")
-        self._btn_open_project.setToolTip("プロジェクトを閉じてから使えます")
+        self._btn_open_project.setToolTip("Available after the current project is closed")
         self._btn_open_project.clicked.connect(self.sig_open_project.emit)
         layout.addWidget(self._btn_open_project)
 
@@ -248,7 +248,7 @@ class LeftPanel(QWidget):
 
         self._btn_polygon = _clip_tool_btn()
         self._btn_polygon.setText("Start (Space)")
-        self._btn_polygon.setToolTip("選択開始 (Space)")
+        self._btn_polygon.setToolTip("Start selection (Space)")
         self._btn_polygon.setIcon(_png_icon("start_selection"))
         self._btn_polygon.setStyleSheet(
             "QToolButton { background-color: #1e4d1e; }" + _DISABLED_QSS
@@ -257,7 +257,7 @@ class LeftPanel(QWidget):
 
         self._btn_clear_selection = _clip_tool_btn()
         self._btn_clear_selection.setText("Deselect (D)")
-        self._btn_clear_selection.setToolTip("選択解除 (D)")
+        self._btn_clear_selection.setToolTip("Clear selection (D)")
         self._btn_clear_selection.setIcon(_png_icon("cancel_selection"))
         self._btn_clear_selection.setEnabled(False)
         self._btn_clear_selection.clicked.connect(self.sig_clear_selection.emit)
@@ -271,14 +271,14 @@ class LeftPanel(QWidget):
         # 「選択範囲だけ残す」は Invert→Hide の2手で行う。
         self._btn_hide = _clip_tool_btn()
         self._btn_hide.setText("Hide (H)")
-        self._btn_hide.setToolTip("選択点を非表示 (H)")
+        self._btn_hide.setToolTip("Hide selection (H)")
         self._btn_hide.setIcon(_png_icon("hide"))
         self._btn_hide.setEnabled(False)
         self._btn_hide.clicked.connect(self.sig_hide_selected.emit)
 
         self._btn_invert = _clip_tool_btn()
         self._btn_invert.setText("Invert (I)")
-        self._btn_invert.setToolTip("選択範囲を反転 (I)")
+        self._btn_invert.setToolTip("Invert selection (I)")
         self._btn_invert.setIcon(_png_icon("invert"))
         self._btn_invert.setEnabled(False)
         self._btn_invert.clicked.connect(self.sig_invert_selection.emit)
@@ -290,13 +290,13 @@ class LeftPanel(QWidget):
 
         btn_undo = _clip_tool_btn()
         btn_undo.setText("Undo (Ctrl+Z)")
-        btn_undo.setToolTip("クリップを1手戻す (Ctrl+Z)")
+        btn_undo.setToolTip("Undo one clip step (Ctrl+Z)")
         btn_undo.setIcon(_svg_icon("arrow-back-up"))
         btn_undo.clicked.connect(self.sig_clip_undo.emit)
 
         btn_reset = _clip_tool_btn()
         btn_reset.setText("Reset (R)")
-        btn_reset.setToolTip("クリップを全て戻す (R)")
+        btn_reset.setToolTip("Reset all clips (R)")
         btn_reset.setIcon(_svg_icon("refresh"))
         btn_reset.clicked.connect(self.sig_clip_reset.emit)
 
@@ -331,13 +331,13 @@ class LeftPanel(QWidget):
     # 表示名 / ツールチップ(軸併記) / グリッド上の位置(row, col)。LiDAR座標系に絶対的な
     # 「正面」は無いため、ツールチップに視線の軸を併記する（docs/view_preset_plan.md §3）。
     _VIEW_PRESET_BUTTONS = [
-        ("top",    "Top",    "Top (−Z → 中心)",    0, 0),
-        ("bottom", "Bottom", "Bottom (+Z → 中心)", 0, 1),
+        ("top",    "Top",    "Top (−Z → center)",    0, 0),
+        ("bottom", "Bottom", "Bottom (+Z → center)", 0, 1),
         ("front",  "Front",  "Front (−Y → +Y)",    0, 2),
         ("back",   "Back",   "Back (+Y → −Y)",     0, 3),
         ("left",   "Left",   "Left (+X → −X)",      1, 0),
         ("right",  "Right",  "Right (−X → +X)",     1, 1),
-        ("iso",    "Iso",    "Iso（等角）",          1, 2),
+        ("iso",    "Iso",    "Iso (isometric)",      1, 2),
     ]
 
     def _make_view_preset_grid(self) -> QGridLayout:
@@ -361,7 +361,7 @@ class LeftPanel(QWidget):
             btn.clicked.connect(lambda _checked=False, n=name: self.sig_view_preset.emit(n))
             grid.addWidget(btn, row, col)
 
-        btn_fit = _preset_btn("fit", "Fit", "Zoom to Fit（表示中の点群に合わせる）")
+        btn_fit = _preset_btn("fit", "Fit", "Zoom to Fit (fit the visible points)")
         btn_fit.clicked.connect(self.sig_zoom_fit.emit)
         grid.addWidget(btn_fit, 1, 3)
 

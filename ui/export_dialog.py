@@ -72,7 +72,7 @@ class ExportSelectionDialog(QDialog):
     def __init__(self, parent, source_names: dict[int, str], source_colors: dict[int, list[float]],
                  tree_names: dict[int, str], tree_colors: dict[int, list[float]]):
         super().__init__(parent)
-        self.setWindowTitle("出力する点群を選択")
+        self.setWindowTitle("Select Clouds to Export")
         self.setStyleSheet(_QSS)
         self._laid_out = False
 

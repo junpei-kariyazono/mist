@@ -317,7 +317,7 @@ def _write_new_npy(path: Path, array: np.ndarray):
     目録に載らないゴミが残るだけ。既存ファイルへの上書きは不変条件違反として拒否する。
     """
     if path.exists():
-        raise FileExistsError(f"既存のファイルを上書きすることはできません: {path}")
+        raise FileExistsError(f"Refusing to overwrite an existing file: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         np.save(f, array)
@@ -342,8 +342,8 @@ def load_pointer(folder: str | Path) -> ProjectPointer:
     version = data.get("json_version")
     if version != PROJECT_JSON_VERSION:
         raise UnsupportedProjectVersionError(
-            f"このプロジェクトは対応していない形式です（json_version={version!r}）。"
-            "元のLASファイルから新規プロジェクトを作成してください。"
+            f"This project has an unsupported format (json_version={version!r}). "
+            "Create a new project from the original LAS files."
         )
     return ProjectPointer(
         json_version=version,
@@ -592,7 +592,7 @@ def write_tree_arrays(folder: str | Path, tree_id: int, rev: str,
     n = len(xyz)
     if len(source_id) != n or len(local_id) != n:
         raise ValueError(
-            f"tree {tree_id}: xyz/source_id/local_id の長さが揃っていない "
+            f"tree {tree_id}: xyz/source_id/local_id lengths do not match "
             f"({n}, {len(source_id)}, {len(local_id)})"
         )
     order = np.argsort(np.asarray(source_id), kind="stable")
@@ -647,7 +647,7 @@ def import_las_to_npy(path: str | Path, folder: str | Path, cat: Catalog,
     if source_id in cat.sources:
         # 目録に載っているソースのraw/は、いかなる場合も触らない（§10.1）
         if xyz_path.exists():
-            raise FileExistsError(f"既存のファイルを上書きすることはできません: {xyz_path}")
+            raise FileExistsError(f"Refusing to overwrite an existing file: {xyz_path}")
     elif xyz_path.parent.exists():
         # 目録に無いsid＝中断したインポートの残骸。これから使うIDとして明示的に回収する
         shutil.rmtree(xyz_path.parent)

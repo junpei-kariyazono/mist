@@ -98,7 +98,7 @@ core/
                   of reading the catalog — same no-Qt, no-`.npy` property, different source of
                   truth (ui/loaded_table_dialog.py, docs/loaded_advance_table_plan.md).
   cloud_distance.py - build_index/min_distance/min_distance_to_many: C2C (cloud-to-cloud)
-                  shortest-distance calculation for the loaded Advance table's `距離(m)` column
+                  shortest-distance calculation for the loaded Advance table's `C2C (m)` column
                   (docs/c2c_distance_plan.md). Reads only in-memory `xyz` arrays passed in by the
                   caller — never opens a `.npy` or the catalog, and doesn't import `TreeStore` or
                   Qt, so it's covered by the pytest suite. Distance is 3D (XYZ Euclidean) —
@@ -215,7 +215,7 @@ ui/
              `MistApp.keyPressEvent` (Qt bubbles an unaccepted key event up the parent widget
              chain) instead of being swallowed here.
   right_panel.py - RightPanel: right sidebar, 2 groups (docs §11.1).
-             - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — the body is
+             - "Project" group (`_make_project_group` → `_make_project_body`) — the body is
                a single `ui/project_tree.py: ProjectTreeView` (`QTreeView` + `QStandardItemModel`,
                2 columns: Name / value), not a `QScrollArea` of row widgets
                (docs/project_panel_treeview_plan.md). Rewriting all rows on every
@@ -247,7 +247,7 @@ ui/
                "an all-missing folder stays name-sorted" rules don't fit a plain
                `lessThan`, §1.2 of that doc), the loaded-status dot (two pre-built `QIcon`s set
                via `DecorationRole`, never a per-row `setStyleSheet`), individual rename
-               (double-click or the context menu's "名前を変更" → `edit_tree_name` → the tree
+               (double-click or the context menu's "Rename" → `edit_tree_name` → the tree
                view's own inline cell editor; confirmation is `model.itemChanged`, guarded by a
                `_building` flag so a model rebuild is never misread as 2202 renames, and the
                resulting `sig_tree_renamed` is emitted via `QTimer.singleShot(0, ...)` so the
@@ -265,10 +265,10 @@ ui/
                (`ti-table.svg` — it opens a table; the word "Advance" survives only as the
                tooltip prefix, `sig_advance_requested`/`set_advance_enabled`,
                docs/panel_metric_column_plan.md §4.2-§4.6) — only the body beneath it changed.
-             - "ロード済み" group (`_make_loaded_group` → `_make_loaded_body`) — the body is
+             - "Loaded" group (`_make_loaded_group` → `_make_loaded_body`) — the body is
                a single `ui/loaded_tree.py: LoadedTreeView` (`QTreeView` + `QStandardItemModel`,
                5 columns: lock / eye / color-swatch / Name / value), not a row-widget +
-               `QScrollArea` design (docs/loaded_panel_treeview_plan.md). Unlike プロジェクト's
+               `QScrollArea` design (docs/loaded_panel_treeview_plan.md). Unlike Project's
                2-column tree, this one needs eye/lock/color-swatch per row — rather than a
                `QStyledItemDelegate` drawing all three in one cell, each gets its **own fixed-width
                column** with a `DecorationRole` `QIcon` (lock/eye icons built once in `__init__`,
@@ -285,7 +285,7 @@ ui/
                `set_highlight`/`set_loaded_distance_available` just forward to
                `LoadedTreeView.set_sources`/`set_trees`/`set_highlight`/`set_distance_available`,
                and `main.py` needed zero changes for this rewrite.
-               Unlike プロジェクト, selection here **is** meaningful — a row's highlight drives the
+               Unlike Project, selection here **is** meaningful — a row's highlight drives the
                3D-view recolor and Identify (docs/unload_plan.md §3.2), so `LoadedTreeView` puts
                the highlight on the view's own standard selection (`SingleSelection`/`SelectRows`)
                instead of a separate hand-painted background: selecting a row emits
@@ -318,7 +318,7 @@ ui/
                `setUpdatesEnabled(False)`/`True` so a mid-rebuild frame (column widths briefly
                reset when `model.clear()` drops the scrollbar) is never painted
                (docs/loaded_all_eye_refresh_plan.md §1.3). Folder rows (`Source`/`Tree`, same `▾`/`▸`-prefixed-text
-               trick as プロジェクト) use `setFirstColumnSpanned` to draw across the full row width
+               trick as Project) use `setFirstColumnSpanned` to draw across the full row width
                (column 0 alone is only the 22px lock column and would clip the folder label), which
                means `indexAt` on a folder row always reports column 0 — `mousePressEvent` checks
                "is this a folder row" *before* "is this a toggle column" for exactly that reason
@@ -331,8 +331,8 @@ ui/
                `refresh()` (docs/loaded_all_eye_refresh_plan.md §1.1). Columns 3/4 (Name/value)
                still sort via the standard
                `setSortIndicator`, using the same `core.panel_metrics.sorted_ids` helper
-               プロジェクト uses. The `⇅`-selected metric and its candidate list
-               (`core.panel_metrics.loaded_metrics`, growing a `距離` candidate after a C2C
+               Project uses. The `⇅`-selected metric and its candidate list
+               (`core.panel_metrics.loaded_metrics`, growing a `C2C` candidate after a C2C
                calculation, docs/c2c_panel_metric_plan.md) now live on `LoadedTreeView` itself
                (`metric_key`/`metric_specs` properties) rather than on `RightPanel` — `RightPanel`
                only reads them when building the `⇅` menu or its tooltip
@@ -351,7 +351,7 @@ ui/
                `_loaded_sort_field`/`_loaded_metric_key`/`_highlighted_source_id`/
                `_highlighted_tree_id`/etc.) that `RightPanel` used to own is gone, since the view
                is now the single source of truth.
-               `_section_label` (the plain banner used before プロジェクト's folder rewrite) has no
+               `_section_label` (the plain banner used before Project's folder rewrite) has no
                callers left inside `right_panel.py` itself, but stays defined here because
                `ui/adjacent_load_dialog.py` still imports it — do not delete it
                (`ui/export_dialog.py` used to as well, until its v02 rewrite replaced the floated
@@ -365,7 +365,7 @@ ui/
              implementation_plan.md carryover note).
              Both groups' headers (`_GroupHeader`) are a clickable row with a `▾`/`▸` triangle on
              the left; clicking anywhere on the header toggles that group's body (the single
-             QScrollArea, and for ロード済み the "Unload All" button too) in and out. Collapsing
+             QScrollArea, and for Loaded the "Unload All" button too) in and out. Collapsing
              fixes the container's `maximumHeight` to the header's height so the outer QSplitter
              actually shrinks (`_set_group_expanded`, docs/panel_collapse_plan.md); expanding clears
              it back to `QWIDGETSIZE_MAX`. Collapse state is not persisted. A trailing
@@ -374,13 +374,13 @@ ui/
              so `outer` itself shrinks once both groups are capped, and without a stretch=0 sink
              after it, Qt's box layout centers the now-tiny splitter in the panel instead of
              pinning it to the top (docs/panel_collapse_plan.md §10).
-  project_tree.py - ProjectTreeView(QTreeView): the プロジェクト group's body (`QStandardItemModel`,
-             2 columns). See the "プロジェクト" bullet under right_panel.py above for the full
+  project_tree.py - ProjectTreeView(QTreeView): the Project group's body (`QStandardItemModel`,
+             2 columns). See the "Project" bullet under right_panel.py above for the full
              behavior; this entry is just the file pointer
              (docs/project_panel_treeview_plan.md). Public API: `set_sources`/`set_trees`
              (replace the panel's data and rebuild), `set_metric_key`/`metric_key` (the ⇅
              selection), `selected()` (`(kind, ident) | None`, used internally to restore
-             selection across a rebuild), `edit_tree_name(tree_id)` (right-click "名前を変更"),
+             selection across a rebuild), `edit_tree_name(tree_id)` (right-click "Rename"),
              `refresh()` (rebuild now — also called once from `__init__`, so the column header
              (`Name`/the ⇅ metric) and the count-0 `▾ Source`/`▾ Tree` folder rows are on screen
              from app startup, before any project is open, instead of only appearing with the
@@ -396,15 +396,15 @@ ui/
              own selection, so a right-click always shows the standard blue-ish highlight
              regardless of what was selected before) then emits `sig_context_menu_requested` —
              menu assembly itself stays in `RightPanel._show_load_menu`.
-  loaded_tree.py - LoadedTreeView(QTreeView): the ロード済み group's body (`QStandardItemModel`,
-             5 columns: lock/eye/color-swatch/Name/value). See the "ロード済み" bullet under
+  loaded_tree.py - LoadedTreeView(QTreeView): the Loaded group's body (`QStandardItemModel`,
+             5 columns: lock/eye/color-swatch/Name/value). See the "Loaded" bullet under
              right_panel.py above for the full behavior; this entry is just the file pointer
              (docs/loaded_panel_treeview_plan.md). Public API: `set_sources`/`set_trees` (replace
              the panel's data and rebuild), `set_metric_key`/`metric_key` (the ⇅ selection),
              `set_distance_available`/`metric_specs` (the ⇅ candidate list, falls back to `Prog.`
-             if `距離` was selected and disappears), `set_highlight(source_id, tree_id)` (external
+             if `C2C` was selected and disappears), `set_highlight(source_id, tree_id)` (external
              selection from Identify — never emits `sig_*_highlighted`), `edit_tree_name(tree_id)`
-             (right-click "名前を変更"), `row_count()`, `refresh()` (rebuild now, preserving
+             (right-click "Rename"), `row_count()`, `refresh()` (rebuild now, preserving
              expand/selection/scroll state; also called once from `__init__` for the same
              startup-header reason as `ProjectTreeView` — safe there because the whole method is
              wrapped in `_syncing`, so wiring `selectionChanged` before it can't emit a stray
@@ -449,7 +449,7 @@ ui/
              space in it (outside its child widgets, which consume their own clicks) fires the
              row's `clicked` signal. `_EyeToggle` is still used by `ui/loaded_table_dialog.py`'s
              per-row visibility cell (`ui/loaded_tree.py` draws its own lock/eye icons directly via
-             `_load_icon`, not this widget). The former row-widget helpers for the old ロード済み
+             `_load_icon`, not this widget). The former row-widget helpers for the old Loaded
              panel design (`_make_list_row`, `_InlineEditLabel`, `_ClickableLabel`,
              `_stretch_name_label`, `_LockToggle`, `_clear_layout`) were deleted once
              `ui/loaded_tree.py` replaced that design and `grep` found zero remaining references
@@ -470,7 +470,7 @@ ui/
              export_dialog.py (a static `get_new_project_folder(parent)` returns the chosen
              `Path` or `None` if cancelled — the dialog never touches the filesystem itself).
              A name `QLineEdit`, a read-only location `QLineEdit` (defaults to `Path.home()`)
-             with a "参照..." browse button, and a live "作成されるフォルダ: ..." preview label.
+             with a "Browse..." browse button, and a live "Will create: ..." preview label.
              `accept()` is overridden to validate the trimmed name via
              `core.project_store.is_valid_project_name` and re-prompt with a warning instead of
              closing on an invalid name. Replaced an earlier design where "New Project" was a
@@ -549,17 +549,17 @@ ui/
              `_format_selection_count`, a pure function (no `QApplication`, covered by the pytest
              suite) taking `[(label, checked, total), ...]` in display order.
   adjacent_load_dialog.py - AdjacentLoadDialog: modal dialog (shown from the project panel's
-             row context menu, "隣接ソース・個体もロード...") built the same way as
+             row context menu, "Load Neighbors...") built the same way as
              export_dialog.py (QDialog + QScrollArea + QCheckBox rows, a static get_selection).
              A QDoubleSpinBox sets the detection distance (session-only default 5.0m, never
-             persisted); nothing is searched and Apply stays disabled until "サーチ" is pressed,
+             persisted); nothing is searched and Apply stays disabled until "Search" is pressed,
              and changing the distance discards the current list and disables Apply again (so a
              stale list can never be Applied against a new distance). Search calls
              core.adjacency.find_adjacent synchronously (bbox-only, so no _show_busy). Already-
-             loaded rows show disabled/unchecked with "ロード済み" instead of a distance.
+             loaded rows show disabled/unchecked with "Loaded" instead of a distance.
              A source row whose unclassified pool would come up empty
              (`core.adjacency.source_remaining_points(entry) == 0`) gets the exact same
-             disabled/unchecked treatment, with "残存0" instead of a distance
+             disabled/unchecked treatment, with "Empty" instead of a distance
              (docs/adjacent_skip_empty_plan.md §1) — the row still appears (§2.4: knowing "it's
              there but empty" beats disappearing candidates that would otherwise send the user
              hunting for a wrong bbox gap), it just can't be checked. This applies to every
@@ -583,7 +583,7 @@ ui/
              `_sync_group_headers` never re-enters the handler) is always a 2-way toggle over
              that group's *enabled* rows only — select-all if any is unchecked, else
              clear-all — never left sitting on ■. Already-loaded rows, and now also
-             残存0 source rows, are excluded from both the toggle and the tri-state count
+             Empty source rows, are excluded from both the toggle and the tri-state count
              (both are disabled the same way, so `isEnabled()` filtering in
              `_sync_group_headers`/`_update_memory_estimate` catches both with no new code,
              docs/adjacent_skip_empty_plan.md §3.2); a group with no enabled row disables its
@@ -603,13 +603,13 @@ ui/
              aren't confused. `core.object_table` itself still returns every field (`ref`
              included) — only the dialog's column list was trimmed. Numeric columns use
              `_NumItem` (keeps the raw value alongside the formatted text) so sorting by
-             点数/メモリ/X etc. is numeric, not lexicographic (`format_point_count`'s "5.2M pt"
+             Points/Memory/X etc. is numeric, not lexicographic (`format_point_count`'s "5.2M pt"
              would sort wrong as a string). Both tables get a `_TABLE_STYLE` stylesheet (dark
              background/alternate-row/header colors matching the app's `#2d2d2d`/`#333` tones)
              since `QTableWidget`'s default alternating-row palette is light and unreadable
              against the app's dark theme. Each row's rightmost cell holds two buttons
-             (ロード/アンロード, 隣接…), drawn by `_ActionDelegate` (a `QStyledItemDelegate`
-             set on the `操作` column via `setItemDelegateForColumn`) instead of real
+             (Load/Unload, Adjacent...), drawn by `_ActionDelegate` (a `QStyledItemDelegate`
+             set on the `Actions` column via `setItemDelegateForColumn`) instead of real
              `setCellWidget` widgets — building one row's-worth of real `QPushButton`s per
              row made the dialog's construction time scale with row count (individuals
              2000 → ~1.5s), since `main.py`'s app-wide `QPushButton` stylesheet rule gets
@@ -645,11 +645,11 @@ ui/
              / `sig_adjacent_load_requested(kind, ident)`, which `MistApp._on_advance_requested`
              wires to the existing `_on_object_load_requested` → `_on_source_load_requested`/
              `_on_tree_load_requested` and `_on_adjacent_load_requested` handlers (that
-             handler also wraps the dialog's construction itself in `_show_busy("集計中...")`,
+             handler also wraps the dialog's construction itself in `_show_busy("Collecting...")`,
              since building it is what's slow, docs/advance_open_speed_plan.md §6.7). Those
              signals are direct connections (synchronous), so by the time `emit()` returns
              the load and `_after_load_change` have already happened; `_refresh_states` then
-             only repaints the ●/未保存 columns and rewrites the action items' `_LOADED_ROLE`
+             only repaints the ●/Unsaved columns and rewrites the action items' `_LOADED_ROLE`
              (the delegate picks the icon on the next paint) — it never rebuilds rows, so
              sort order and scroll position survive a load/unload done from inside the dialog.
              A search bar (`docs/advance_search_plan.md`) sits **once, above the `QTabWidget`**
@@ -667,11 +667,11 @@ ui/
              re-apply the filter after every sort so hidden rows always track the searched-for
              names. Hit counts show in the tab labels (`Source (12/57)` while filtering,
              `Source (57)` at an empty query); `_refresh_states` still never touches the filter,
-             since a load/unload doesn't change any name. The `閉じる` button has
+             since a load/unload doesn't change any name. The `Close` button has
              `setAutoDefault(False)`/`setDefault(False)` so pressing Enter in the search field
              doesn't close the dialog (Qt would otherwise route Enter to it as the implicit
              default button).
-  loaded_table_dialog.py - LoadedTableDialog: modal dialog (shown from the ロード済み group
+  loaded_table_dialog.py - LoadedTableDialog: modal dialog (shown from the Loaded group
              header's Advance button (the `ti-table.svg` icon), docs/loaded_advance_table_plan.md), listing the
              currently-loaded sources/individuals in two `QTabWidget` tabs. Row data comes from
              `core.object_table.build_loaded_rows`, which measures `TreeStore.loaded_sources`/
@@ -681,18 +681,18 @@ ui/
              catalog values — that divergence is deliberate, a visible cue that a save is
              pending (§1.1). The constructor takes no `TreeStore`, only pre-computed
              `LoadedRow` lists and a copy of the visibility dicts — `MistApp.
-             _on_loaded_advance_requested` builds them inside a `_show_busy("集計中...")` since
+             _on_loaded_advance_requested` builds them inside a `_show_busy("Collecting...")` since
              measuring several loaded pools' min/max can approach a second. Columns are
-             `["", "Name", "点数", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "距離(m)", "操作"]` —
+             `["", "Name", "Points", "ΔX(m)", "ΔY(m)", "ΔZ(m)", "X", "Y", "C2C (m)", "Actions"]` —
              narrower than `advance_table_dialog.py`'s (still no locking/color here), except
-             for the trailing `操作` column added in docs/loaded_advance_unload_button_plan.md;
+             for the trailing `Actions` column added in docs/loaded_advance_unload_button_plan.md;
              `_NumItem`/`_TABLE_STYLE`/`_ActionDelegate`/`_ActionSpec`/`_IdentItem`/
              `_action_icon` are all imported from `ui.advance_table_dialog`, not redefined —
-             the `操作` column's single アンロード button reuses the exact delegate the
+             the `Actions` column's single Unload button reuses the exact delegate the
              project-side Advance table's 2-button column uses, just with a 1-item
              `list[_ActionSpec]`. Row actions are the `ui.widgets._EyeToggle` cell (closures
              bound by `source_id`/`tree_id`, not row index, since sorting moves rows) and
-             that `操作` column's アンロードボタン. Eye toggling never flips visibility
+             that `Actions` column's Unload button. Eye toggling never flips visibility
              itself — it emits `sig_visibility_requested(kind, ident, visible)`, which
              `MistApp._on_object_visibility_requested` routes to the existing
              `_on_source_visibility`/`_on_tree_visibility` (left unmodified) and then, unlike
@@ -714,14 +714,14 @@ ui/
              `_update_tab_labels()` (called on init and after every row removal) since the
              row count they display now changes during the dialog's lifetime — this dialog
              never auto-closes at 0 rows (docs/loaded_advance_unload_button_plan.md §1/§6).
-             Columns actually carry a trailing `距離(m)` (`_COLUMNS`/`_DIST_COL`) for C2C
+             Columns actually carry a trailing `C2C (m)` (`_COLUMNS`/`_DIST_COL`) for C2C
              (cloud-to-cloud shortest distance, docs/c2c_distance_plan.md) — a bar between the
              tabs and the summary label (built by `_make_c2c_bar`, shown only when the
              constructor's optional `distance_fn` is passed) lets the user pick a loaded
-             source/individual as the target and press "計算"; `_on_c2c_clicked` calls
+             source/individual as the target and press "Compute"; `_on_c2c_clicked` calls
              `distance_fn(kind, ident)` — a plain callback, not a signal, since a signal can't
-             return the resulting `dict` — and `_apply_c2c_results` writes it into `距離(m)`
-             for both tabs (target row shown as "対象" via `_NumItem("対象", -math.inf)`, an
+             return the resulting `dict` — and `_apply_c2c_results` writes it into `C2C (m)`
+             for both tabs (target row shown as "Target" via `_NumItem("Target", -math.inf)`, an
              empty-pool result as "—" via `_NumItem("—", math.inf)`) before re-sorting ascending.
              Row identity for that write-back comes from `Qt.UserRole` on the `Name` cell, not
              the row index, since a prior sort may have moved rows — the same reason the eye
@@ -734,7 +734,7 @@ ui/
              `_compute_c2c_distances`'s return value is also stashed into `MistApp._c2c_results`/
              `_c2c_target` (finally-block-safe: the `try`'s `return` was moved so the stash
              happens after `busy.close()` but before returning) — this is how the same result
-             also reaches the ロード済みパネル's `⇅` `距離` candidate described above, with no
+             also reaches the Loaded panel's `⇅` `C2C` candidate described above, with no
              new signal (docs/c2c_panel_metric_plan.md §2.1). `_on_loaded_advance_requested`
              refreshes both right-panel halves right after `dlg.exec_()` returns, only if a
              result was stashed — never while the modal is still up.
@@ -834,16 +834,16 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   individual (the individual pool is the only copy of that change, docs §11.5) and
   `_on_tree_load_requested` still catches it and shows a "save first" dialog — kept as a defensive
   guard even though auto-save means it shouldn't be reachable in normal use.
-- Load/unload requests come from the right panel's **プロジェクト** group row context menu
+- Load/unload requests come from the right panel's **Project** group row context menu
   (`sig_source_load_requested` / `sig_tree_load_requested`, both `(id, load: bool)`) — see
-  "right_panel.py" above. The **ロード済み** group's rows now offer the same menu too (right-click
-  → "アンロード" / "隣接ソース・個体もロード..."), reusing `_show_load_menu` with `loaded=True` via
+  "right_panel.py" above. The **Loaded** group's rows now offer the same menu too (right-click
+  → "Unload" / "Load Neighbors..."), reusing `_show_load_menu` with `loaded=True` via
   `_on_loaded_row_context_menu` — it emits the identical `sig_source_load_requested(id, False)` /
   `sig_tree_load_requested(id, False)`, so `main.py` needs no separate slot for it
-  (docs/unload_plan.md §4.1/§4.3). Right-clicking a ロード済み row never changes its highlight
-  (that highlight is tied to the 3D-view recolor and Identify, unlike the プロジェクト panel's
+  (docs/unload_plan.md §4.1/§4.3). Right-clicking a Loaded row never changes its highlight
+  (that highlight is tied to the 3D-view recolor and Identify, unlike the Project panel's
   purely-cosmetic right-click highlight).
-- The same row context menu also offers **"隣接ソース・個体もロード..."** (shown even on an
+- The same row context menu also offers **"Load Neighbors..."** (shown even on an
   already-loaded row, since it's additive) — `sig_adjacent_load_requested(kind, ident)` →
   `MistApp._on_adjacent_load_requested` → `AdjacentLoadDialog.get_selection` (see
   "adjacent_load_dialog.py" above), which lets the user pick from `core.adjacency.find_adjacent`'s
@@ -853,7 +853,7 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   Loading is additive (nothing already loaded is ever unloaded); one failure doesn't stop the
   rest — failures are collected and shown in a single `QMessageBox.warning` at the end, then the
   usual `_after_load_change` runs once for the whole batch.
-- The ロード済み group's **"Unload All"** button (icon-left, 16px `assets/download-x.svg` — a
+- The Loaded group's **"Unload All"** button (icon-left, 16px `assets/download-x.svg` — a
   hand-drawn icon, not Tabler: their `download` tray with the arrow swapped for an ×;
   `sig_unload_all_requested`, disabled when
   nothing is loaded) → `MistApp._on_unload_all_requested`: confirms once with a count-bearing
@@ -863,8 +863,8 @@ PoolKey to the scene layer name (`"src:1"` / `"tree:12"`), so the layer naming i
   shows one status message (naming how many were skipped as unsaved, if any). Both loaded-id
   lists are copied with `list(...)` before iterating, since `unload_*` mutates
   `loaded_sources`/`loaded_trees` in place (docs/unload_plan.md §4.4).
-- An individual row's context menu (in both the プロジェクト and ロード済み groups) additionally
-  carries **"未分類に戻す"** after a separator at the end — see "Individual (tree) creation flow"
+- An individual row's context menu (in both the Project and Loaded groups) additionally
+  carries **"Return to Unassigned"** after a separator at the end — see "Individual (tree) creation flow"
   below for the full un-assign flow (docs/unassign_tree_plan.md). It is never shown on a source
   row.
 
@@ -970,7 +970,7 @@ collection all share that single decision. New directories are always lowercase.
   flashes one.
 - Saving is automatic, not a button — `MistApp._on_create_tree` calls `TreeStore.save() ->
   bool` (v3 §5.2) right after `TreeStore.create_tree`, reusing the same busy dialog (relabeled
-  to "保存中...") rather than opening a second modal. A save failure shows `QMessageBox.critical`
+  to "Saving...") rather than opening a second modal. A save failure shows `QMessageBox.critical`
   and returns; `pending`/`dirty_trees` stay in memory and are retried on the next edit that
   triggers a save — there is no separate retry mechanism. `save()` returns `False` and writes
   nothing at all if there are no unsaved changes (`pending`/`dirty_trees` both empty) — no new
@@ -1256,17 +1256,17 @@ touching selection logic:
   rides along with the next `save()`, v3 §5.6); ESC cancels with no change (the tree view's own
   editor behavior). Empty or whitespace-only input is ignored. Rename only touches the catalog,
   never the npy files, so it works whether or not the individual is loaded — this is why both the
-  プロジェクト and ロード済み Tree sections offer it (the design doc's §11.2 wording lists rename
+  Project and Loaded Tree sections offer it (the design doc's §11.2 wording lists rename
   under both panels; rather than pick one, both stay wired to the same `sig_tree_renamed` →
   `TreeStore.rename_tree` path, so there is only one place the actual rename logic lives). The same
-  row's right-click context menu offers **"名前を変更"** (individual rows only), which calls
+  row's right-click context menu offers **"Rename"** (individual rows only), which calls
   `edit_tree_name(tree_id)` to start the identical inline edit — a second entry point onto the same
   one rename path, no new signal (docs/rename_tree_plan.md §3.1). A duplicate name is rejected:
   `MistApp._tree_name_taken` (case-sensitive, excluding the individual being renamed) checks
   before calling `TreeStore.rename_tree`; on a collision `_on_tree_renamed` shows a
   `QMessageBox.warning` and calls `_refresh_tree_panel()` to restore the original name in place of
   the rename, with `core/` left untouched (docs/rename_tree_plan.md §3.2).
-- An individual row's context menu also offers **"未分類に戻す"** (un-assign, individual rows
+- An individual row's context menu also offers **"Return to Unassigned"** (un-assign, individual rows
   only, appended after a separator at the end of the menu) → `RightPanel.sig_tree_unassign_requested
   (tree_id)` → `MistApp._on_tree_unassign_requested` → `TreeStore.unassign_tree` (v3 §5.7,
   docs/unassign_tree_plan.md). This deletes the individual and returns all of its points to their
@@ -1300,7 +1300,7 @@ from polygon selection:
   `PointCloudScene.start_identify_mode()` and the button relabels to "Pick point... (Esc to
   cancel)" until a pick completes or is cancelled (`LeftPanel.reset_identify_button()`).
 - The next left-click in the scene calls back `MistApp._on_identify_pick(screen_pt)`, which shows
-  `_show_busy("検索中...")` and delegates the search to `MistApp._pick_nearest_visible(screen_pt)`
+  `_show_busy("Searching...")` and delegates the search to `MistApp._pick_nearest_visible(screen_pt)`
   (shared with the camera-pivot pick below, docs/identify_speed_plan.md §4) before closing the
   dialog. `_pick_nearest_visible` scans `TreeStore.view_state["visible_indices"]` (same candidate
   set the camera-pivot pick and polygon selection use) but never projects every candidate point to
@@ -1347,9 +1347,9 @@ from polygon selection:
   (`DecorationRole` `QIcon`s, not buttons — clicking the cell toggles the icon in place and emits
   the corresponding signal, docs/loaded_panel_treeview_plan.md §1.1). Individual rows' Name cell is
   editable (double-click to rename — see "Individual (tree) creation flow" above); source rows'
-  is not. Neither folder has a load/unload context menu — that lives on the **プロジェクト**
+  is not. Neither folder has a load/unload context menu — that lives on the **Project**
   group's rows instead (see "Lazy loading").
-- Selecting a source or individual row in the ロード済み lists **highlights** it: the row is the
+- Selecting a source or individual row in the Loaded lists **highlights** it: the row is the
   `QTreeView`'s own selected row (`SingleSelection`, so Source/Tree exclusivity is automatic — no
   two ids to keep in sync by hand) and that source's/individual's points are recolored white
   (`HIGHLIGHT_COLOR`) in the 3D view. Selecting a row emits `sig_source_highlighted(source_id |
@@ -1360,7 +1360,7 @@ from polygon selection:
   just assign the incoming value to `self._highlighted_source_id`/`_tree_id` and `_redraw()`.
   Clicking the already-selected row again clears the selection and emits `None`
   (`LoadedTreeView.mousePressEvent` handles this directly, since Qt doesn't toggle-deselect a
-  `SingleSelection` view on its own). Highlight is view-only — never persisted, and the プロジェクト
+  `SingleSelection` view on its own). Highlight is view-only — never persisted, and the Project
   panel's rows don't support it (nothing to recolor for an unloaded pool; その選択は見た目だけ,
   docs/project_panel_treeview_plan.md §1.3). The row is drawn with Qt (Fusion)'s default selection
   color (`#308cc6`, same for `Active`/`Inactive`) — `LoadedTreeView` writes no
@@ -1386,7 +1386,7 @@ from polygon selection:
 - Color changes are **runtime-only and never persisted** — `project.json` does not store colors,
   so reopening the project reassigns every source/individual its `PALETTE_COLORS`-by-id default
   (any manual swatch picks are lost). See "Project persistence" above.
-- The ロード済み group's shared column header has a single eye icon (column 1) that shows/hides
+- The Loaded group's shared column header has a single eye icon (column 1) that shows/hides
   every Source **and** Tree row at once, independent of each row's own eye icon
   (docs/loaded_panel_folder_plan.md §4.7 — this replaced two separate per-section eyes so a click
   can't trigger two redraws). Clicking that header section emits `sig_all_visible(visible)` →
@@ -1746,10 +1746,10 @@ frozen:
   `TreeStore.import_las_files`'s `on_file` callback) and per chunk within a file (via its
   `on_progress` callback, forwarded from `project_store.import_las_to_npy`). `_open_project` no
   longer needs one — it only reads `project.json` and one catalog.
-- `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "処理中" dialog and is
+- `MistApp._show_busy(message)` creates an **indeterminate** (range 0–0) "Working" dialog and is
   used by polygon-selection projection, Hide clipping, Undo/Reset, Create Tree, load/unload, and
   Export. `_on_create_tree` reuses its own busy dialog for the auto-save that follows
-  `create_tree` (via `dlg.setLabelText("保存中...")`) rather than closing it and opening a second
+  `create_tree` (via `dlg.setLabelText("Saving...")`) rather than closing it and opening a second
   one — closing and reopening would flash visibly on every individual creation.
 
 All of these call `QApplication.processEvents()` to repaint, and the caller is responsible for
@@ -1918,7 +1918,7 @@ distance calculation, not a projection change — orthographic-on-Top is deliber
   mean-position/longest-edge heuristic (that ignored aspect ratio and orientation entirely).
 
 "Set Center"/"Set Pivot" button → `start_center_pick_mode()`: the next left-click calls
-`MistApp._on_center_pick(screen_pt)`, which shows `_show_busy("検索中...")`, finds the nearest
+`MistApp._on_center_pick(screen_pt)`, which shows `_show_busy("Searching...")`, finds the nearest
 visible point via the same `MistApp._pick_nearest_visible(screen_pt)` helper "所属確認 (Identify)"
 above uses (`TreeStore.view_state["visible_indices"]`, keyed by PoolKey, within
 `CENTER_PICK_RADIUS_PX` — the fast box/plane search of docs/identify_speed_plan.md §4, not a
