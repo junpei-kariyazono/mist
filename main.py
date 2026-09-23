@@ -28,7 +28,12 @@ MistApp._redraw                ：　visible_indices + 選択状態をレイヤ�
                           （`_height_edit_range is not None`）は`_redraw_height_edit`へ分岐する
 MistApp._redraw_height_edit   ：　Height ClipのEdit中専用の描画。範囲外の点も暗い色の別レイヤ
                           （`<layer>:dim`）で描く。`_draw_cache`は使わない
-                          （docs/height_clip_bottom_bar_plan.md §4.1/§4.4）
+                          （docs/height_clip_bottom_bar_plan.md §4.1/§4.4）。
+                          全内/全外のプールは`TreeStore.visible_pool_z_bounds`の実測Z範囲で
+                          先に判定し、空側のgatherとset_layerに加えてzのgather・内外マスクの
+                          生成自体も省く。末尾は`flush_to_screen`ではなく`request_update`（非同期）
+                          （docs/height_clip_slider_perf_plan.md §4.4.2/§4.4.3、
+                          docs/height_clip_edit_polish_plan.md §3.3/§4.4）
 MistApp._refresh_source_panel ：　右パネルのソース一覧を再構築（ロード状態を含む）。行の右端の値は
                           core.panel_metrics.catalog_source_metrics/pool_metricsで組む
                           （docs/panel_metric_column_plan.md §4.5）。ロード済み側には
@@ -107,6 +112,9 @@ MistApp._on_height_range_committed：　範囲外ダークアウトの組み直�
 MistApp._on_height_edit_toggled ：　高さクリップEditモードの開始/終了（表示中点群の実測XYZから
                           板の範囲とZスライダー範囲を確定）（docs/height_clip_edit_plan.md §3.2,
                           docs/height_clip_z_bounds_plan.md、docs/height_clip_bottom_bar_plan.md §5.5）
+MistApp._on_height_interaction_toggled：　下部バーの連続操作（ドラッグ/キー操作）中は
+                          3DビューをLOD（間引き）表示にする唯一の入口
+                          （docs/height_clip_slider_perf_plan.md §4.1）
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
 MistApp._on_view_preset      ：　ビュープリセット切替（向きのみ。距離は変えない）
@@ -308,6 +316,7 @@ class MistApp(QMainWindow):
         p.sig_height_range_preview.connect(self._on_height_range_preview)
         p.sig_height_range_committed.connect(self._on_height_range_committed)
         p.sig_height_edit_toggled.connect(self._on_height_edit_toggled)
+        p.sig_height_interaction_toggled.connect(self._on_height_interaction_toggled)
 
         rp = self.right_panel
         rp.sig_source_visibility.connect(self._on_source_visibility)
@@ -970,9 +979,26 @@ class MistApp(QMainWindow):
         `_draw_cache`は使わない（Edit開始/終了時にclearされる）。帯が動いても`indices`/
         `sel_mask`自体はオブジェクトとして変わらないため、素通しで使うと`is`判定の
         キャッシュが誤ってヒットし、古い分割のまま描き続けてしまう（§4.4）。
+
+        帯がそのプールの点を**全部含む**（n_in == 全体）か**1点も含まない**（n_in == 0）
+        ときは、空側のgatherとset_layerをまるごと省く（`clear_all_layers()`が先頭で
+        全レイヤを非表示にしているので、呼ばないレイヤは自動的に非表示のまま、
+        docs/height_clip_slider_perf_plan.md §4.4.2）。全内かつclip/選択も無いプールは
+        `xyz`をそのまま渡す（`_redraw`と同じゼロコピー）ので、`commit_layers`の
+        `cached[0] is xyz`短絡が効いてGPUアップロードすら起きない。
+
+        全内/全外の判定自体も`TreeStore.visible_pool_z_bounds()`の実測Z範囲で先に行い、
+        帯がプールを丸ごと含む/丸ごと外すときは`xyz[idx,2]`のgatherと内外マスクの生成を
+        まるごと省く（docs/height_clip_edit_polish_plan.md §3.3/§4.4）。比較は
+        `xyz.dtype.type()`へキャストした値で行う——float64のまま比べると通常経路との
+        境界1点がずれうる（§4.3）。
+
+        末尾は`flush_to_screen()`（同期repaint）ではなく`request_update()`（非同期）——
+        Edit中のコミットにダイアログは無く、UIスレッドを止める理由が無いため（§4.4.3）。
         """
         z_min, z_max = self._height_edit_range
         candidates = self.store.visible_indices_ignoring_height()
+        pool_z = self.store.visible_pool_z_bounds()
         self.scene.clear_all_layers()
         sel_in: list[np.ndarray] = []
         sel_out: list[np.ndarray] = []
@@ -980,8 +1006,20 @@ class MistApp(QMainWindow):
         for key, idx in candidates.items():
             kind, ident = key
             xyz = self.store.pool_xyz(key)
-            z = xyz[idx, 2]
-            inside = (z >= z_min) & (z <= z_max)
+            n_total = len(idx)
+
+            # 帯がこのプールを丸ごと含む/丸ごと外すなら、zのgatherも内外マスクも作らない。
+            zb = pool_z.get(key)
+            zlo = xyz.dtype.type(z_min)
+            zhi = xyz.dtype.type(z_max)
+            if zb is not None and zlo <= zb[0] and zb[1] <= zhi:
+                inside, n_in = None, n_total          # 全内
+            elif zb is not None and (zb[1] < zlo or zb[0] > zhi):
+                inside, n_in = None, 0                # 全外
+            else:
+                z = xyz[idx, 2]
+                inside = (z >= z_min) & (z <= z_max)
+                n_in = int(np.count_nonzero(inside))
             sel_mask = self._selected.get(key)
             hit = None if sel_mask is None else sel_mask[idx]
 
@@ -993,15 +1031,38 @@ class MistApp(QMainWindow):
                          else self.store.tree_colors[ident])
 
             lid = layer_id(key)
-            for part, suffix, base_color in ((inside, "", color), (~inside, ":dim", dim_color(color))):
-                if hit is None:
-                    rows = idx[part]
+
+            if n_in:  # 内側があるときだけ本体側を作る
+                if n_in == n_total:
+                    in_rows, in_hit = idx, hit  # 全内: 帯でのふるい分けは不要
                 else:
-                    rows = idx[part & ~hit]
-                    sel_rows = idx[part & hit]
+                    in_rows = idx[inside]
+                    in_hit = None if hit is None else hit[inside]
+                if in_hit is None:
+                    pts = xyz if len(in_rows) == len(xyz) else xyz[in_rows]
+                else:
+                    rows = in_rows[~in_hit]
+                    sel_rows = in_rows[in_hit]
                     if len(sel_rows):
-                        (sel_in if suffix == "" else sel_out).append(xyz[sel_rows])
-                self.scene.set_layer(lid + suffix, xyz[rows], base_color, point_size=POINT_SIZE)
+                        sel_in.append(xyz[sel_rows])
+                    pts = xyz[rows]
+                self.scene.set_layer(lid, pts, color, point_size=POINT_SIZE)
+
+            if n_in != n_total:  # 外側があるときだけ（全内なら丸ごと省略）
+                if n_in == 0:
+                    out_rows, out_hit = idx, hit  # 全外: 帯でのふるい分けは不要
+                else:
+                    out_rows = idx[~inside]
+                    out_hit = None if hit is None else hit[~inside]
+                if out_hit is None:
+                    pts = xyz if len(out_rows) == len(xyz) else xyz[out_rows]
+                else:
+                    rows = out_rows[~out_hit]
+                    sel_rows = out_rows[out_hit]
+                    if len(sel_rows):
+                        sel_out.append(xyz[sel_rows])
+                    pts = xyz[rows]
+                self.scene.set_layer(lid + ":dim", pts, dim_color(color), point_size=POINT_SIZE)
 
         self.scene.set_layer(
             "sel", np.vstack(sel_in) if sel_in else _EMPTY_XYZ, SELECTED_COLOR, point_size=POINT_SIZE)
@@ -1010,7 +1071,7 @@ class MistApp(QMainWindow):
             point_size=POINT_SIZE)
 
         self.scene.commit_layers()
-        self.scene.flush_to_screen()
+        self.scene.request_update()
 
     def _visible_point_count(self) -> int:
         return sum(len(v) for v in self.store.view_state["visible_indices"].values())
@@ -1772,6 +1833,7 @@ class MistApp(QMainWindow):
         「暴れる」ように見えるのと、`_redraw()` の最短経路に点走査を足さないため（§1.2）。
         """
         if not active:
+            self.scene.end_overlay_interaction()  # 保険（冪等）。降ろし忘れるとLODが解けなくなる
             self._clip_xy_bounds = None
             self._height_edit_range = None
             self.scene.hide_height_clip_preview()
@@ -1799,6 +1861,18 @@ class MistApp(QMainWindow):
         self._draw_cache.clear()
         self._redraw()
         self.scene.place_bottom_overlay()
+
+    def _on_height_interaction_toggled(self, active: bool):
+        """下部バーの連続操作中はLOD（間引き）表示にする
+        （docs/height_clip_slider_perf_plan.md §4.1）。
+
+        バーはcanvas.nativeの子ウィジェットなので、その操作はvispyのmouse_pressに
+        届かず、カメラ操作用のLODには入らない。ここが唯一の入口になる。
+        """
+        if active:
+            self.scene.begin_overlay_interaction()
+        else:
+            self.scene.end_overlay_interaction()
 
     def _on_height_range_preview(self, z_min: float, z_max: float):
         self._height_edit_range = (z_min, z_max)

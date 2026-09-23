@@ -36,6 +36,10 @@ sig_height_range_preview：　高さクリップバー操作中のプレビュ�
 sig_height_range_committed：　範囲外ダークアウトの組み直しタイミング (z_min, z_max)。ハンドルを
                           離したとき／値が止まって150ms後だけ発火（docs/height_clip_bottom_bar_plan.md §4.2）
 sig_height_edit_toggled ：　Height ClipのEditモード開始/終了 (bool)
+sig_height_interaction_toggled：　下部バーの連続操作（ドラッグ/キー操作）中か (bool)。
+                          HeightClipBar.sig_interaction_started/finishedの中継
+                          （main.pyがscene.begin_overlay_interaction/end_overlay_interactionへ
+                          つなぐ、docs/height_clip_slider_perf_plan.md §4.1）
 
 [公開API（MistAppから呼ばれる、状態更新用）]
 LeftPanel.height_clip_bar          ：　HeightClipBarインスタンス（property）。main.pyの_setup_uiが
@@ -135,6 +139,7 @@ class LeftPanel(QWidget):
     sig_height_range_preview = pyqtSignal(float, float)  # バー操作中のプレビュー (z_min, z_max)
     sig_height_range_committed = pyqtSignal(float, float)  # 範囲外ダークアウトの組み直しタイミング
     sig_height_edit_toggled  = pyqtSignal(bool)          # Height ClipのEditモード開始/終了
+    sig_height_interaction_toggled = pyqtSignal(bool)    # 下部バーの連続操作中か
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -448,6 +453,10 @@ class LeftPanel(QWidget):
         self._bar.sig_committed.connect(self.sig_height_range_committed.emit)
         self._bar.sig_apply.connect(self._on_height_apply_clicked)
         self._bar.sig_cancel.connect(self.cancel_height_edit)
+        self._bar.sig_interaction_started.connect(
+            lambda: self.sig_height_interaction_toggled.emit(True))
+        self._bar.sig_interaction_finished.connect(
+            lambda: self.sig_height_interaction_toggled.emit(False))
 
         self._apply_height_edit_state()
 
@@ -465,10 +474,10 @@ class LeftPanel(QWidget):
         """
         on = self._height_edit
         self._bar.setVisible(on)
-        self._btn_height_edit.setEnabled(not on)
-        self._btn_height_edit.setText("Editing…" if on else "Edit")
+        self._btn_height_edit.setEnabled(True)
+        self._btn_height_edit.setText("Cancel" if on else "Edit")
         self._btn_height_edit.setToolTip(
-            "Use the bar at the bottom of the 3D view" if on
+            "Cancel editing (same as the bar's Cancel / Esc)" if on
             else "Edit the height clip (shows the layers above and below)")
         self._btn_height_edit.setStyleSheet(
             self._HEIGHT_EDIT_QSS_ON if on else self._HEIGHT_EDIT_QSS_OFF)

@@ -164,10 +164,17 @@ ui/
              the 3D view via `scene.attach_bottom_overlay` (see "scene.py" and "Height clip"
              below) instead of stacking it under the 3D view in a layout, so entering/leaving
              Edit never resizes the 3D viewport. `_apply_height_edit_state` (the sole place that
-             reflects `_height_edit`) now also toggles the bar's visibility, disables the `Edit`
-             button and relabels it `Editing…` while it's shown — Apply/Cancel are bar-only, so
-             there is exactly one way out of Edit besides the bar (`Esc`, still routed through
-             `cancel_height_edit`). `HEIGHT_SLIDER_SCALE` is gone — values are floats end to end,
+             reflects `_height_edit`) now also toggles the bar's visibility and relabels the
+             `Edit` button to `Cancel` — kept enabled, not disabled — while it's shown; Apply
+             stays bar-only, but Cancel now has **three** entry points (the bar's own `Cancel`,
+             the side panel's `Edit` button relabeled `Cancel`, and `Esc`), all routed through the
+             same `cancel_height_edit()`. This reverses `docs/height_clip_bottom_bar_plan.md`
+             §8's earlier rejection of keeping the side-panel button pressable as Cancel (that
+             row's rejection reasoning — two exits scatter attention, and a button reading
+             `Editing…` looks like status, not something to press — no longer fully applies now
+             that the button's text itself says `Cancel`); the bar's own `Cancel` was deliberately
+             kept alongside it rather than removed, per a later user decision (§8 note,
+             2026-09-22). `HEIGHT_SLIDER_SCALE` is gone — values are floats end to end,
              since `QSlider`'s integer requirement was the only reason for that scaling.
   height_clip_bar.py - `RangeSlider` (a hand-built dual-handle `QWidget`, not `QSlider` — a
              single slider reads as "one range" better than the old two separate bars, and lets
@@ -177,16 +184,36 @@ ui/
              §5.2). All coordinate math (value/x conversion, nearest-handle hit-testing, bounds
              clamping) is delegated to the pure functions in `core/format_utils.py` — this file
              holds no arithmetic of its own. `RangeSlider.sig_moved` fires on every drag tick /
-             arrow-key nudge / click-jump; `sig_released` fires only on mouse release, so
-             keyboard-driven changes never emit it. `HeightClipBar` turns those into the two
-             signals `main.py` actually consumes: `sig_preview` (every tick, feeds the preview
-             planes exactly as before) and `sig_committed` (only on `sig_released` or a 150 ms
-             single-shot `QTimer` that `sig_moved` restarts on every tick, so a held drag never
-             fires it — matching the measured cost of re-splitting the dark/light layers, §4.2).
-             Both widgets ignore `wheelEvent` so scrolling over the bar zooms the 3D view instead
-             of doing nothing; `RangeSlider.keyPressEvent` likewise ignores `Key_Escape` so it
-             propagates up to `MistApp.keyPressEvent` (Qt bubbles an unaccepted key event up the
-             parent widget chain) instead of being swallowed here.
+             arrow-key nudge / click-jump (but not when the clamped value comes out unchanged —
+             e.g. a handle already pinned to an end being dragged further past it — `_apply_drag`/
+             `_nudge_to` short-circuit before `update()`/the signal, docs/height_clip_slider_perf_plan.md
+             §4.3); `sig_pressed` fires on mouse press, `sig_released` only on mouse release, so
+             keyboard-driven changes emit neither. `RangeSlider.is_dragging()` reports whether the
+             mouse button is currently down (set in `mousePressEvent`, cleared at the very top of
+             `mouseReleaseEvent` — before its own early-return — so a stray release with no active
+             handle still clears it). `HeightClipBar` turns those into the four signals `main.py`
+             actually consumes: `sig_preview` (every tick, feeds the preview planes exactly as
+             before) and `sig_committed` (dark/light-split re-splitting), plus
+             `sig_interaction_started`/`sig_interaction_finished` (drives `MistApp`'s LOD
+             overlay-interaction, see "Interaction LOD" below). **The debounce condition is
+             conditional, not "never fires during a drag"** — `_on_slider_moved` only (re)starts
+             the 150 ms single-shot `QTimer` when `RangeSlider.is_dragging()` is `False`; while
+             dragging, the timer is never armed at all, and `sig_released` commits unconditionally
+             on mouse-up instead. Earlier text here claimed "a continuous drag never lets that
+             timer fire" because moving restarted the timer every tick — that was true only while
+             the mouse kept moving; pausing mid-drag with the button still down fired it anyway
+             (a very common way to end a drag), which is the bug
+             docs/height_clip_slider_perf_plan.md §2.5/§3.3 fixed. The keyboard path (← → Home
+             End, no release event) still relies on the timer exactly as before — that's its only
+             remaining job. `_on_slider_released`/`_on_timeout` both emit `sig_committed` **before**
+             `sig_interaction_finished` (never the reverse — reversing it would draw one full-res
+             frame with the stale split before the LOD/split catch up, §4.6); `hideEvent` (Apply /
+             Cancel / Esc / an unload collapsing Edit) stops the timer and ends the interaction too,
+             so every exit from Edit is covered and idempotent. Both widgets ignore `wheelEvent` so
+             scrolling over the bar zooms the 3D view instead of doing nothing;
+             `RangeSlider.keyPressEvent` likewise ignores `Key_Escape` so it propagates up to
+             `MistApp.keyPressEvent` (Qt bubbles an unaccepted key event up the parent widget
+             chain) instead of being swallowed here.
   right_panel.py - RightPanel: right sidebar, 2 groups (docs §11.1).
              - "プロジェクト" group (`_make_project_group` → `_make_project_body`) — the body is
                a single `ui/project_tree.py: ProjectTreeView` (`QTreeView` + `QStandardItemModel`,
@@ -727,7 +754,22 @@ ui/
              overlay_bottom_rect` on every resize — the placer is kept as an instance attribute
              since an unreferenced `QObject` would have its filter silently dropped.
              `place_bottom_overlay()` lets `main.py` force a reposition right after showing the
-             bar (entering Edit), without waiting for a resize event.
+             bar (entering Edit), without waiting for a resize event. `begin_overlay_interaction()`/
+             `end_overlay_interaction()` (docs/height_clip_slider_perf_plan.md §4.1) are the public
+             entry point for the bottom bar's own continuous operation (dragging the height-clip
+             Z slider) to hold the "operation-in-progress LOD" the same way camera drag/wheel/pivot
+             animation do — the bar is a Qt child of `canvas.native`, so its mouse events never
+             reach vispy's `mouse_press`/`mouse_release`/`mouse_wheel`, and without an explicit
+             call `_enter_lod`/`_exit_lod` would never see it. `MistApp._on_height_interaction_toggled`
+             (wired from `LeftPanel.sig_height_interaction_toggled`, itself relaying
+             `HeightClipBar.sig_interaction_started`/`sig_interaction_finished`) is the only caller.
+             `flush_to_screen()` (synchronous `repaint()`) and `request_update()` (`canvas.update()`,
+             async) are deliberately two different methods, not one with a flag: `flush_to_screen()`
+             exists only for paths covered by a progress dialog that must show the finished frame
+             before the dialog closes (`_redraw()`'s normal path, `docs/load_progress_plan.md`);
+             every other redraw path (`_redraw_height_edit()`'s commit, `_on_stride_settle()`) has
+             no such dialog and uses `request_update()` so it never blocks the UI thread waiting for
+             `paintGL` (docs/height_clip_slider_perf_plan.md §2.6/§4.4.3).
 tests/    - pytest suite for core/ (no GUI). conftest.py builds a small synthetic v3 project
             on disk; test_project_store.py covers core/project_store.py in isolation (catalog
             round-trips, generation commit, garbage collection, check_refs) without touching
@@ -1087,10 +1129,11 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
   `visible_bbox()` it reads the loaded pools' actual `xyz`/`clip_mask` rather than the catalog's
   cached bbox, excludes `height_range` from the measurement, and returns `None` with no fallback
   when nothing is visible. `visible_xy_bounds()` is a thin wrapper returning just its first four
-  elements. `_visible_masks()`'s eye+clip_mask (no `height_range`) filter now has **three**
-  readers, not two: `visible_xyz_bounds()` here, `_update_visible_indices()` (which additionally
-  applies `height_range`), and `visible_indices_ignoring_height()` (below) — all three must be
-  kept in sync if that filter ever changes.
+  elements. `_visible_masks()`'s eye+clip_mask (no `height_range`) filter now has **four**
+  readers, not three: `visible_xyz_bounds()` here, `_update_visible_indices()` (which additionally
+  applies `height_range`), `visible_indices_ignoring_height()` (below), and
+  `visible_pool_z_bounds()` (below) — all four must be kept in sync if that filter ever changes
+  (docs/height_clip_edit_polish_plan.md §4.4.1).
 - `TreeStore.visible_indices_ignoring_height()` — `visible_indices` with the `height_range` step
   skipped (eye + `clip_mask` only), a read-only API with no `view_state` side effects. Feeds
   Height Clip's Edit-mode redraw (`MistApp._redraw_height_edit`, see "Height clip" below), which
@@ -1100,6 +1143,13 @@ issued by `meta.next_source_id` / `next_tree_id` (monotonic, never reused); the 
   cleared on `reset_clip()` alongside `_vis_cache`/`_xyz_cache`, or Edit mode would draw stale row
   numbers into a pool that has since shrunk or been unloaded (docs/height_clip_bottom_bar_plan.md
   §4.3).
+- `TreeStore.visible_pool_z_bounds()` — same pools as `visible_indices_ignoring_height()`, but
+  returns each pool's measured `(z_min, z_max)` instead of row indices — a read-only API with no
+  `view_state` side effects. Feeds `_redraw_height_edit`'s all-in/all-out short-circuit (see
+  "Edit-mode dark-out rendering" below): it reuses `_pool_xyz_bounds`'s `_xyz_cache` (`is`-keyed,
+  same cache `visible_xyz_bounds()` warms on Edit entry) rather than adding a new one, so calling
+  it right after `visible_xyz_bounds()` costs no extra scan (docs/height_clip_edit_polish_plan.md
+  §4.4.1).
 - `TreeStore.open(folder, rev=None) -> TreeStore` — `rev=None` follows `project.json` as usual;
   passing an explicit rev id opens that generation directly without consulting the pointer, which
   is how `MistApp._open_with_prev_generation` and `_regenerate_pointer` re-open after recovery
@@ -1373,7 +1423,13 @@ parenting it onto the 3D view means entering/leaving Edit never resizes the view
 adding/removing a row below it would (§8 of the plan). **Edit mode also changes what's drawn**:
 while it's open, points outside the current band are shown too, in a darkened color, instead of
 disappearing the way an applied `height_range` normally makes them — see "Edit-mode dark-out
-rendering" below.
+rendering" below. **Dragging the bar's `RangeSlider` also drops the whole 3D view into the same
+operation-in-progress LOD used during camera drag/wheel/pivot animation** (`MistApp.
+_on_height_interaction_toggled` → `scene.begin_overlay_interaction()`/`end_overlay_interaction()`,
+docs/height_clip_slider_perf_plan.md §4.1) — points read temporarily coarser while the handle is
+held, exactly like rotating the camera, and snap back to full resolution on release; this is
+what keeps the slider itself responsive on a multi-million-point load (see "Interaction LOD"
+below, under "Scene layer convention").
 
 **Edit mode** exists because the old design had no reliable exit for the preview planes: moving a
 slider fired `sig_height_range_preview` regardless of whether Apply/Reset/Close Project ever ran
@@ -1389,9 +1445,9 @@ are visible", "the bar is visible", "out-of-range points are drawn", and "editin
   is currently applied, and the preview planes are hidden. This is also the state at startup,
   before any project is open. Unlike Edit itself, `Reset` works from outside Edit too — it doesn't
   require entering Edit first.
-- **Edit:** the side panel's `Edit` button is disabled and relabels to `Editing…` (its tooltip
-  points at the bar); the bottom bar appears with Apply/Cancel; the preview planes appear; points
-  outside the current band are drawn dimmed.
+- **Edit:** the side panel's `Edit` button stays enabled and relabels to `Cancel` (its tooltip
+  says it cancels, same as the bar's `Cancel` / `Esc`); the bottom bar appears with Apply/Cancel;
+  the preview planes appear; points outside the current band are drawn dimmed.
   - `LeftPanel._begin_height_edit()` sets `_height_edit = True`, emits
     `sig_height_edit_toggled(True)` **before** the first preview so `MistApp` can establish the XY
     extent first, then emits an initial `sig_height_range_preview` so the planes appear
@@ -1421,6 +1477,12 @@ are visible", "the bar is visible", "out-of-range points are drawn", and "editin
     applied band is always representable on the bar even right after a Hide has shrunk the
     measured extent below it (docs/height_clip_z_bounds_plan.md §1.3) — when nothing is applied
     (`applied is None`) the union has nothing to add, so the bar's range is just the measured Z.
+    `visible_xyz_bounds()` has exactly this one call site, so `TreeStore._xyz_cache` is always
+    **cold** the first time Edit is pressed after any edit (Hide/polygon-clip/Create Tree all
+    swap in a new `xyz`/`clip_mask` object, dropping the cache per invariant V) — this is why the
+    column-wise `_xyz_minmax` (§3.2/§4.3 of docs/height_clip_edit_polish_plan.md), not the cache,
+    is what actually keeps Edit's startup fast; `axis=0` reductions were 5–7× slower on the same
+    cold-cache path.
     Right after `set_height_bounds`, `_on_height_edit_toggled` also sets
     `self._height_edit_range = applied or (z_lo, z_hi)`, clears `_draw_cache`, calls `_redraw()`
     (which now takes the Edit-mode dark-out path, see below), and calls
@@ -1520,7 +1582,35 @@ are visible", "the bar is visible", "out-of-range points are drawn", and "editin
   `STTransform(scale=(side, side, 1), translate=(cx, cy, z))`, so dragging the bar never
   regenerates the plane's vertex buffer (only every Edit-session entry/exit pays that cost, at
   human interaction speed). `hide_height_clip_preview()` still just detaches (`parent = None`) and
-  clears both planes.
+  clears both planes. Each plane is drawn with `HEIGHT_PLANE_ORDER = 10` (`ui/scene.py`), always
+  set **before** `plane.parent = self.view.scene` — vispy sorts a scene's children by `Node.order`
+  on every draw (`children.sort(key=lambda ch: ch.order)`), but the sorted-order cache is only
+  invalidated by a `children_change` event, never by an `order` write alone, so setting `order`
+  after the node already has a parent would silently not take effect until the scenegraph shape
+  changes again. This matters because the point-cloud `Markers` layers are themselves lazily
+  created inside `commit_layers()` — a `:dim` layer for a source/individual that had no
+  out-of-band points yet (e.g. the first tick of an Edit session) doesn't exist until the band
+  first excludes some of its points, so without a forced `order` the plane could end up earlier
+  in the child list than a `:dim` layer created after it, and — since the plane also writes to
+  the depth buffer — silently occlude the darkened points behind it from some camera angles
+  (docs/height_clip_edit_polish_plan.md §2.1/§3.1/§4.1). The plane's `set_gl_state` also carries
+  `depth_mask=False` so the **other** plane (`min`/`max`) drawn after it isn't depth-tested away
+  when both are visible from the same side; every other visual parented onto `view.scene` —
+  the point-layer `Markers` (`_get_or_create_marker`), the rotation-pivot gizmo
+  (`_center_marker`/`_center_axes`/`_center_circles`), and the polygon-selection guide line
+  (`_polygon_line`) — explicitly restores `update_gl_state(depth_mask=True)` right after creation,
+  since gloo's GL state is global and an unset key simply keeps whatever the previous visual left
+  behind (§2.2/§4.2). `depth_mask=False` and the five `depth_mask=True` restores are a matched
+  set — shipping one without the other is worse than shipping neither (§4.2).
+  `depth_mask=False` also leaks **across frames**, not just within one: the plane is drawn last
+  (`order=HEIGHT_PLANE_ORDER`), so the GL state at frame end is `glDepthMask(GL_FALSE)`, and
+  `glClear` is affected by the buffer writemasks, so a leftover `glDepthMask(GL_FALSE)` makes
+  `SceneCanvas._draw_scene()`'s `clear(depth=True)` a no-op for depth and the previous frame's
+  depth values survive, punching background-colored holes into the next frame.
+  `PointCloudScene._restore_depth_mask`, connected to `canvas.events.draw` with
+  `position='first'`, puts `glDepthMask(True)` into the GLIR queue **before** the clear. The five
+  per-visual `depth_mask=True` restores run **after** the clear and cannot substitute for it
+  (docs/height_clip_depth_mask_clear_plan.md §3.2).
 - Since `_update_visible_indices` applies `height_range` to `visible_indices`, polygon
   selection, individual creation, and other `visible_indices`-driven features automatically
   respect the height clip with no extra wiring — this is true whether or not Edit is currently
@@ -1558,25 +1648,62 @@ entirely). This needed a second read path, since `height_range`-filtering happen
     on every frame: `_redraw_height_edit()` only runs when `MistApp._on_height_range_committed`
     fires, and that's throttled by `HeightClipBar`'s own debounce (below), *not* on every
     `sig_preview` tick. `_on_height_range_preview` only updates `self._height_edit_range` and the
-    preview plane's Z, deliberately without calling `_redraw()` — the plane is cheap (an
-    `STTransform` update on an existing `Plane`, no redraw), the dark/light split is not.
+    preview plane's Z, deliberately without calling `_redraw()`. **The plane being cheap on every
+    tick is not (only) about skipping the split** — dragging the bar now also holds the scene in
+    the operation-in-progress LOD (`MistApp._on_height_interaction_toggled` →
+    `scene.begin_overlay_interaction()`, see "Height clip" above and "Interaction LOD" below,
+    docs/height_clip_slider_perf_plan.md §3.2/§4.1): without that, every `set_height_clip_preview`
+    call's implicit `canvas.update()` would repaint the **static** buffer (up to `STATIC_BUDGET` =
+    8M points) on every tick, which is the actual cost the old comment here undersold. On top of
+    that, `set_height_clip_preview` no longer replaces the `Plane`'s `STTransform` object each
+    tick — it mutates the existing transform's `scale`/`translate` in place (`scale` only when
+    `xy_bounds` actually changed, which it never does mid-Edit; `translate` is the one thing that
+    moves every tick) — reassigning `Node.transform` costs a disconnect/reconnect/transform-system
+    rebuild that a plain attribute write on the same object avoids
+    (docs/height_clip_slider_perf_plan.md §2.9/§4.5). The dark/light split itself is still not
+    cheap (see below) — that's still gated on `sig_committed`, not `sig_preview`.
   - **Why the split is debounced separately from the plane** — a plain boolean mask + two gather
     copies per visible pool, measured (in this sandbox, not on real hardware — treat only the
     order of magnitude as meaningful) at roughly 25ms/1M pts and 140ms/5M pts, before the GPU
-    upload `commit_layers()` adds on top. Re-running that on every drag tick would visibly stutter
-    a multi-million-point drag. So `RangeSlider.sig_moved` (every tick) only ever reaches
-    `sig_height_range_preview`/`_on_height_range_preview` (plane-only, cheap); the split-triggering
-    `sig_height_range_committed`/`_on_height_range_committed` fires only on `RangeSlider.
-    sig_released` (mouse up) or a 150ms single-shot `QTimer` inside `HeightClipBar` that every
-    `sig_moved` tick restarts — so a continuous drag never lets that timer fire, and a
-    keyboard-driven nudge (no release event at all) still gets picked up by the timer once
-    movement stops. `_on_height_range_committed` just updates `self._height_edit_range` and calls
-    `_redraw()` (which takes the `_redraw_height_edit` branch again).
+    upload `commit_layers()` adds on top — **these numbers are for when the split actually runs**;
+    when the band fully contains or fully excludes a pool's points, `_redraw_height_edit()` skips
+    that pool's empty-side gather and `set_layer` call entirely rather than computing and
+    uploading a 0-length array (docs/height_clip_slider_perf_plan.md §4.4.2 — this is exactly the
+    case right after entering Edit with no `height_range` applied, or once a handle has been
+    dragged past every point). This full-in/full-out decision is itself made without touching the
+    pool's points at all: `TreeStore.visible_pool_z_bounds()` answers it from each pool's measured
+    Z range, so on the exactly-right-after-Edit-entry case (and any pool a dragged handle has fully
+    cleared) the `xyz[idx, 2]` gather and the boolean `inside` mask are never built in the first
+    place, not just their empty-side upload (docs/height_clip_edit_polish_plan.md §3.3/§4.4.2 —
+    before this, the gather/mask were built for every pool on every commit regardless of whether
+    the split actually did anything). The comparison casts the band's `z_min`/`z_max` to the
+    pool's own `xyz.dtype` first, since comparing against a raw Python `float` (effectively
+    float64) can disagree with the normal `>=`/`<=` path at the exact boundary point for a
+    float32 pool (§4.3).
+    Re-running the split on every drag tick would visibly stutter a multi-million-point drag.
+    So `RangeSlider.sig_moved` (every tick) only ever reaches
+    `sig_height_range_preview`/`_on_height_range_preview` (plane-only, cheap, LOD-rendered per
+    above); the split-triggering `sig_height_range_committed`/`_on_height_range_committed` fires on
+    `RangeSlider.sig_released` (mouse up) or on a 150ms single-shot `QTimer` inside
+    `HeightClipBar` that only arms while `RangeSlider.is_dragging()` is `False` — **a mouse button
+    held down with no further movement no longer fires it** (see the `ui/height_clip_bar.py`
+    section above for why the earlier "a continuous drag never lets that timer fire" claim here
+    was wrong: it was true only while the pointer kept moving, not while the button was simply
+    held still, which is a very ordinary way to pause mid-drag,
+    docs/height_clip_slider_perf_plan.md §2.5/§3.3/§4.2). The keyboard path (← → Home End, no
+    release event at all) still gets picked up by the timer once movement stops — that's the
+    timer's one remaining job. `_on_height_range_committed` just updates `self._height_edit_range`
+    and calls `_redraw()` (which takes the `_redraw_height_edit` branch again, now ending in
+    `scene.request_update()` rather than `flush_to_screen()` — there is no progress dialog over
+    this path, so nothing needs the paint to finish synchronously,
+    docs/height_clip_slider_perf_plan.md §4.4.3).
   - `commit_layers()`'s **sticky stride** (see "Scene layer convention" below) is deliberately left
     alone here: entering Edit roughly doubles the total visible point count (inside + outside
     layers together), which can push `total` over `_stride_basis` and raise the stride — that's
     the intended LOD behavior, not a bug, and it settles back down 400ms after Edit exits via the
-    existing `_on_stride_settle` timer with no Height-Clip-specific code needed.
+    existing `_on_stride_settle` timer with no Height-Clip-specific code needed. A drag itself is
+    drawn from the LOD (`INTERACTIVE_BUDGET`) buffer regardless of this stride bookkeeping — see
+    the overlay-interaction LOD note above.
 
 ### Export
 
@@ -1653,20 +1780,46 @@ clip/export read TreeStore, never the display layers. `set_layer()` only *regist
 content; `commit_layers()` (called once at the end of `_redraw`, after all `set_layer` calls —
 mandatory) uploads each layer into **two** `Markers` sets with a global stride
 `step = ceil(total_visible / budget)`: a static set capped at `STATIC_BUDGET` (8M, idle
-display + VRAM cap) and a LOD set capped at `INTERACTIVE_BUDGET` (1M, shown during camera
+display + VRAM cap) and a LOD set capped at `INTERACTIVE_BUDGET` (1M, shown during
 interaction). Both budgets are constants at the top of `ui/scene.py`, and their defaults are
 **sized for integrated-GPU machines (no dedicated GPU)** — raise them for stronger GPUs. When
-`total <= INTERACTIVE_BUDGET` no LOD buffers are created at all (`_lod_needed=False`). Camera
-interaction (left/right drag via `_on_mouse_press`/`_on_mouse_release`, wheel zoom via a
-`mouse_wheel` subscription + 0.3 s one-shot `Timer`, and the `set_camera_center` animation)
-flips between the two sets with `.visible` only — zero uploads during interaction, so drag
-start/stop has no hitch (hidden visuals are skipped early in vispy's draw traversal).
-`_apply_layer_visibility()` is the single place visibility is decided
-(`_active_layers` × `_lod_active` × `_lod_needed`). `commit_layers` skips re-uploading a layer
-when xyz/color/size *and both strides* match the previous upload (cache includes the steps, so
-crossing a budget threshold correctly re-uploads everything). This differs from the removed
-`MAX_DISPLAY_POINTS` decimation deliberately: decimation only during interaction, full quality
-(up to `STATIC_BUDGET`) when idle, and buffers are pre-uploaded rather than re-sliced per redraw.
+`total <= INTERACTIVE_BUDGET` no LOD buffers are created at all (`_lod_needed=False`).
+
+**LOD is not a single boolean** — it's held by a **set of holders**, `PointCloudScene._lod_holders`
+(`"camera"` / `"wheel"` / `"anim"` / `"overlay"`, docs/height_clip_slider_perf_plan.md §4.1).
+`_lod_active` is a read-only property (`bool(self._lod_holders)`) kept for the readers that only
+care whether LOD is active at all (`_apply_layer_visibility()`, the single place visibility is
+decided: `_active_layers` × `_lod_active` × `_lod_needed`). `_enter_lod(holder)`/`_exit_lod(holder)`
+add/discard from the set and only call `_apply_layer_visibility()` on an empty↔non-empty
+transition, so two holders overlapping (e.g. rotating the camera while also holding the height-clip
+slider) costs nothing extra and — critically — **the scene doesn't drop out of LOD until every
+holder has released**, even though each holder enters/exits independently:
+- `"camera"` — left/right drag, via `_on_mouse_press`/`_on_mouse_release`
+- `"wheel"` — wheel zoom, via a `mouse_wheel` subscription + 0.3 s one-shot `Timer`
+  (`_on_wheel_lod_timeout` now unconditionally calls `_exit_lod("wheel")` — the old
+  `if not self._dragging:` guard that used to protect a still-active camera drag is gone, because
+  that protection is now automatic: `"camera"` is a separate holder in the same set, so an active
+  drag alone keeps `_lod_holders` non-empty regardless of what `"wheel"` does)
+- `"anim"` — the `set_camera_center` pivot-recenter animation
+- `"overlay"` — **the only holder vispy itself can't detect.** `PointCloudScene.
+  begin_overlay_interaction()`/`end_overlay_interaction()` are the public entry point a Qt-child
+  overlay widget (currently just the Height Clip bottom bar) must call explicitly, because that
+  widget's mouse events are consumed by Qt before they ever reach `canvas.events.mouse_*` — the
+  three camera-side entries above are all wired from vispy's own mouse events and would never see
+  a drag that happens entirely inside a child `QWidget` stacked on `canvas.native`
+  (docs/height_clip_slider_perf_plan.md §2.2). `MistApp._on_height_interaction_toggled` is the one
+  caller today, itself driven by `HeightClipBar.sig_interaction_started`/`sig_interaction_finished`
+  (relayed through `LeftPanel.sig_height_interaction_toggled`) — see "Height clip" above and the
+  `ui/height_clip_bar.py` section for how that pair is kept balanced (release / debounce-timeout /
+  `hideEvent` / `_on_height_edit_toggled(False)`'s insurance call, all idempotent).
+
+Camera/overlay interaction flips between the two `Markers` sets with `.visible` only — zero
+uploads during interaction, so drag start/stop has no hitch (hidden visuals are skipped early in
+vispy's draw traversal). `commit_layers` skips re-uploading a layer when xyz/color/size *and both
+strides* match the previous upload (cache includes the steps, so crossing a budget threshold
+correctly re-uploads everything). This differs from the removed `MAX_DISPLAY_POINTS` decimation
+deliberately: decimation only during interaction, full quality (up to `STATIC_BUDGET`) when idle,
+and buffers are pre-uploaded rather than re-sliced per redraw.
 
 **Sticky stride** (`docs/visibility_toggle_perf_plan.md` §4.2/§4.3) — `static_step`/`lod_step`
 are no longer derived from "total visible points right now"; they're derived from
@@ -1679,7 +1832,8 @@ stride) only happens in `_on_stride_settle()`, a one-shot `Timer` (`STRIDE_SETTL
 that `commit_layers()` restarts on every call (guarded by `_settling` so the settle's own
 `commit_layers()` call can't re-arm itself) and that only fires when the drop clears a hysteresis
 band (`total * STRIDE_SETTLE_RATIO <= _stride_basis`, i.e. visible points fell to at most half
-the basis) — it repaints via `canvas.update()` (async), never `flush_to_screen()`. Net effect:
+the basis) — it repaints via `request_update()` (`canvas.update()`, async), never
+`flush_to_screen()`. Net effect:
 toggling a loaded pool's eye icon on/off never changes the stride, so it never forces the
 "every remaining layer gets re-uploaded because `lod_step` moved" cascade described above.
 
@@ -1708,7 +1862,10 @@ ways layers should be manipulated; don't reach into `_markers`/`_lod_markers` di
 since otherwise the point arrays stay referenced from the scene side even after `TreeStore` is
 dropped (docs/project_open_close_plan.md §2.4). The rotation-pivot gizmo (`_center_marker` + axis lines +
 circles) and the height-clip preview planes (`_height_planes`) are separate Vispy visuals, not
-part of `_markers`.
+part of `_markers`. Both hold their own `order`/`depth_mask` GL state rather than inheriting
+`_markers`' defaults — the gizmo and polygon-selection line explicitly restore
+`depth_mask=True`, and the preview planes are the one visual with `order=HEIGHT_PLANE_ORDER` and
+`depth_mask=False` (see "Height clip" above) — and the one reason `_restore_depth_mask` exists.
 
 ### Camera
 

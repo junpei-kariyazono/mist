@@ -1,8 +1,9 @@
 """
 test_tree_store_height_edit.py
 ===============================
-core/tree_store.py: visible_indices_ignoring_height()（Height Clipの下部バーで
-Edit中に範囲外を暗く描くための読み取り専用API、docs/height_clip_bottom_bar_plan.md §4.3/§5.6）。
+core/tree_store.py: visible_indices_ignoring_height() と visible_pool_z_bounds()（Height Clipの
+下部バーでEdit中に範囲外を暗く描き、全内/全外を短絡するための読み取り専用API、
+docs/height_clip_bottom_bar_plan.md §4.3/§5.6、docs/height_clip_edit_polish_plan.md §4.4.1）。
 """
 
 from __future__ import annotations
@@ -86,3 +87,78 @@ def test_ignoring_height_no_stale_results_after_unload(built_project):
     result = store.visible_indices_ignoring_height()[key]
     xyz = store.pool_xyz(key)
     assert len(result) == len(xyz)
+
+
+# ──────────────────────────────────────
+# visible_pool_z_bounds（docs/height_clip_edit_polish_plan.md §4.4.1）
+# ──────────────────────────────────────
+
+
+def test_pool_z_bounds_keys_match_ignoring_height(built_project):
+    """visible_indices_ignoring_height() と同じキー集合を返す。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(1)
+
+    assert set(store.visible_pool_z_bounds().keys()) == set(
+        store.visible_indices_ignoring_height().keys()
+    )
+
+
+def test_pool_z_bounds_unaffected_by_height_range(built_project):
+    """height_range を適用しても結果は変わらない（height_rangeを無視する）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    before = store.visible_pool_z_bounds()[key]
+
+    xyz = store.pool_xyz(key)
+    z_mid = float(np.median(xyz[:, 2]))
+    store.set_height_range((float(xyz[:, 2].min()), z_mid))
+
+    after = store.visible_pool_z_bounds()[key]
+    assert after == before
+
+
+def test_pool_z_bounds_excludes_eye_off_pool(built_project):
+    """eye OFFのプールは候補から落ちる（_visible_masksと同じ絞り込み）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(1)
+    key_src, key_tree = (POOL_SOURCE, 1), (POOL_TREE, 1)
+
+    store.set_source_visible(1, False)
+    result = store.visible_pool_z_bounds()
+    assert key_src not in result
+    assert key_tree in result
+
+
+def test_pool_z_bounds_reflects_hidden_rows(built_project):
+    """clip_mask で Hide した行は実測範囲から除かれる。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    xyz = store.pool_xyz(key)
+    visible = store.view_state["visible_indices"][key]
+    z_max_row = visible[np.argmax(xyz[visible, 2])]
+    store.clip_by_indices_exclude({key: np.array([z_max_row])})
+
+    z_min, z_max = store.visible_pool_z_bounds()[key]
+    remaining_rows = np.setdiff1d(visible, [z_max_row])
+    assert z_max == float(xyz[remaining_rows, 2].max())
+    assert z_max < float(xyz[z_max_row, 2])
+
+
+def test_pool_z_bounds_cache_hits_pool_xyz_bounds(built_project):
+    """2度呼んでも同じ値を返す（_pool_xyz_boundsの_xyz_cacheが`is`判定で当たる）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    first = store.visible_pool_z_bounds()[key]
+    assert key in store._xyz_cache
+
+    second = store.visible_pool_z_bounds()[key]
+    assert second == first

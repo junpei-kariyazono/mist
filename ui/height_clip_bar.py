@@ -6,10 +6,21 @@ Height Clip の編集用オーバーレイバー（3Dビュー中央下、docs/h
 座標計算（値⇔x座標、最近傍ハンドル判定、クランプ）はすべて core/format_utils.py の
 純粋関数へ出しており、このファイルには算数を書かない（§5.1・§5.2）。
 
+デバウンス（150ms）は「ドラッグ中は張らない。releaseでは必ずコミットする」
+（docs/height_clip_slider_perf_plan.md §4.2）。**「連続ドラッグ中は一度も発火しない」は
+事実ではなかった**（マウスを押したまま150ms止めれば発火してしまっていた）ので、
+`RangeSlider.is_dragging()`を見て「ドラッグ中はタイマーを張らない」という条件付きの
+規則に直した。タイマー本来の役目は、release の来ないキーボード操作（← → Home End）を
+拾い上げることだけになる。`HeightClipBar.sig_interaction_started`/`sig_interaction_finished`
+は、下部バーの操作中だけ3Dビューを間引き表示（LOD）に落とすための合図
+（`ui/scene.py: begin_overlay_interaction`/`end_overlay_interaction`へ中継される）で、
+release/timeout/hideEventの3口すべてから必ず`sig_interaction_finished`が出る（冪等）。
+
 クラス一覧：
 ──────────────────────────────────────
 RangeSlider   ：　デュアルハンドルのレンジスライダー（自作QWidget）。描画と入力だけを持ち、
-              値の意味（height_range適用のタイミング等）は一切知らない
+              値の意味（height_range適用のタイミング等）は一切知らない。ドラッグ中かどうかは
+              `is_dragging()`で公開する（HeightClipBarのデバウンス条件に使う）
 HeightClipBar ：　Zラベル + RangeSlider + Apply/Cancel をまとめたバー本体。
               ドラッグ中の分割再計算を抑えるデバウンス（150ms、§4.2）もここが持つ
 """
@@ -39,6 +50,7 @@ class RangeSlider(QWidget):
     """
 
     sig_moved = pyqtSignal(float, float)     # ドラッグ・クリック跳び・キー操作のたびに発火
+    sig_pressed = pyqtSignal()               # マウスを押したとき（ドラッグ開始、キー操作では発火しない）
     sig_released = pyqtSignal()              # マウスを離したとき（キー操作では発火しない）
 
     def __init__(self, parent=None):
@@ -47,6 +59,7 @@ class RangeSlider(QWidget):
         self._lo: float = 0.0
         self._hi: float = 1.0
         self._active: str | None = None  # "lo" / "hi"：直近に動かしたハンドル
+        self._dragging: bool = False     # マウスボタンが下りている間か（§4.2のデバウンス条件用）
 
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumWidth(200)
@@ -63,6 +76,10 @@ class RangeSlider(QWidget):
 
     def values(self) -> tuple[float, float]:
         return self._lo, self._hi
+
+    def is_dragging(self) -> bool:
+        """マウスボタンが下りている間か（HeightClipBarがデバウンスの条件に使う、§4.2）。"""
+        return self._dragging
 
     # ── 座標計算（§5.1の純粋関数を呼ぶだけ） ──
 
@@ -112,9 +129,12 @@ class RangeSlider(QWidget):
     def _apply_drag(self, x: float):
         value = self._value_at(x)
         if self._active == "lo":
-            self._lo = min(value, self._hi)
+            new_lo, new_hi = min(value, self._hi), self._hi
         else:
-            self._hi = max(value, self._lo)
+            new_lo, new_hi = self._lo, max(value, self._lo)
+        if new_lo == self._lo and new_hi == self._hi:
+            return  # 端に張り付いている/1px未満の揺れ → 再描画もシグナルも出さない（§4.3）
+        self._lo, self._hi = new_lo, new_hi
         self.update()
         self.sig_moved.emit(self._lo, self._hi)
 
@@ -122,6 +142,8 @@ class RangeSlider(QWidget):
         if event.button() != Qt.LeftButton:
             return
         self.setFocus()
+        self._dragging = True
+        self.sig_pressed.emit()
         x_lo, x_hi = self._x_of(self._lo), self._x_of(self._hi)
         self._active = nearest_handle(event.pos().x(), x_lo, x_hi)
         self._apply_drag(event.pos().x())
@@ -132,6 +154,9 @@ class RangeSlider(QWidget):
         self._apply_drag(event.pos().x())
 
     def mouseReleaseEvent(self, event):
+        # _active が None のままボタンだけ離した場合もフラグが残らないよう、
+        # 早期returnより前で_draggingを降ろす。
+        self._dragging = False
         if event.button() != Qt.LeftButton or self._active is None:
             return
         self.sig_released.emit()
@@ -168,9 +193,12 @@ class RangeSlider(QWidget):
         lo, hi = self._bounds
         target = min(max(target, lo), hi)
         if self._active == "lo":
-            self._lo = min(target, self._hi)
+            new_lo, new_hi = min(target, self._hi), self._hi
         else:
-            self._hi = max(target, self._lo)
+            new_lo, new_hi = self._lo, max(target, self._lo)
+        if new_lo == self._lo and new_hi == self._hi:
+            return  # 端に着いた後、Home/Endを押しっぱなしにしても何もしない（§4.3）
+        self._lo, self._hi = new_lo, new_hi
         self.update()
         self.sig_moved.emit(self._lo, self._hi)
 
@@ -189,6 +217,8 @@ class HeightClipBar(QWidget):
     sig_committed = pyqtSignal(float, float)  # 離した時 / 150ms停止後（ダークアウトの組み直し用）
     sig_apply = pyqtSignal()
     sig_cancel = pyqtSignal()
+    sig_interaction_started = pyqtSignal()    # 連続操作の開始（LODへ落とす、§4.1）
+    sig_interaction_finished = pyqtSignal()   # 連続操作の終了（静止用へ戻す）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -241,6 +271,9 @@ class HeightClipBar(QWidget):
         self._timer.setInterval(_DEBOUNCE_MS)
         self._timer.timeout.connect(self._on_timeout)
 
+        self._interacting = False  # "overlay"がLOD保持者集合に入っているかと1対1（§4.1の不変条件）
+
+        self._slider.sig_pressed.connect(self._begin_interaction)
         self._slider.sig_moved.connect(self._on_slider_moved)
         self._slider.sig_released.connect(self._on_slider_released)
 
@@ -255,17 +288,40 @@ class HeightClipBar(QWidget):
         self._lbl_lo.setText(f"{lo:.2f}")
         self._lbl_hi.setText(f"{hi:.2f}")
 
+    def _begin_interaction(self):
+        if self._interacting:
+            return
+        self._interacting = True
+        self.sig_interaction_started.emit()
+
+    def _end_interaction(self):
+        if not self._interacting:
+            return
+        self._interacting = False
+        self.sig_interaction_finished.emit()
+
     def _on_slider_moved(self, lo: float, hi: float):
+        self._begin_interaction()  # キーボード操作もここでinteractionに入る
         self._update_labels(lo, hi)
         self.sig_preview.emit(lo, hi)
-        self._timer.start()  # 動いている間は保険タイマーを張り直す（一度も発火しない、§4.2）
+        if not self._slider.is_dragging():
+            self._timer.start()  # ドラッグ中は張らない（release で必ずコミットする、§4.2）
 
     def _on_slider_released(self):
         self._timer.stop()
         self.sig_committed.emit(*self._slider.values())
+        self._end_interaction()
 
     def _on_timeout(self):
         self.sig_committed.emit(*self._slider.values())
+        self._end_interaction()
+
+    def hideEvent(self, event):
+        """Apply/Cancel/Esc/アンロードでEditが畳まれると`_apply_height_edit_state()`が
+        `setVisible(False)`を呼ぶので、ここが「どの出口を通っても必ず降りる」保証になる（§4.1）。"""
+        self._timer.stop()
+        self._end_interaction()
+        super().hideEvent(event)
 
     def wheelEvent(self, event):
         event.ignore()  # 3Dビューのズームを奪わない（§3.2）

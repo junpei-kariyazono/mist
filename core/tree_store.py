@@ -67,6 +67,8 @@ unload_*がpopする。色（source_colors/tree_colors）は逆に**目録に紐
 ──────────────────────────────────────
 [モジュール関数]
 layer_id               ：　PoolKeyをシーンのレイヤ名（"src:1" / "tree:12"）へ変換する
+_xyz_minmax             ：　(N,3)の列ごとの最小・最大。`_bbox_of`/`_pool_xyz_bounds`が使う
+                          （axis=0より5〜7倍速い、docs/height_clip_edit_polish_plan.md §3.2）
 source_name_key        ：　ソース名の同一性キー（拡張子を落とし大文字小文字を無視、§3.1）
 find_duplicate_sources ：　目録・入力どうしで同名になるファイルを検出する（§3.2）
 
@@ -85,6 +87,9 @@ TreeStore.visible_xy_bounds：　visible_xyz_boundsのXYだけを返す薄いラ
 TreeStore.visible_indices_ignoring_height：　height_rangeを無視したvisible_indices（Height Clip
                           のEdit中、範囲外を暗く描くための読み取り専用API。view_stateは変更しない、
                           docs/height_clip_bottom_bar_plan.md §4.3）
+TreeStore.visible_pool_z_bounds：　visible_indices_ignoring_heightと同じプールの実測Z範囲。
+                          Edit中の全内/全外の短絡判定に使う読み取り専用API。view_stateは変更しない、
+                          _pool_xyz_boundsの_xyz_cacheに相乗りする（docs/height_clip_edit_polish_plan.md §4.4）
 TreeStore.add_source   ：　インポート済みソースをmetaに登録しsource_idを発行する（ロードはしない）
 TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」としてインポートする（v3 §10.1）。
                           同名は弾く（`find_duplicate_sources`、docs/duplicate_source_plan.md）
@@ -282,11 +287,23 @@ def find_duplicate_sources(
     return duplicates
 
 
+def _xyz_minmax(pts: np.ndarray) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """(N,3) の列ごとの最小・最大を返す。
+
+    `pts.min(axis=0)` を使わないのは**速いから**である。C連続な (N,3) に対する axis=0 の
+    縮約は内側次元が3しかなく、numpyの縮約ループが効かない。列ごと（ストライド付き1次元
+    縮約）に6回回すほうが、このコンテナの実測で5〜7倍速い
+    （docs/height_clip_edit_polish_plan.md §3.2）。**axis=0 へ戻さないこと。**
+    """
+    lo = tuple(float(pts[:, i].min()) for i in range(3))
+    hi = tuple(float(pts[:, i].max()) for i in range(3))
+    return lo, hi
+
+
 def _bbox_of(xyz: np.ndarray) -> ps.BBox:
     if len(xyz) == 0:
         return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    return (tuple(float(v) for v in xyz.min(axis=0)),
-            tuple(float(v) for v in xyz.max(axis=0)))
+    return _xyz_minmax(xyz)
 
 
 def _combine_bboxes(bboxes: list[ps.BBox]) -> tuple[np.ndarray, np.ndarray] | None:
@@ -585,6 +602,21 @@ class TreeStore:
                 self._novh_cache[key] = (xyz, mask, idx)
             if len(idx):
                 out[key] = idx
+        return out
+
+    def visible_pool_z_bounds(self) -> dict[PoolKey, tuple[float, float]]:
+        """visible_indices_ignoring_height() と同じプールについて、実測Z範囲 (z_min, z_max) を返す。
+
+        絞り込みは _visible_masks() と同じ（eye + clip_mask まで、height_range は無視）。
+        view_state は一切変更しない。_pool_xyz_bounds の _xyz_cache（`is` 判定）に乗るだけなので、
+        Edit開始時の visible_xyz_bounds() が同じ (xyz, mask) で既に測っていれば
+        追加の走査は1回も起きない（docs/height_clip_edit_polish_plan.md §4.4）。
+        """
+        out: dict[PoolKey, tuple[float, float]] = {}
+        for key, mask in self._visible_masks():
+            b = self._pool_xyz_bounds(key, mask)
+            if b is not None:
+                out[key] = (b[4], b[5])
         return out
 
     def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str) -> int:
@@ -894,9 +926,10 @@ class TreeStore:
         """eye ONかつロード済みのプールについて (key, clip_mask) を順に返す。
 
         _update_visible_indices の _add と同じ絞り込み条件（height_range を除く）。
-        条件を変えるときは3か所（_update_visible_indices / visible_xyz_bounds /
-        visible_indices_ignoring_height）を必ず一緒に直すこと
-        （docs/height_clip_visible_extent_plan.md §3.2、docs/height_clip_bottom_bar_plan.md §2.6）。
+        条件を変えるときは4か所（_update_visible_indices / visible_xyz_bounds /
+        visible_indices_ignoring_height / visible_pool_z_bounds）を必ず一緒に直すこと
+        （docs/height_clip_visible_extent_plan.md §3.2、docs/height_clip_bottom_bar_plan.md §2.6、
+        docs/height_clip_edit_polish_plan.md §4.4.1）。
         """
         clip_mask = self.view_state["clip_mask"]
         for source_id in self.loaded_sources:
@@ -919,8 +952,9 @@ class TreeStore:
         `_xyz_cache` が `is` 判定で当たる。不変条件V（配列は差し替える、in-placeで書き換えない）
         の上に乗っているので、clip_mask/xyzが差し替われば自動的に外れる。
 
-        min/maxは `axis=0` で3列まとめて取る。列ごとに6回reduceするより配列を1往復で済む
-        （C-contiguousな(N,3)前提、docs/height_clip_z_bounds_plan.md §3.4）。
+        min/maxは列ごと（`pts[:,i].min()`）に取る。`axis=0` でまとめて取るより**5〜7倍速い**
+        （C連続な(N,3)は内側次元が3しかなく、numpyの縮約ループが効かないため、
+        docs/height_clip_edit_polish_plan.md §3.2）。**axis=0 へ戻さないこと。**
         """
         xyz = self.pool_xyz(key)
         c = self._xyz_cache.get(key)
@@ -931,11 +965,8 @@ class TreeStore:
         if len(pts) == 0:
             bounds = None
         else:
-            lo = pts.min(axis=0)
-            hi = pts.max(axis=0)
-            bounds = (float(lo[0]), float(hi[0]),
-                      float(lo[1]), float(hi[1]),
-                      float(lo[2]), float(hi[2]))
+            lo, hi = _xyz_minmax(pts)
+            bounds = (lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
         self._xyz_cache[key] = (xyz, mask, bounds)
         return bounds
 
