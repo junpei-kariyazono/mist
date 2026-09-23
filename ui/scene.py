@@ -84,8 +84,6 @@ PointCloudScene.zoom_to_fit      ：　現在の向きのままbboxに合わせ�
 PointCloudScene.set_camera_center：　回転中心（カメラcenter）を設定
 PointCloudScene.is_pick_mode_active：　ポリゴン選択/中心ピック/所属ピックのいずれかが
                                     モード中か（property。main.pyにprivate属性を触らせないため）
-PointCloudScene.world_to_screen  ：　ワールド座標→スクリーン座標への変換（合成行列の単一matmul一本道。
-                                    検証不一致時はProjectionMismatchErrorを送出、フォールバックはしない）
 PointCloudScene.screen_projection_matrix：　ワールド→スクリーンの合成同次変換行列(4,4)を取得
 PointCloudScene.verify_projection_matrix ：　合成行列とvispyチェーン変換の一致をサンプル検証
                                     （_map_via_chainは検証専用。もう投影のフォールバック経路には使わない）
@@ -971,7 +969,7 @@ class PointCloudScene:
 
     def _map_via_chain(self, world_pts: np.ndarray) -> np.ndarray:
         """ワールド座標 (N,3) → 同次canvas座標 (N,4)。vispyのチェーン変換をそのまま使う
-        リファレンス経路（行列経路の検証用・フォールバック用）。"""
+        リファレンス経路（行列経路の検証専用）。"""
         tr = self.view.scene.node_transform(self.canvas.scene)
         N = len(world_pts)
         ones = np.ones((N, 1), dtype=np.float64)
@@ -982,7 +980,9 @@ class PointCloudScene:
         """行列経路とチェーン経路の投影結果がサンプル点で一致するか検証する。
 
         一致すれば行列（単一matmul）で全点を安全に投影できる。不一致は
-        チェーンに非線形変換が混ざったことを意味するのでチェーン経路を使うこと。
+        チェーンに非線形変換が混ざったことを意味する。その場合もチェーン経路へは
+        切り替えず、呼び出し側でエラー表示のうえ処理を中止すること（§12.3、
+        ProjectionMismatchError）。
         """
         sample = np.asarray(world_pts, dtype=np.float64)[: self._PROJ_VERIFY_SAMPLES]
         if len(sample) == 0:
@@ -998,42 +998,6 @@ class PointCloudScene:
         xy_mat = by_mat[valid, :2] / w_mat[valid, None]
         xy_chain = by_chain[valid, :2] / w_chain[valid, None]
         return bool(np.allclose(xy_mat, xy_chain, atol=self._PROJ_VERIFY_ATOL_PX))
-
-    def world_to_screen(self, world_pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """
-        ワールド座標 (N,3) → キャンバス上のスクリーン座標 (N,2) と有効フラグ (N,)。
-
-        透視投影では同次座標のW成分が負になるカメラ後方の点をW除算すると
-        スクリーン座標が符号反転し、画面内の別の位置に投影されてしまう。
-        有効フラグはカメラ前方にある点（W > 0）のみTrueになる。
-
-        投影は合成行列の単一matmulの一本道（§12.3）。検証（サンプル比較）に失敗した場合は
-        チェーン経路へ黙ってフォールバックせず ProjectionMismatchError を送出する。
-        呼び出し側でエラー表示のうえ処理を中止すること。
-
-        Raises
-        ------
-        ProjectionMismatchError
-            合成行列とvispyチェーン変換がサンプル点で一致しなかった場合。
-        """
-        M = self.screen_projection_matrix()
-
-        if not self.verify_projection_matrix(M, world_pts):
-            raise ProjectionMismatchError(
-                "The projection matrix does not match vispy's chained transform "
-                "(a non-linear transform may have entered the camera chain)."
-            )
-        # 同次w=1の展開: pts_h @ M == xyz @ M[:3] + M[3]（(N,1)のones結合が不要）
-        mapped = world_pts @ M[:3, :] + M[3, :]  # (N,4) homogeneous canvas座標
-
-        w = mapped[:, 3]
-        valid = w > 0
-        safe_w = np.where(valid, w, 1.0)  # ゼロ除算回避（無効点の値は後で捨てる）
-
-        # 同次座標 → 2D ピクセル座標
-        canvas_xy = mapped[:, :2] / safe_w[:, None]
-
-        return canvas_xy, valid
 
 
 # ──────────────────────────────────────

@@ -2178,7 +2178,7 @@ def _select_in_polygon(src_xyz: np.ndarray, indices: np.ndarray,
         idx = indices[s:s + _PROJECT_CHUNK]
         h = src_xyz[idx] @ A + b  # (C, 4) 同次canvas座標
         w = h[:, 3]
-        valid = w > 0  # カメラ後方の点を除外（world_to_screenと同じセマンティクス）
+        valid = w > 0  # カメラ後方の点を除外（w<=0をW除算すると符号反転して画面内に写るため）
         xy = h[:, :2] / np.where(valid, w, 1.0)[:, None]
         cand = valid & (xy[:, 0] >= bx0) & (xy[:, 0] <= bx1) \
                      & (xy[:, 1] >= by0) & (xy[:, 1] <= by1)

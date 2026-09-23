@@ -148,7 +148,7 @@ def test_planes_reject_outside_the_square():
 
 def test_planes_reject_behind_camera():
     """カメラの後ろの点は、見かけ上クリック位置と重なっていても落ちる
-    （w<0の符号反転で拾われた過去の不具合、CLAUDE.md「world_to_screen」の段落）。"""
+    （w<0をW除算すると符号反転して画面内に写り、誤って拾われた過去の不具合）。"""
     M = _simple_M()
     pt = np.array([300.0, 200.0])
     radius = 20.0

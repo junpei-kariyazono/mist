@@ -97,7 +97,7 @@ TreeStore.import_las_files：　複数のLASを「まとめて1つの世代」�
 [ロード / アンロード（§6.2）]
 TreeStore.load_source  ：　assignment==0 の点だけを未分類プールへ載せる
 TreeStore.unload_source：　未分類プールを破棄する
-TreeStore.load_tree    ：　Trees/<tid>/の3ファイルを個体プールへ載せる
+TreeStore.load_tree    ：　data/trees/<tid>/<ref>/の3ファイルを個体プールへ載せる
 TreeStore.unload_tree  ：　個体プールを破棄する（未保存の変更があれば拒否）
 TreeStore.is_source_loaded / is_tree_loaded / is_tree_dirty / has_loaded_pools
 TreeStore.pool_xyz     ：　PoolKeyからそのプールのxyzを取り出す
@@ -323,7 +323,7 @@ class SourcePool:
 
 @dataclass
 class TreePool:
-    """個体プール（§6.1）。Trees/<tid>/ の3ファイルをそのまま載せたもの。"""
+    """個体プール（§6.1）。data/trees/<tid>/<ref>/ の3ファイルをそのまま載せたもの。"""
     xyz: np.ndarray        # (K,3) float64
     source_id: np.ndarray  # (K,)  uint16
     local_id: np.ndarray   # (K,)  int32
@@ -622,7 +622,7 @@ class TreeStore:
     def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str) -> int:
         """インポート済みのソースをmetaへ登録しsource_idを発行する。
 
-        xyzは受け取らない。インポートの出口は raw/Sources/NNNN/xyz.npy であり、
+        xyzは受け取らない。インポートの出口は raw/sources/NNNN/xyz.npy であり、
         インポートは常にアンロード状態で完了する（§11.3 / v3 §10.1）。
         `ref`は、そのソースの`assignment.npy`を書いた世代のrev ID（v3 §4.3）。
         """
@@ -643,7 +643,7 @@ class TreeStore:
         """複数のLASを**まとめて1つの世代**としてインポートする（v3 §10.1）。
 
         手順は §10.1 のとおり: rev IDを1つ採番 → 各LASを
-        `raw/Sources/<sid>/xyz.npy` と `data/Sources/<sid>/<rev>/assignment.npy` へ書く
+        `raw/sources/<sid>/xyz.npy` と `data/sources/<sid>/<rev>/assignment.npy` へ書く
         → 目録に全ソースを足して `revs/<rev>.json` を書く → `project.json` を置換
         （★コミット点）→ ゴミ回収。**インポートは常にアンロード状態で完了する**ので、
         3Dビューには何も出ず、目録に行が増えるだけである。
@@ -810,7 +810,7 @@ class TreeStore:
         self._update_visible_indices()
 
     def load_tree(self, tree_id: int):
-        """Trees/<tid>/ の3ファイルをそのまま個体プールへ載せる（§6.2）。"""
+        """data/trees/<tid>/<ref>/ の3ファイルをそのまま個体プールへ載せる（§6.2）。"""
         if tree_id in self.loaded_trees:
             return
         folder = self._require_folder()
@@ -1279,10 +1279,10 @@ class TreeStore:
 
         手順:
           1. 新しいrev ID `R` を採番する
-          2. `dirty_trees` の各個体を `data/Trees/<tid>/R/` へ書く。個体はロード中にしか
+          2. `dirty_trees` の各個体を `data/trees/<tid>/R/` へ書く。個体はロード中にしか
              変更されず、ロード中は全点がメモリにあるので全書き換えでよい
           3. `pending` の各ソースについて、現在の版の `assignment.npy` を読んで
-             scatter writeし、`data/Sources/<sid>/R/assignment.npy` へ書く。
+             scatter writeし、`data/sources/<sid>/R/assignment.npy` へ書く。
              **対象ソースがロードされていなくても実行できる**（個体が source_id /
              local_id を持っているため）
           4. 触れなかったオブジェクトの `ref` はそのまま書き写して `revs/R.json` を書く
