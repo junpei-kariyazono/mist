@@ -322,6 +322,8 @@ def test_garbage_collection_does_not_delete_raw_orphans(tmp_path):
     folder, cat, _ = _make_synthetic_project(tmp_path)
 
     # 中断したインポートを模す: どちらの目録にも現れないsource_id=99のrawだけを作る
+    # （未コミットなのでnext_source_id以上）
+    assert 99 >= cat.next_source_id
     orphan_xyz = np.zeros((3, 3), dtype=np.float64)
     _write_raw_xyz(folder, 99, orphan_xyz)
 
@@ -329,6 +331,28 @@ def test_garbage_collection_does_not_delete_raw_orphans(tmp_path):
 
     assert orphans == [99]
     assert ps.raw_xyz_path(folder, 99).exists()
+
+
+def test_garbage_collection_deletes_raw_of_a_deleted_source(tmp_path):
+    """どちらの目録にも無く sid < next_source_id の raw/ は、一度コミットされた後に
+    削除されたソースなので回収する（v3 §5.4, §5.8）。"""
+    folder, cat, _ = _make_synthetic_project(tmp_path)
+    assert 2 < cat.next_source_id
+    cat_without_2 = ps.Catalog(
+        rev=cat.rev, parent=cat.parent, created_at=cat.created_at,
+        next_source_id=cat.next_source_id, next_tree_id=cat.next_tree_id,
+        sources={sid: s for sid, s in cat.sources.items() if sid != 2},
+        trees=dict(cat.trees),
+    )
+
+    # 1つ前の世代がまだ参照している間は残す
+    assert ps.collect_garbage(folder, cat_without_2, cat) == []
+    assert ps.raw_xyz_path(folder, 2).exists()
+
+    # どちらからも参照されなくなったら回収する（報告の対象にもならない）
+    assert ps.collect_garbage(folder, cat_without_2, None) == []
+    assert not ps.raw_xyz_path(folder, 2).parent.exists()
+    assert ps.raw_xyz_path(folder, 1).exists()
 
 
 def test_garbage_collection_ignores_deletion_failures(tmp_path, monkeypatch):

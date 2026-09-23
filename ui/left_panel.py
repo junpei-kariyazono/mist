@@ -48,6 +48,7 @@ LeftPanel.set_project_open         ：　プロジェクトを開いているか
 LeftPanel.set_height_bounds        ：　高さクリップバーの範囲をデータのZ範囲に合わせる（currentで現在値を指定可）
 LeftPanel.set_height_clip_enabled ：　Height Clipグループの有効/無効を切替（ロード済みプールが無ければFalse、§11.4）
 LeftPanel.cancel_height_edit      ：　Edit中なら取り消して抜ける（Esc・Close Projectからmain.pyが呼ぶ）
+LeftPanel.reset_height_clip       ：　Resetボタンと同じく高さクリップを解除（範囲外選択の警告から呼ぶ）
 LeftPanel.set_status              ：　ステータスラベルを更新
 LeftPanel.set_hide_button_enabled ：　非表示/選択範囲外を非表示/個体作成/選択解除ボタンの有効・無効を切替
 LeftPanel.reset_polygon_button    ：　ポリゴン選択ボタンを通常表示に戻す
@@ -512,6 +513,11 @@ class LeftPanel(QWidget):
         """Edit中なら取り消して抜ける（Esc・Close Projectからmain.pyが呼ぶ公開API）。"""
         self._end_height_edit(restore=True)
 
+    def reset_height_clip(self):
+        """Resetボタンと同じく高さクリップを解除する（範囲外選択の警告からmain.pyが呼ぶ公開API）。
+        Edit中ならEditも抜ける。"""
+        self._on_height_reset_clicked()
+
     def _on_height_apply_clicked(self):
         z_min, z_max = self._bar.values()
         self._applied_range = (z_min, z_max)
@@ -614,7 +620,7 @@ class LeftPanel(QWidget):
         self._btn_center_pick.setStyleSheet(
             f"QPushButton {{ background-color: #1e3a4d; {_VIEW_BTN_LAYOUT} }}" + _DISABLED_QSS
         )
-        self._btn_center_pick.setText("Set Pivot")
+        self._btn_center_pick.setText("Set Center")
         self._set_mode_buttons(None)
 
     def _on_identify_clicked(self):

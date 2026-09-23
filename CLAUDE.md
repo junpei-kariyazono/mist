@@ -53,6 +53,8 @@ cut with screen-space polygons, and saved as individuals (auto-save).
 - Load/unload/create_tree/unassign clear the selection and `clip_history`.
 - `loaded_bbox`, `visible_bbox`, `visible_xyz_bounds` answer different questions; don't swap them.
 - Height Clip Edit exits only via `_end_height_edit` and never changes `height_range`.
+- Height clip changes keep `_selected`. Hide / Create Tree stop and offer a height reset while
+  selected points are outside it. Invert ignores the height clip.
 - Colors, eye and lock are not saved.
 - On disk (`docs/data_structure_v3.md`) only `project.json` is ever replaced; the commit is
   `project_store.commit_catalog`. Only `json_version: 3` opens. Dirty trees can't be unloaded.

@@ -1262,6 +1262,140 @@ def test_unassign_tree_keeps_data_for_one_generation_then_collects_it(built_proj
 
 
 # ──────────────────────────────────────
+# ソースの削除（v3 §5.8）
+# ──────────────────────────────────────
+
+def _import_unassigned_source(store: TreeStore, tmp_path, name: str = "extra.las") -> int:
+    """全点が未分類のソースを1本インポートしてsource_idを返す（built_projectの2本は分類済み）。"""
+    path = _write_las_file(tmp_path / name, np.array(
+        [[10.0, 10.0, 1.0], [11.0, 10.0, 2.0], [10.0, 11.0, 3.0]]))
+    [source_id] = store.import_las_files([path])
+    return source_id
+
+
+def test_delete_source_commits_a_catalog_only_generation(built_project, tmp_path):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    sid = _import_unassigned_source(store, tmp_path)
+    old_rev = store.meta.rev
+    next_before = store.meta.next_source_id
+    files_before = _data_file_set(folder)
+
+    store.delete_source(sid)
+
+    assert sid not in store.meta.sources
+    assert store.meta.parent == old_rev
+    assert store.meta.next_source_id == next_before  # 削除したsidは再利用しない
+    assert sid not in store.source_colors
+    assert _data_file_set(folder) - files_before == set()  # 目録だけの世代
+
+    reopened = TreeStore.open(folder)
+    assert set(reopened.meta.sources) == {1, 2}
+    assert reopened.meta.next_source_id == next_before
+
+
+def test_delete_source_keeps_data_for_one_generation_then_collects_it(built_project, tmp_path):
+    """削除直後は1つ前の世代がまだ参照しているのでdata/・raw/が残り、その世代で開ける。
+    次の世代で両方とも回収される（raw/はsid < next_source_idの規則、v3 §5.4）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    sid = _import_unassigned_source(store, tmp_path)
+    data_dir = ps.assignment_path(folder, store.meta, sid).parent.parent
+    raw_dir = ps.raw_xyz_path(folder, sid).parent
+
+    store.delete_source(sid)
+    assert data_dir.exists()
+    assert raw_dir.exists()
+    assert store.orphan_raw_source_ids == []
+
+    prev = TreeStore.open(folder, rev=store.meta.parent)  # 手動の切り戻しが効く
+    assert sid in prev.meta.sources
+
+    store.rename_tree(1, "renamed")  # 目録だけの世代を1つ進める
+    assert not data_dir.exists()
+    assert not raw_dir.exists()
+    assert store.orphan_raw_source_ids == []
+
+
+def test_delete_source_unloads_a_loaded_source(built_project, tmp_path):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    sid = _import_unassigned_source(store, tmp_path)
+    store.load_source(sid)
+    key = (POOL_SOURCE, sid)
+    assert key in store.view_state["visible_indices"]
+
+    store.delete_source(sid)
+
+    assert not store.is_source_loaded(sid)
+    assert key not in store.view_state["visible_indices"]
+    assert key not in store.view_state["clip_mask"]
+    assert sid not in store.view_state["source_visible"]
+
+
+def test_delete_source_refuses_a_source_with_assigned_points(built_project):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    assert store.meta.sources[1].n_assigned > 0
+    old_rev = store.meta.rev
+
+    with pytest.raises(ValueError):
+        store.delete_source(1)
+
+    assert 1 in store.meta.sources
+    assert store.meta.rev == old_rev
+    assert ps.load_pointer(folder).rev == old_rev
+
+
+def test_delete_source_refuses_when_there_are_unsaved_changes(built_project, tmp_path):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    sid = _import_unassigned_source(store, tmp_path)
+    store.load_source(1)
+    store.create_tree("unsaved", {(POOL_SOURCE, 1): np.array([0])})
+    old_rev = store.meta.rev
+
+    with pytest.raises(ValueError):
+        store.delete_source(sid)
+
+    assert sid in store.meta.sources
+    assert store.meta.rev == old_rev
+
+
+def test_delete_source_leaves_everything_unchanged_when_the_commit_fails(
+        built_project, tmp_path, monkeypatch):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    sid = _import_unassigned_source(store, tmp_path)
+    store.load_source(sid)
+    old_rev = store.meta.rev
+
+    def failing_commit(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ps, "commit_catalog", failing_commit)
+    with pytest.raises(OSError):
+        store.delete_source(sid)
+
+    assert sid in store.meta.sources
+    assert store.meta.rev == old_rev
+    assert store.is_source_loaded(sid)
+
+
+def test_deleted_source_name_can_be_imported_again(built_project, tmp_path):
+    """名前の重複検査は現在の目録しか見ないので、削除したソースと同名のLASを
+    再インポートでき、新しいsidが振られる（v3 §5.8）。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    sid = _import_unassigned_source(store, tmp_path)
+    store.delete_source(sid)
+
+    new_sid = _import_unassigned_source(store, tmp_path)
+    assert new_sid == sid + 1
+    assert ps.check_refs(folder, store.meta) == []
+
+
+# ──────────────────────────────────────
 # 表示トグルの高速化（docs/visibility_toggle_perf_plan.md §5.6）
 # ──────────────────────────────────────
 

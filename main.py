@@ -95,6 +95,8 @@ MistApp._compute_c2c_distances：　ロード済みAdvanceテーブルのC2C（�
 MistApp._on_source_visibility：　ソース表示/非表示の切り替え
 MistApp._on_start_polygon    ：　ポリゴン選択モード開始
 MistApp._on_hide_selected    ：　選択点を非表示にする（Hide）
+MistApp._confirm_selection_visible：　高さクリップ範囲外の選択点があればHide/Create Treeを止め、
+                          高さクリップの解除を勧める
 MistApp._on_invert_selection ：　選択範囲を反転する（Invert）
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
@@ -102,6 +104,7 @@ MistApp._on_source_color_changed：　ソースの色見本クリックによる
 MistApp._on_tree_color_changed  ：　個体の色見本クリックによる色変更
 MistApp._on_tree_renamed        ：　個体名の変更（同名は拒否）
 MistApp._on_tree_unassign_requested：　個体を未分類に戻す（docs/unassign_tree_plan.md）
+MistApp._on_source_delete_requested：　全点未分類のソースを削除する（v3 §5.8）
 MistApp._on_clip_undo        ：　クリップをUndo
 MistApp._on_clip_reset       ：　クリップを全表示にリセット
 MistApp._on_height_range_changed：　高さクリップを適用
@@ -131,7 +134,8 @@ MistApp.keyPressEvent：　Escでポリゴン/中心ピックをキャンセル
 
 [モジュール関数（クラス外）]
 _points_in_polygon：　Ray casting法によるポリゴン内判定
-main              ：　アプリ起動エントリポイント
+_count_selected_outside：　選択点のうち可視でない（高さクリップ範囲外の）点の数
+main             ：　アプリ起動エントリポイント
 """
 
 from __future__ import annotations
@@ -329,6 +333,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_highlighted.connect(self._on_tree_highlighted)
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_tree_unassign_requested.connect(self._on_tree_unassign_requested)
+        rp.sig_source_delete_requested.connect(self._on_source_delete_requested)
         rp.sig_all_visible.connect(self._on_all_visible)
         rp.sig_source_load_requested.connect(self._on_source_load_requested)
         rp.sig_tree_load_requested.connect(self._on_tree_load_requested)
@@ -1604,8 +1609,43 @@ class MistApp(QMainWindow):
     def _on_selection_cancelled(self):
         self.panel.reset_polygon_button()
 
+    def _confirm_selection_visible(self, action: str) -> bool:
+        """選択点が全部見えているか確かめる（Hide / Create Tree の前）。
+
+        高さクリップを変えても選択は残るので、範囲外（見えていない）選択点が
+        あり得る。あれば警告して止め、高さクリップの解除だけを勧める。解除しても
+        操作は実行しない——全体の選択を目で確かめてから押し直してもらうため。
+        """
+        n_out = _count_selected_outside(self._selected, self.store.view_state["visible_indices"])
+        if n_out == 0:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Selection outside height clip")
+        box.setText(
+            f"{n_out:,} pts of the selection are outside the height clip and not shown.\n"
+            f"Reset the height clip to review the whole selection before {action}."
+        )
+        btn_reset = box.addButton("Reset Height Clip", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(btn_reset)
+        box.exec_()
+        if box.clickedButton() is btn_reset:
+            self.panel.reset_height_clip()
+        return False
+
+    def _selection_status_suffix(self) -> str:
+        """高さクリップ変更時のステータスに添える選択の状況（選択が無ければ空）。"""
+        if not self._selected:
+            return ""
+        n_out = _count_selected_outside(self._selected, self.store.view_state["visible_indices"])
+        s = f" — Selected: {self._selection_count():,} pts"
+        return s + (f" ({n_out:,} outside the height clip)" if n_out else "")
+
     def _on_hide_selected(self):
         if not self._selected:
+            return
+        if not self._confirm_selection_visible("hiding"):
             return
         dlg = self._show_busy("Clipping...")
         self.store.clip_by_indices_exclude(self._selected_as_indices())
@@ -1616,11 +1656,13 @@ class MistApp(QMainWindow):
         self.panel.set_status(f"Hidden — {self._visible_point_count():,} pts left")
 
     def _on_invert_selection(self):
-        """選択範囲を反転する。selectable_indices（選択可能な点）を母集合とし、
+        """選択範囲を反転する。高さクリップを無視した選択可能な点を母集合とし、
         現在の選択を差し引いた残りを新しい選択にする。ロック点・非表示点・既選択点は
-        母集合に含まれないため自動的に反転対象外になる。"""
+        母集合に含まれないため自動的に反転対象外になる。
+
+        高さクリップは一時的な表示窓なので、窓の外の点も反転の対象にする。"""
         dlg = self._show_busy("Working...")
-        candidates = self.store.view_state["selectable_indices"]
+        candidates = self.store.selectable_indices_ignoring_height()
         new_sel = {}
         for key, sel_idx in candidates.items():
             m = np.zeros(self.store.pool_len(key), dtype=bool)
@@ -1644,6 +1686,8 @@ class MistApp(QMainWindow):
         奪われた側の個体もTreeStore側でdirty_treesに入るため、保存時に書き直される。
         """
         if not self._selected:
+            return
+        if not self._confirm_selection_visible("creating a tree"):
             return
         default_name = f"tree_{self.store.meta.next_tree_id:03d}"
         name, ok = QInputDialog.getText(self, "Create Tree", "Tree name:", text=default_name)
@@ -1799,25 +1843,76 @@ class MistApp(QMainWindow):
                if hidden else "")
         )
 
+    def _on_source_delete_requested(self, source_id: int):
+        """ソース行の右クリック「Delete Source」から呼ばれる（v3 §5.8）。
+
+        削除できるのは全点が未分類のソースだけ。判定は目録の`n_assigned`で行うので、
+        ロードしていないソースでもその場で答えられる。条件を満たさなければ理由を
+        案内して何もしない（TreeStore.delete_source も同じ条件で ValueError を出す）。
+        """
+        entry = self.store.meta.sources.get(source_id)
+        if entry is None:
+            return
+        name = entry.name
+        if entry.n_assigned > 0:
+            QMessageBox.information(
+                self, "Delete Source",
+                f"{name} cannot be deleted: {entry.n_assigned:,} pts are assigned to trees.\n"
+                "Only sources whose points are all unassigned can be deleted.",
+            )
+            return
+        if self.store.has_unsaved_changes():
+            QMessageBox.information(
+                self, "Delete Source",
+                "There are unsaved changes. Save before deleting a source.",
+            )
+            return
+
+        answer = QMessageBox.question(
+            self, "Delete Source",
+            f"Delete {name} ({entry.n_points:,} pts) from the project?\n"
+            "Its imported data will be removed. This can only be undone until the next save.",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        dlg = self._show_busy("Deleting source...")
+        try:
+            self.store.delete_source(source_id)
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "Error", str(e))
+            return
+        dlg.close()
+
+        if self._highlighted_source_id == source_id:
+            self._highlighted_source_id = None  # 消えたソースをハイライト対象にしたままにしない
+        self._after_load_change(was_empty=False)
+        self.panel.set_status(
+            f"Deleted source {name} (revision {self.store.meta.rev})"
+            + self._orphan_raw_note()
+        )
+
     def _on_height_range_changed(self, z_min: float, z_max: float):
+        """高さクリップを適用する。選択は消さない（範囲外の選択点は見えないまま残る。
+        Hide / Create Tree の前に `_confirm_selection_visible` が検査する）。"""
         self.store.set_height_range((z_min, z_max))
-        self._selected = {}
         self._height_edit_range = None  # 通常、toggled(False)経由で既にNoneだが順序に依存させない
-        self.panel.set_hide_button_enabled(False)
         self.scene.hide_height_clip_preview()
         self._redraw()
         n = self._visible_point_count()
-        self.panel.set_status(f"Height clip applied: Z={z_min:.2f}–{z_max:.2f} ({n:,} pts)")
+        self.panel.set_status(f"Height clip applied: Z={z_min:.2f}–{z_max:.2f} ({n:,} pts)"
+                              + self._selection_status_suffix())
 
     def _on_height_range_reset(self):
+        """高さクリップを解除する。選択は消さない（_on_height_range_changedと同じ）。"""
         self.store.set_height_range(None)
-        self._selected = {}
         self._height_edit_range = None  # 通常、toggled(False)経由で既にNoneだが順序に依存させない
-        self.panel.set_hide_button_enabled(False)
         self.scene.hide_height_clip_preview()
         self._redraw()
         n = self._visible_point_count()
-        self.panel.set_status(f"Height clip cleared: {n:,} pts")
+        self.panel.set_status(f"Height clip cleared: {n:,} pts" + self._selection_status_suffix())
 
     def _on_height_edit_toggled(self, active: bool):
         """Height Clip の Edit モード開始/終了（docs/height_clip_edit_plan.md §3.2）。
@@ -2187,6 +2282,19 @@ def _select_in_polygon(src_xyz: np.ndarray, indices: np.ndarray,
             sub[cand] = _points_in_polygon(xy[cand], polygon)
             inside[s:s + len(idx)] = sub
     return inside
+
+
+def _count_selected_outside(selected: dict, visible: dict) -> int:
+    """選択点のうち `visible`（プールキー -> 可視行の配列）に含まれない点の数。
+
+    高さクリップの範囲外に残った選択点を数えるのに使う。
+    """
+    n = 0
+    for key, mask in selected.items():
+        idx = visible.get(key)
+        n_in = 0 if idx is None else int(np.count_nonzero(mask[idx]))
+        n += int(np.count_nonzero(mask)) - n_in
+    return n
 
 
 def main():

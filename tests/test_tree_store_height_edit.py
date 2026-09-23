@@ -162,3 +162,40 @@ def test_pool_z_bounds_cache_hits_pool_xyz_bounds(built_project):
 
     second = store.visible_pool_z_bounds()[key]
     assert second == first
+
+
+# ──────────────────────────────────────
+# selectable_indices_ignoring_height
+# ──────────────────────────────────────
+
+
+def test_selectable_ignoring_height_unaffected_by_height_range(built_project):
+    """height_range を適用しても結果は変わらない（Invert の母集合は窓の外も含む）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    key = (POOL_SOURCE, 1)
+
+    before = store.selectable_indices_ignoring_height()[key].copy()
+
+    xyz = store.pool_xyz(key)
+    z_mid = float(np.median(xyz[:, 2]))
+    store.set_height_range((float(xyz[:, 2].min()), z_mid))
+    assert len(store.view_state["selectable_indices"][key]) < len(before)
+
+    after = store.selectable_indices_ignoring_height()[key]
+    assert np.array_equal(after, before)
+
+
+def test_selectable_ignoring_height_excludes_locked_pool(built_project):
+    """ロック中のプールは候補から落ちる（selectable_indices と同じ）。"""
+    store = TreeStore.open(built_project.folder)
+    store.load_source(1)
+    store.load_tree(1)
+    key_src, key_tree = (POOL_SOURCE, 1), (POOL_TREE, 1)
+
+    store.set_tree_locked(1, True)
+    result = store.selectable_indices_ignoring_height()
+    assert key_src in result
+    assert key_tree not in result
+    # 描画用の visible_indices_ignoring_height にはロック中のプールも残る
+    assert key_tree in store.visible_indices_ignoring_height()

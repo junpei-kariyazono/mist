@@ -66,7 +66,8 @@ check_refs              ：　目録が参照するファイルが実在する�
 
 [ゴミ回収（§5.4）]
 collect_garbage         ：　rev/prev_revの2世代から参照されないrevs/*.json・data/配下の版を削除する。
-                          raw/の孤児は削除せず、報告のみ（戻り値のsid一覧）。削除の失敗は無視する
+                          raw/の孤児は削除済みソース（sid < next_source_id、§5.8）だけ削除し、
+                          中断したインポートの残骸は報告のみ（戻り値のsid一覧）。削除の失敗は無視する
 """
 
 from __future__ import annotations
@@ -743,9 +744,11 @@ def collect_garbage(folder: str | Path, cat: Catalog, prev_cat: Optional[Catalog
     """`cat`（現在の世代）と`prev_cat`（1つ前、無ければNone）から参照されない
     `revs/*.json`・`data/`配下の版を削除する（§5.4）。
 
-    `raw/`の孤児（どちらの目録にも現れないsource_id）だけは自動削除しない
-    （元LASからの再インポートが必要な、唯一失うと復旧できないデータのため）。
-    削除せずに、そのsource_idの一覧を返す（報告のみ）。
+    `raw/`の孤児（どちらの目録にも現れないsource_id）は、`sid < cat.next_source_id`
+    なら一度コミットされた後に削除されたソース（§5.8）なので削除する。
+    `sid >= next_source_id`は中断したインポートの残骸で、元LASからの再インポートが
+    必要な唯一失うと復旧できないデータのため自動削除しない。削除せずに、その
+    source_idの一覧を返す（報告のみ）。
 
     削除の失敗はすべて無視する。呼び出し側から見て、この関数は例外を送出しない。
     """
@@ -814,7 +817,8 @@ def collect_garbage(folder: str | Path, cat: Catalog, prev_cat: Optional[Catalog
                 if ver_dir.is_dir() and ver_dir.name not in keep:
                     _rmtree_ignore_errors(ver_dir)
 
-    # raw/sources/<sid>/ の孤児は削除せず、報告のみ
+    # raw/sources/<sid>/ ： 削除済みソース（sid < next_source_id）だけ削除し、
+    # 中断したインポートの残骸（sid >= next_source_id）は報告のみ（§5.4, §5.8）
     orphan_raw_source_ids: list[int] = []
     raw_sources_dir = _raw_sources_dir(folder)
     if raw_sources_dir.is_dir():
@@ -825,7 +829,11 @@ def collect_garbage(folder: str | Path, cat: Catalog, prev_cat: Optional[Catalog
                 sid = int(sid_dir.name)
             except ValueError:
                 continue
-            if sid not in referenced_source_ids:
+            if sid in referenced_source_ids:
+                continue
+            if sid < cat.next_source_id:
+                _rmtree_ignore_errors(sid_dir)
+            else:
                 orphan_raw_source_ids.append(sid)
 
     return sorted(orphan_raw_source_ids)

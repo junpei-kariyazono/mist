@@ -87,6 +87,8 @@ TreeStore.visible_xy_bounds：　visible_xyz_boundsのXYだけを返す薄いラ
 TreeStore.visible_indices_ignoring_height：　height_rangeを無視したvisible_indices（Height Clip
                           のEdit中、範囲外を暗く描くための読み取り専用API。view_stateは変更しない、
                           docs/height_clip_bottom_bar_plan.md §4.3）
+TreeStore.selectable_indices_ignoring_height：　height_rangeを無視したselectable_indices（Invertの
+                          母集合）
 TreeStore.visible_pool_z_bounds：　visible_indices_ignoring_heightと同じプールの実測Z範囲。
                           Edit中の全内/全外の短絡判定に使う読み取り専用API。view_stateは変更しない、
                           _pool_xyz_boundsの_xyz_cacheに相乗りする（docs/height_clip_edit_polish_plan.md §4.4）
@@ -116,6 +118,7 @@ TreeStore.undo_clip / reset_clip
 TreeStore.create_tree  ：　選択点を両プールから抜き取り、新しい個体プールへ移す
 TreeStore.rename_tree  ：　meta上の個体名を変更する（npyには触れない、§7.5）
 TreeStore.unassign_tree：　個体を削除し全点を由来ソースの未分類点へ戻す（docs/unassign_tree_plan.md, v3 §5.7）
+TreeStore.delete_source：　全点が未分類のソースを目録から取り除く（v3 §5.8）
 TreeStore.set_source_color / set_tree_color
 
 [保存（v3 §5）]
@@ -603,6 +606,17 @@ class TreeStore:
             if len(idx):
                 out[key] = idx
         return out
+
+    def selectable_indices_ignoring_height(self) -> dict[PoolKey, np.ndarray]:
+        """height_range を無視した selectable_indices（Invert の母集合）。
+
+        visible_indices_ignoring_height() からロック中のプールを除いたもの。
+        view_state は一切変更しない。
+        """
+        locked = {POOL_SOURCE: self.view_state["source_locked"],
+                  POOL_TREE: self.view_state["tree_locked"]}
+        return {key: idx for key, idx in self.visible_indices_ignoring_height().items()
+                if not locked[key[0]].get(key[1], False)}
 
     def visible_pool_z_bounds(self) -> dict[PoolKey, tuple[float, float]]:
         """visible_indices_ignoring_height() と同じプールについて、実測Z範囲 (z_min, z_max) を返す。
@@ -1238,6 +1252,47 @@ class TreeStore:
         prev_cat = self._commit_generation(ps.new_rev_id(self.meta.rev))
         self._collect_garbage(prev_cat)
         return True
+
+    def delete_source(self, source_id: int):
+        """全点が未分類のソースを目録から取り除く（v3 §5.8）。
+
+        個体から1点も参照されていないソースに限るので、個体・assignmentの整合性
+        （不変条件4〜6）に影響しない。未保存の変更があると`n_assigned`がまだ保存値
+        ではなく判定が信用できないため、`import_las_files`と同じく拒否する。
+
+        削除は常に**その場で**目録だけの世代を作って確定させる。`self.meta`には
+        コミットが成功するまで触れず、ソースを抜いた`sources`を`_commit_generation`へ
+        渡すので、`prev_cat`（=コミット前の`self.meta`）はそのソースを参照したまま残る。
+        したがって`unassign_tree`のような退避は要らず、ゴミ回収は`data/sources/<sid>/`
+        と`raw/sources/<sid>/`を1世代のあいだ残す（戻せるのは1世代だけ）。
+        失敗した場合はディスクもメモリも呼び出し前のまま。
+
+        source_id は欠番のまま残す（next_source_id を戻さない、`unassign_tree`と同じ理由）。
+        ロード中なら、コミットの後でアンロードする。
+
+        Raises
+        ------
+        ValueError : 目録に無い / 未保存の変更がある / 分類済みの点がある
+        """
+        self._require_folder()
+        entry = self.meta.sources.get(source_id)
+        if entry is None:
+            raise ValueError(f"Source {source_id} is not in the catalog")
+        if self.has_unsaved_changes():
+            raise ValueError("There are unsaved changes. Save before deleting a source.")
+        if entry.n_assigned > 0 or any(
+                t.sources.get(source_id, 0) > 0 for t in self.meta.trees.values()):
+            raise ValueError(
+                f"Source {entry.name} has {entry.n_assigned:,} point(s) assigned to trees."
+            )
+
+        sources = {sid: s for sid, s in self.meta.sources.items() if sid != source_id}
+        prev_cat = self._commit_generation(ps.new_rev_id(self.meta.rev), sources=sources)
+
+        # 未分類プールは pending が無いので破棄して失うものは無い
+        self.unload_source(source_id)
+        self.source_colors.pop(source_id, None)
+        self._collect_garbage(prev_cat)
 
     def rename_tree(self, tree_id: int, new_name: str) -> bool:
         """個体名を変更する。npyには一切触れない（v3 §5.6）。
