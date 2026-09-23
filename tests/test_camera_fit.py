@@ -5,9 +5,39 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from ui.camera_fit import VIEW_PRESETS, camera_basis, fit_camera
+from ui.camera_fit import VIEW_PRESETS, camera_basis, compass_axes, fit_camera
 
 FOV = 45.0
+
+
+def _axes_by_name(azimuth, elevation):
+    return {name: (sx, sy, depth) for name, sx, sy, depth in compass_axes(azimuth, elevation)}
+
+
+def test_compass_axes_top_view():
+    """Top: X→画面右、Y→画面上（Qtのyは下が+なのでsy=-1）、Zは手前向き。"""
+    axes = _axes_by_name(*VIEW_PRESETS["top"])
+    assert np.allclose(axes["x"], (1.0, 0.0, 0.0), atol=1e-9)
+    assert np.allclose(axes["y"], (0.0, -1.0, 0.0), atol=1e-9)
+    assert np.allclose(axes["z"], (0.0, 0.0, -1.0), atol=1e-9)
+
+
+def test_compass_axes_front_view():
+    """Front: X→画面右、Z→画面上、Yは画面奥。"""
+    axes = _axes_by_name(*VIEW_PRESETS["front"])
+    assert np.allclose(axes["x"], (1.0, 0.0, 0.0), atol=1e-9)
+    assert np.allclose(axes["z"], (0.0, -1.0, 0.0), atol=1e-9)
+    assert np.allclose(axes["y"], (0.0, 0.0, 1.0), atol=1e-9)
+
+
+@pytest.mark.parametrize("azimuth, elevation", [(45.0, 30.0), (-120.0, 10.0), (200.0, -60.0)])
+def test_compass_axes_unit_length_and_back_to_front(azimuth, elevation):
+    axes = compass_axes(azimuth, elevation)
+    assert [a[0] for a in sorted(axes)] == ["x", "y", "z"]
+    for _, sx, sy, depth in axes:
+        assert np.isclose(sx * sx + sy * sy + depth * depth, 1.0)
+    depths = [a[3] for a in axes]
+    assert depths == sorted(depths, reverse=True)
 
 
 def test_camera_basis_is_orthonormal():

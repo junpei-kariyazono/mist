@@ -18,6 +18,7 @@ from core.format_utils import (
     height_slider_bounds,
     nearest_handle,
     overlay_bottom_rect,
+    overlay_corner_rect,
     slider_value_at,
     slider_x_at,
     square_xy_extent,
@@ -266,6 +267,22 @@ def test_overlay_bottom_rect_clamps_to_min_width():
 def test_overlay_bottom_rect_clamps_to_max_width():
     x, y, w, h = overlay_bottom_rect(4000, 800, 40, min_w=360, max_w=880)
     assert w == 880
+
+
+# ──────────────────────────────────────
+# overlay_corner_rect
+# ──────────────────────────────────────
+
+def test_overlay_corner_rect_sits_in_bottom_right():
+    x, y, w, h = overlay_corner_rect(1000, 800, 90, margin=16)
+    assert (x, y, w, h) == (1000 - 90 - 16, 800 - 90 - 16, 90, 90)
+
+
+def test_overlay_corner_rect_clear_of_bottom_bar():
+    """ホスト幅600pxでも中央下バー（最小幅360）と横に重ならない。"""
+    bx, _, bw, _ = overlay_bottom_rect(600, 800, 40)
+    cx, _, _, _ = overlay_corner_rect(600, 800, 90)
+    assert bx + bw <= cx
 
 
 # ──────────────────────────────────────

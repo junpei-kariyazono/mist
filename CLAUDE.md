@@ -24,7 +24,8 @@ cut with screen-space polygons, and saved as individuals (auto-save).
 - `ui/right_panel.py` — `RightPanel`: Project / Loaded groups, context menus
 - `ui/project_tree.py`, `ui/loaded_tree.py` — the two panel tree views
 - `ui/scene.py` — `PointCloudScene`: layers + LOD, pick modes, projection
-- `ui/camera_fit.py` — view preset / Zoom to Fit math
+- `ui/camera_fit.py` — view preset / Zoom to Fit / axis compass math
+- `ui/axis_compass.py` — `AxisCompass`: XYZ axis overlay at the 3D view's bottom-right
 - `ui/widgets.py` — shared widgets, icon loaders
 - `ui/*_dialog.py`, `ui/select_pane.py` — modal dialogs
 

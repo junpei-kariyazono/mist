@@ -21,6 +21,7 @@ nearest_handle      ：　クリック位置に近い方のハンドル("lo"/"hi
 clamp_handles       ：　(lo_val, hi_val)を bounds 内かつ lo<=hi に整える（範囲外・逆転を直す）
 dim_color           ：　Height ClipのEdit中、帯の外の点を描く「元の色を背景へ寄せた暗い色」
 overlay_bottom_rect ：　3Dビュー中央下オーバーレイの(x, y, w, h)を決める
+overlay_corner_rect ：　3Dビュー右下オーバーレイ（XYZコンパス）の(x, y, w, h)を決める
 format_height_range ：　左パネルの有効範囲ラベルの文言 "Range: 12.30 – 18.40" / "Range: off"
 """
 
@@ -185,6 +186,19 @@ def overlay_bottom_rect(
     h = hint_h
     y = host_h - h - margin
     return int(round(x)), int(round(y)), int(round(w)), int(round(h))
+
+
+def overlay_corner_rect(
+    host_w: float, host_h: float, size: float, margin: float = 16,
+) -> tuple[int, int, int, int]:
+    """3Dビュー右下に浮かべる正方形オーバーレイ（XYZコンパス）の (x, y, w, h) を決める。
+
+    右端・下端から margin だけ内側に置く。中央下のバー（overlay_bottom_rect）とは
+    ホスト幅がおよそ550px以上なら重ならない。
+    """
+    x = host_w - size - margin
+    y = host_h - size - margin
+    return int(round(x)), int(round(y)), int(round(size)), int(round(size))
 
 
 def format_height_range(applied: tuple[float, float] | None) -> str:

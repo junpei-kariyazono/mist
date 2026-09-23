@@ -100,6 +100,10 @@ PointCloudScene.cancel_polygon_selection：　ポリゴン選択をキャンセ�
 PointCloudScene.show_pick_label ：　カーソル位置付近に所属ラベル（source/tree）をQtオーバーレイ表示
 PointCloudScene.hide_pick_label ：　所属ラベルを非表示
 
+[右下XYZコンパス（ui/axis_compass.py、canvas.native上のQtオーバーレイ）]
+PointCloudScene._sync_axis_compass：　毎フレームのdrawでカメラのazimuth/elevationをコンパスへ渡す
+                                    （向きが変わったときだけコンパスが描き直す）
+
 [内部メソッド（_prefix、vispy canvas.eventsに接続されたイベントハンドラ）]
 PointCloudScene._on_mouse_press       ：　マウス押下イベント（頂点追加/確定/中心ピック/回転開始）
 PointCloudScene._on_mouse_release     ：　マウス解放イベント（中心マーカー非表示）
@@ -137,8 +141,11 @@ from vispy.scene import SceneCanvas
 from vispy.scene.visuals import Markers, Line, Plane
 from vispy.visuals.transforms import STTransform
 
+from ui.axis_compass import AxisCompass
 from ui.camera_fit import VIEW_PRESETS, fit_camera
-from core.format_utils import square_xy_extent, overlay_bottom_rect, SCENE_BG_RGB
+from core.format_utils import (
+    square_xy_extent, overlay_bottom_rect, overlay_corner_rect, SCENE_BG_RGB,
+)
 
 
 SOURCE_COLOR   = [1.0, 1.0, 1.0]
@@ -191,20 +198,22 @@ class ProjectionMismatchError(RuntimeError):
     """
 
 
-class _BottomOverlayPlacer(QObject):
-    """ホストのリサイズに合わせて、子ウィジェットを中央下へ置き直す
-    （docs/height_clip_bottom_bar_plan.md §5.4）。
+class _OverlayPlacer(QObject):
+    """ホストのリサイズに合わせて、子ウィジェットを`rect_fn`の位置へ置き直す
+    （下部バー: docs/height_clip_bottom_bar_plan.md §5.4、右下のXYZコンパス）。
 
     `_pick_label`（§2.5）と同じく`canvas.native`へQtの子ウィジェットを重ねる方法だが、
-    あちらはカーソル位置に置くだけでリサイズ追従が無い。バーは中央下に固定したいので、
+    あちらはカーソル位置に置くだけでリサイズ追従が無い。バーやコンパスは位置を固定したいので、
     ホストの`Resize`/`Show`イベントを`eventFilter`で拾って置き直す。
+    `rect_fn(host_w, host_h, widget)`は(x, y, w, h)を返す。
     """
 
-    def __init__(self, host: QWidget, widget: QWidget, margin: int = 16):
+    def __init__(self, host: QWidget, widget: QWidget,
+                 rect_fn: Callable[[int, int, QWidget], tuple[int, int, int, int]]):
         super().__init__(host)
         self._host = host
         self._widget = widget
-        self._margin = margin
+        self._rect_fn = rect_fn
         host.installEventFilter(self)
 
     def eventFilter(self, obj, event):
@@ -213,9 +222,7 @@ class _BottomOverlayPlacer(QObject):
         return False
 
     def place(self):
-        x, y, w, h = overlay_bottom_rect(
-            self._host.width(), self._host.height(),
-            self._widget.sizeHint().height(), self._margin)
+        x, y, w, h = self._rect_fn(self._host.width(), self._host.height(), self._widget)
         self._widget.setGeometry(x, y, w, h)
         self._widget.raise_()
 
@@ -285,6 +292,13 @@ class PointCloudScene:
         self._pick_label.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._pick_label.setVisible(False)
 
+        # 右下のXYZコンパス: 同じくcanvas上のQtオーバーレイ。軸の色は回転中心ギズモと揃える。
+        # 向きは毎フレームのdrawで_sync_axis_compassが渡す（回転・プリセット・アニメに1箇所で追従）
+        self._axis_compass = AxisCompass(self.canvas.native, AXIS_COLORS)
+        self._axis_compass_placer = _OverlayPlacer(
+            self.canvas.native, self._axis_compass,
+            lambda host_w, host_h, w: overlay_corner_rect(host_w, host_h, w.width()))
+
         self._center_marker = Markers(parent=self.view.scene)
         self._center_marker.update_gl_state(depth_mask=True)  # 板のdepth_mask=Falseを戻す（§4.2）
         self._center_marker.visible = False
@@ -313,6 +327,7 @@ class PointCloudScene:
         # docs/height_clip_depth_mask_clear_plan.md §3.1）。position='first'は
         # SceneCanvas.on_draw（＝_draw_sceneのclear）より前に入るための指定（§2.3）
         self.canvas.events.draw.connect(self._restore_depth_mask, position='first')
+        self.canvas.events.draw.connect(self._sync_axis_compass)
         self.canvas.events.mouse_press.connect(self._on_mouse_press)
         self.canvas.events.mouse_release.connect(self._on_mouse_release)
         self.canvas.events.mouse_move.connect(self._on_mouse_move)
@@ -526,6 +541,10 @@ class PointCloudScene:
         """
         self.canvas.context.set_state(depth_mask=True)
 
+    def _sync_axis_compass(self, event=None):
+        """右下のXYZコンパスをカメラの向きに合わせる（毎フレーム。向きが変わった時だけ描き直す）。"""
+        self._axis_compass.set_orientation(self.view.camera.azimuth, self.view.camera.elevation)
+
     def remove_layer(self, layer_id: str):
         self._active_layers.discard(layer_id)
         self._pending.pop(layer_id, None)
@@ -617,11 +636,14 @@ class PointCloudScene:
     def attach_bottom_overlay(self, widget: QWidget, margin: int = 16):
         """バーを`canvas.native`の子にし、以後リサイズに追従して中央下へ置き直す。
 
-        参照は`_BottomOverlayPlacer`のQObjectをインスタンスへ保持する
+        参照は`_OverlayPlacer`のQObjectをインスタンスへ保持する
         （手放すとeventFilterが外れて追従しなくなる）。main.pyから一度だけ呼ぶこと。
         """
         widget.setParent(self.canvas.native)
-        self._bottom_overlay_placer = _BottomOverlayPlacer(self.canvas.native, widget, margin)
+        self._bottom_overlay_placer = _OverlayPlacer(
+            self.canvas.native, widget,
+            lambda host_w, host_h, w: overlay_bottom_rect(
+                host_w, host_h, w.sizeHint().height(), margin))
 
     def place_bottom_overlay(self):
         """バーを現在のホストサイズに合わせて置き直す（バーをshow()した直後に呼ぶ）。"""
