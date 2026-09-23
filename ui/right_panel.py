@@ -427,7 +427,7 @@ class RightPanel(QWidget):
         """
         menu = QMenu(self)
         act_load = menu.addAction("Unload" if loaded else "Load")
-        act_adjacent = menu.addAction("Load Neighbors...")
+        act_adjacent = menu.addAction("Load Neighbors")
         act_rename = None
         if on_rename is not None:
             menu.addSeparator()
