@@ -6,7 +6,7 @@ left_panel.py
 - Camera: Set Pivot
 - Selection & Clip: polygon selection, clip in/out, create tree, clear selection, undo, reset
 - Height Clip: 見出し / 現在の有効範囲ラベル / Edit / Reset の4つだけ（docs/height_clip_bottom_bar_plan.md
-  §3.1）。スライダーとApplyは3Dビュー中央下のHeightClipBar（ui/height_clip_bar.py）へ移った
+  §3.1）。見出し行の右端に適用中かどうか（緑● Active / 灰● Inactive）を出す。スライダーとApplyは3Dビュー中央下のHeightClipBar（ui/height_clip_bar.py）へ移った
 
 ソースファイル一覧・個体一覧・個体出力は ui/right_panel.py の RightPanel に分離されている。
 
@@ -19,6 +19,7 @@ LeftPanel._make_view_group  ：　ビュー操作（プリセット・Fit・回�
 LeftPanel._make_view_preset_grid：　ビュープリセット7個+Fitボタンを2行×4列で並べる（§5.4）
 _view_icon（モジュール関数）：　assets/view-<name>.svg をUI色で塗ったQIconを返す（ビュープリセット用の自作アイコン）
 LeftPanel._make_height_clip_group：　高さクリップの常設パネル（見出し/Rangeラベル/Edit/Reset）を作成。
+                          見出し行右端に● Active/Inactive（_apply_height_edit_stateで更新）。
                           スライダー本体（HeightClipBar）はここでは作るだけでレイアウトには入れない
                           （main.pyがscene.attach_bottom_overlayで3Dビュー側へ載せる、
                           docs/height_clip_bottom_bar_plan.md §5.3）
@@ -406,11 +407,17 @@ class LeftPanel(QWidget):
 
     _HEIGHT_EDIT_QSS_OFF = "QPushButton { background-color: #1e3a4d; font-size: 8pt; }" + _DISABLED_QSS
     _HEIGHT_EDIT_QSS_ON  = "QPushButton { background-color: #4d1e1e; font-size: 8pt; }" + _DISABLED_QSS
+    # 見出し行右端の適用状態表示（緑● Active / 灰● Inactive）
+    _HEIGHT_DOT_QSS_ACTIVE     = "color: #4caf50; font-size: 9pt;"
+    _HEIGHT_DOT_QSS_INACTIVE   = "color: #666; font-size: 9pt;"
+    _HEIGHT_STATE_QSS_ACTIVE   = "color: #ddd; font-size: 8pt;"
+    _HEIGHT_STATE_QSS_INACTIVE = "color: #888; font-size: 8pt;"
 
     def _make_height_clip_group(self) -> QWidget:
         """常設パネルは見出し/Rangeラベル/Edit/Resetの4つだけ（§3.1）。
 
-        Edit と Reset は Range ラベルの下に横並び・等幅で置く（見出し行には何も置かない）。
+        Edit と Reset は Range ラベルの下に横並び・等幅で置く。見出し行の右端には
+        適用中かどうか（`_applied_range is not None`）を緑●Active / 灰●Inactive で出す。
         スライダーとApplyは`HeightClipBar`（`self._bar`）へ移ったが、ここでは作るだけで
         このレイアウトには入れない（`setVisible(False)`）。`main.py`の`_setup_ui`が
         `scene.attach_bottom_overlay(panel.height_clip_bar)`で3Dビュー側へ載せる。
@@ -425,9 +432,18 @@ class LeftPanel(QWidget):
         self._applied_range: tuple[float, float] | None = None
         self._z_bounds = (0.0, 0.0)
 
+        # 見出し行：左に "Height Clip"、右端に適用中かどうか（● Active / ● Inactive）
+        header = QHBoxLayout()
+        header.setSpacing(4)
         lbl = QLabel("Height Clip")
         lbl.setStyleSheet("font-weight: bold; color: #aaa; font-size: 8pt;")
-        layout.addWidget(lbl)
+        header.addWidget(lbl)
+        header.addStretch()
+        self._lbl_height_dot = QLabel("●")
+        header.addWidget(self._lbl_height_dot)
+        self._lbl_height_active = QLabel()
+        header.addWidget(self._lbl_height_active)
+        layout.addLayout(header)
 
         self._lbl_height_range = QLabel(format_height_range(None))
         self._lbl_height_range.setStyleSheet("color: #aaa; font-size: 8pt;")
@@ -484,6 +500,12 @@ class LeftPanel(QWidget):
             self._HEIGHT_EDIT_QSS_ON if on else self._HEIGHT_EDIT_QSS_OFF)
         self._btn_height_reset.setEnabled(self._applied_range is not None)
         self._lbl_height_range.setText(format_height_range(self._applied_range))
+        active = self._applied_range is not None
+        self._lbl_height_dot.setStyleSheet(
+            self._HEIGHT_DOT_QSS_ACTIVE if active else self._HEIGHT_DOT_QSS_INACTIVE)
+        self._lbl_height_active.setText("Active" if active else "Inactive")
+        self._lbl_height_active.setStyleSheet(
+            self._HEIGHT_STATE_QSS_ACTIVE if active else self._HEIGHT_STATE_QSS_INACTIVE)
 
     def _on_height_edit_clicked(self):
         if self._height_edit:
