@@ -4,7 +4,7 @@ right_panel.py
 右サイドパネル（2グループ構成。「プロジェクト」「ロード済み」とも
 共通ヘッダー＋Source/Treeの2フォルダ構造）。
 
-┌─ ▾ プロジェクト ─ [⇅][Advance] ┐ project.json のキャッシュだけで描画する。
+┌─ ▾ 📁 プロジェクト [⇅][Advance] ┐ project.json のキャッシュだけで描画する。
 │      Name           Prog.   │   本体は `ui/project_tree.py` の `ProjectTreeView`
 │ ─────────────────────────── │   （QTreeView＋QStandardItemModel、2202行で7ms）。
 │ ■ ▾ Source              57  │   未ロードでも値が出る（既定はProg.＝未分類%。
@@ -15,7 +15,7 @@ right_panel.py
 │      ○ tree_002             │   中身だけ折り畳める
 │                              │   （グループ見出しの折り畳みとは別物）。
 │                              │
-├─ ▾ ロード済み ── [⇅][Advance] ┤   いまメモリにあるプールだけを表示する。
+├─ ▾ 💻 ロード済み [⇅][Advance] ┤   いまメモリにあるプールだけを表示する。
 │ 🔒 👁 ■  Name        Prog.  │   本体は `ui/loaded_tree.py` の `LoadedTreeView`
 │ ──────────────────────────  │   （QTreeView＋QStandardItemModel、5列＝
 │ ■ ▾ Source               3  │   lock/eye/色見本/Name/値、行ウィジェット＋
@@ -42,6 +42,13 @@ QScrollAreaは無い）。各グループの見出し（`▾`/`▸`）はクリ�
 （`_setup_ui`末尾の`addStretch()`が担う。QSplitterは子のmaximumHeightを自身の
 実効maximumHeightにも伝播するため、`outer`自体が見出し2本ぶんまで縮み、吸収先が無いと
 Qtのボックスレイアウトが中央に配置してしまう）。
+見た目: グループの見出しは帯（背景色）を持たず、青い ▾ と絵文字とタイトル文字だけ
+（絵文字の📁/💻はマニュアルの図 `docs/manual/images/workflow-session.png` の
+Project/Session に合わせたもの）。表
+（`ProjectTreeView`/`LoadedTreeView`）は1pxの`#444`枠で囲み、グループの外側に
+`_GROUP_MARGINS`（左右8px）の余白を取る。パネル全体は1枚の角丸カード（`#rightPanelCard`、背景#252526・
+枠#3c3c3c、`_CARD_QSS`）で囲み、3Dビューと分ける。2グループの間はQSplitterのつまみに1pxの
+区切り線を描く（`_setup_ui`）。
 
 点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Importの下）にある。
 
@@ -182,7 +189,7 @@ from __future__ import annotations
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QSplitter, QMenu, QPushButton, QActionGroup, QWIDGETSIZE_MAX,
+    QSplitter, QMenu, QPushButton, QFrame, QActionGroup, QWIDGETSIZE_MAX,
 )
 from PyQt5.QtCore import Qt, QSize, pyqtSignal
 from PyQt5.QtGui import QColor
@@ -222,26 +229,55 @@ def _section_label(text: str, icon_filename: str | None = None,
     return container
 
 
+# グループ（見出し＋表）の外側の余白 (left, top, right, bottom)。左右8pxで表をパネル端から
+# 離し、下8pxで2グループの間を空ける。折り畳み時の高さ（`_set_group_expanded`）にも足す
+_GROUP_MARGINS = (8, 4, 8, 8)
+_GROUP_SPACING = 4      # 見出しと表の間
+
+# パネル全体のカード（`_setup_ui`）の外側の余白。左は3Dビューとのスプリッター側なので狭め
+_PANEL_MARGINS = (4, 8, 8, 8)
+# カードの背景・枠。main.pyの全体QSS `QWidget { background-color: #1e1e1e; }` により
+# 素のQWidget・見出し・QLabelは自分で#1e1e1eを塗ってしまうので、それらだけobjectName／
+# クラスで指して透明にする。セレクタ無しの全体指定は書かない ― QPushButton・
+# スクロールバー・ツリーのビューポートまで巻き込み、main.pyのボタンのhover等を
+# 上書きしてしまうため。表は自前の_QSSで#1e1e1eのままなので、一段暗いカードに見える
+_CARD_QSS = """
+#rightPanelCard { background-color: #252526; border: 1px solid #3c3c3c; border-radius: 6px; }
+#rightPanelCard QSplitter, #rightPanelCard QLabel,
+#rightPanelCard QWidget#rpGroup, #rightPanelCard QWidget#rpGroupBody,
+#rightPanelCard QWidget#rpGroupHeader, #rightPanelCard QWidget#rpButtonRow
+    { background: transparent; }
+"""
+
+
 class _GroupHeader(_ClickableRow):
-    """グループ見出し（「プロジェクト」「ロード済み」）。セクション見出しより一段強調する。
+    """グループ見出し（「プロジェクト」「ロード済み」）。背景の帯は持たず、青い太字の
+    タイトル文字だけでセクション見出しより一段強調する。左右の余白は0で、グループの
+    コンテナ側の余白（`_GROUP_MARGINS`）により▾と右端のボタンが表の枠とそろう。
     左端の三角は展開状態を表し、見出しのどこをクリックしても `clicked` が飛ぶ。
     `right_widgets` を渡すと右端に**左から順に**並べる。ボタンは押されてもpressを消費する
     ため見出しの折り畳みは誤爆しないが、**ボタンどうしの隙間（4px）は見出しの背景として
     振る舞う**。"""
 
     def __init__(self, text: str, expanded: bool = True,
-                 right_widgets: list[QWidget] | None = None):
+                 right_widgets: list[QWidget] | None = None, icon: str | None = None):
         super().__init__()          # _ClickableRow が WA_StyledBackground を立てる
-        self.setStyleSheet("background-color: #16324a;")
+        self.setObjectName("rpGroupHeader")   # _CARD_QSSで背景を透明にする
+        # 自分のsetStyleSheetで背景は指定しない。セレクタ無しで指定すると子の⇅/Advance
+        # ボタンにも効いてしまう（透明化はカード側の_CARD_QSSがobjectNameで行う）
         self.setCursor(Qt.PointingHandCursor)
         h = QHBoxLayout(self)
-        h.setContentsMargins(6, 5, 6, 5)
+        h.setContentsMargins(0, 5, 0, 5)
         h.setSpacing(4)
         self._arrow = QLabel()
         self._arrow.setFixedWidth(12)          # ▾ と ▸ で字幅が違うのでタイトルが動かないよう固定
         self._arrow.setAlignment(Qt.AlignCenter)
         self._arrow.setStyleSheet("color: #4a9eff;")
         h.addWidget(self._arrow)
+        if icon is not None:
+            # 絵文字（マニュアルの図 docs/manual/images/workflow-session.png と同じ📁/💻）。
+            # タイトルの青が乗らないよう別ラベルにし、色は指定しない
+            h.addWidget(QLabel(icon))
         text_lbl = QLabel(text)
         text_lbl.setStyleSheet("font-weight: bold; color: #4a9eff;")
         h.addWidget(text_lbl)
@@ -296,14 +332,32 @@ class RightPanel(QWidget):
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setSpacing(0)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(*_PANEL_MARGINS)
+
+        # パネル全体を1枚の角丸カードで囲み、背景を一段明るくして3Dビューと分ける
+        card = QFrame()
+        card.setObjectName("rightPanelCard")
+        card.setStyleSheet(_CARD_QSS)
+        layout.addWidget(card)
+        card_layout = QVBoxLayout(card)
+        card_layout.setSpacing(0)
+        card_layout.setContentsMargins(0, 4, 0, 0)   # 見出しの上を_GROUP_MARGINSと合わせて8pxに
 
         outer = QSplitter(Qt.Vertical)
+        # 2グループの区切り線。つまみ（5px）の上から4pxの位置に1pxの線を描く（Fusionの
+        # 点々の代わり）。線の下に余白を残さないのは、Loaded側にはグループの上余白と見出しの
+        # 上余白が既にあり、線の上（Projectの表の下）と見た目の間隔をそろえるため。
+        # 左右のmarginは_GROUP_MARGINSと同じ8pxで、表の枠と端をそろえる。
+        # ドラッグで配分を変えられるのは従来どおり
+        outer.setHandleWidth(5)
+        outer.setStyleSheet(
+            "QSplitter::handle:vertical { background: transparent;"
+            " border-top: 1px solid #444; margin: 4px 8px 0 8px; }")
         outer.addWidget(self._make_project_group())
         outer.addWidget(self._make_loaded_group())
         outer.setSizes([400, 400])
-        layout.addWidget(outer, stretch=1)
-        layout.addStretch()          # 両方折り畳み時、outerの実効maximumHeightが
+        card_layout.addWidget(outer, stretch=1)
+        card_layout.addStretch()     # 両方折り畳み時、outerの実効maximumHeightが
                                       # 縮んだ分の余白を下に逃がす
         self._outer_splitter = outer
 
@@ -313,9 +367,10 @@ class RightPanel(QWidget):
 
     def _make_project_group(self) -> QWidget:
         container = QWidget()
+        container.setObjectName("rpGroup")   # _CARD_QSSで背景を透明にする
         v = QVBoxLayout(container)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
+        v.setContentsMargins(*_GROUP_MARGINS)
+        v.setSpacing(_GROUP_SPACING)
         self._btn_project_metric = self._make_icon_button("ti-arrows-sort.svg", "Choose the value shown on each row")
         self._btn_project_metric.setEnabled(False)    # プロジェクトを開くまで無効（Advanceと同条件）
         self._btn_project_metric.clicked.connect(
@@ -328,7 +383,8 @@ class RightPanel(QWidget):
         self._btn_advance.setEnabled(False)           # プロジェクトを開くまで無効
         self._btn_advance.clicked.connect(self.sig_advance_requested.emit)
         self._project_header = _GroupHeader(
-            "Project", right_widgets=[self._btn_project_metric, self._btn_advance])
+            "Project", right_widgets=[self._btn_project_metric, self._btn_advance],
+            icon="\U0001F4C1")      # 📁 project.json＝保存先
         self._project_header.clicked.connect(self._toggle_project_group)
         v.addWidget(self._project_header)
 
@@ -456,9 +512,10 @@ class RightPanel(QWidget):
 
     def _make_loaded_group(self) -> QWidget:
         container = QWidget()
+        container.setObjectName("rpGroup")   # _CARD_QSSで背景を透明にする
         v = QVBoxLayout(container)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
+        v.setContentsMargins(*_GROUP_MARGINS)
+        v.setSpacing(_GROUP_SPACING)
         self._btn_loaded_metric = self._make_icon_button("ti-arrows-sort.svg", "Choose the value shown on each row")
         self._btn_loaded_metric.setEnabled(False)     # ロード済み0件では無効（Advanceと同条件）
         self._btn_loaded_metric.clicked.connect(
@@ -469,19 +526,22 @@ class RightPanel(QWidget):
         self._btn_loaded_advance.setEnabled(False)           # ロード済み0件では無効
         self._btn_loaded_advance.clicked.connect(self.sig_loaded_advance_requested.emit)
         self._loaded_header = _GroupHeader(
-            "Loaded", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance])
+            "Loaded", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance],
+            icon="\U0001F4BB")      # 💻 マニュアルの「Session」＝いまメモリにあるもの
         self._loaded_header.clicked.connect(self._toggle_loaded_group)
         v.addWidget(self._loaded_header)
 
         body = QWidget()
+        body.setObjectName("rpGroupBody")
         bv = QVBoxLayout(body)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(0)
         bv.addWidget(self._make_loaded_body(), stretch=1)   # 内側QSplitterは廃止
 
         btn_row = QWidget()
+        btn_row.setObjectName("rpButtonRow")
         btn_layout = QHBoxLayout(btn_row)
-        btn_layout.setContentsMargins(4, 4, 4, 4)
+        btn_layout.setContentsMargins(0, 8, 0, 0)   # 左右はグループの余白に任せ、表と同じ幅にする
         self._btn_unload_all = QPushButton("Unload All")
         # アイコンはテキストの左（Qt既定の並び）。assets/download-x.svg は自作 ―
         # Tablerのdownloadのトレイはそのまま、矢印を×に差し替えたもの
@@ -542,8 +602,10 @@ class RightPanel(QWidget):
 
         body.setVisible(expanded)
         header.set_expanded(expanded)
+        # 折り畳み時はグループの上下余白も足す（見出しだけの高さだと見出しが切れる）
         container.setMaximumHeight(
-            QWIDGETSIZE_MAX if expanded else header.sizeHint().height())
+            QWIDGETSIZE_MAX if expanded
+            else header.sizeHint().height() + _GROUP_MARGINS[1] + _GROUP_MARGINS[3])
 
         if (self._project_body.isVisible() and self._loaded_body.isVisible()
                 and self._outer_sizes_before_collapse is not None):

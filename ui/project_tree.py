@@ -101,7 +101,7 @@ _COUNT_FG = QColor("#888")
 _ITEM_FG = QColor("#ccc")
 
 _QSS = """
-QTreeView { background-color: #1e1e1e; border: none; outline: none; }
+QTreeView { background-color: #1e1e1e; border: 1px solid #444; outline: none; }
 QTreeView::item { padding: 1px 0; }
 /* 列ヘッダーの背景は Source/Tree のフォルダ行と同じグレー（_FOLDER_BG = #333）にする。
    列間の区切りは border-right（最後の列だけは右端に線が残らないよう外す）。 */
