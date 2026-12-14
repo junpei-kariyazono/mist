@@ -9,9 +9,10 @@ adjacent_load_dialog.py
 純関数（find_adjacent）が行い、このダイアログはその結果を表示してチェック状態を
 返すだけである（実点群は読まない）。
 
-サーチを押すまで一覧は空でApplyは無効。検知距離を変えたら一覧を捨ててApplyを
-無効に戻す（古い距離の結果を新しい距離の結果だと誤認してApplyする事故を防ぐ）。
-サーチはbbox比較だけなので同期・即時に行い、`_show_busy`は使わない。
+開いた時点で初期距離（呼び出し側が渡す値。初回1.0 m、以降は前回Applyの距離）で
+サーチ済みの一覧を出す。Searchボタンは距離を変えたときの再計算。検知距離を変えたら
+一覧を捨ててApplyを無効に戻す（古い距離の結果を新しい距離の結果だと誤認してApplyする
+事故を防ぐ）。サーチはbbox比較だけなので同期・即時に行い、`_show_busy`は使わない。
 
 一括選択は `[全選択]` / `[全解除]` ボタンではなく、`Source (n)` / `Tree (n)` という
 グループ見出しの**左端のチェックボックス**で行う。
@@ -139,8 +140,8 @@ class AdjacentLoadDialog(QDialog):
         layout.addWidget(self._buttons)
 
         self.resize(420, 520)
-        self._set_apply_enabled(False)
-        self._show_placeholder("Press Search.")
+        # 開いた時点で初期距離のサーチを済ませておく（Searchは距離を変えたときの再計算）
+        self._on_search()
 
     # ──────────────────────────────────────
 
@@ -170,7 +171,7 @@ class AdjacentLoadDialog(QDialog):
         """検知距離が変わったら一覧を捨てApplyを無効に戻す（
         古い距離で出た一覧を新しい距離の結果だと誤認してApplyする事故の防止）。"""
         self._set_apply_enabled(False)
-        self._show_placeholder("Press Search.")
+        self._show_placeholder("Press Search to recalculate.")
 
     def _on_search(self):
         """bbox比較だけなので同期・即時に実行する（`_show_busy`は使わない）。"""

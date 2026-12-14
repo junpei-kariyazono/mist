@@ -156,9 +156,9 @@ A branch that belongs to your target tree may be in a neighboring source file. U
 
    ![Context menu for source 3033 in the Project list showing Load Neighbors](images/load-neighbors-menu.png)
 
-2. Set **Search distance** (the default is 1.00 m), then click **Search**.
-
-   ![Load Neighbors dialog before searching, with the distance set to 1.00 m](images/load-neighbors-search.png)
+2. The dialog opens with the results for the current **Search distance** (1.00 m by
+   default) already listed. To use another distance, change it and click **Search** to
+   recalculate.
 
 3. Review the results under **Source** and **Tree**, leave the items you want checked,
    and click **Apply**. The example includes the origin and 28 neighboring sources.
