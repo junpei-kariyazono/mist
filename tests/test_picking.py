@@ -308,9 +308,13 @@ class _FakeScene:
         self.hide_calls = 0
         self.show_calls: list[str] = []
         self.ripple_calls = 0
+        self.center_calls: list = []
 
     def play_click_ripple(self):
         self.ripple_calls += 1
+
+    def set_camera_center(self, xyz):
+        self.center_calls.append(np.asarray(xyz))
 
     def screen_projection_matrix(self):
         return self._M
@@ -339,6 +343,9 @@ class _FakePanel:
         self.reset_calls = 0
 
     def reset_identify_button(self):
+        self.reset_calls += 1
+
+    def reset_center_pick_button(self):
         self.reset_calls += 1
 
     def set_status(self, text):
@@ -516,3 +523,41 @@ def test_scene_click_without_loaded_pools_is_silent():
     assert app.scene.ripple_calls == 0
     assert app.panel.status == []
     assert app.right_panel.highlight_calls == []
+
+
+# ──────────────────────────────────────
+# MistApp._on_center_pick（Set Center のクリック）
+# ──────────────────────────────────────
+
+def test_center_pick_plays_ripple_and_moves_pivot():
+    M = _make_matrix(azimuth_deg=0.0, elevation_deg=0.0, distance=50.0)
+    tree_key = (POOL_TREE, 7)
+    xyz = np.array([[0.0, 0.0, 0.0]])
+    meta = _FakeMeta(sources={}, trees={7: _FakeEntry("tree_007", None)})
+
+    busy_calls: list = []
+    app = _make_app_for_pick(
+        M, {tree_key: np.array([0])}, {tree_key: xyz}, {}, meta, busy_calls, matches=True)
+
+    main.MistApp._on_center_pick(app, [800.0, 450.0])
+
+    assert app.panel.reset_calls == 1
+    assert app.scene.ripple_calls == 1
+    assert len(app.scene.center_calls) == 1
+    np.testing.assert_array_equal(app.scene.center_calls[0], xyz[0])
+    assert busy_calls[0][1].closed is True
+
+
+def test_center_pick_miss_still_plays_ripple():
+    M = _make_matrix(azimuth_deg=0.0, elevation_deg=0.0, distance=50.0)
+    meta = _FakeMeta(sources={}, trees={})
+
+    busy_calls: list = []
+    app = _make_app_for_pick(M, {}, {}, {}, meta, busy_calls, matches=True)
+
+    main.MistApp._on_center_pick(app, [800.0, 450.0])
+
+    assert app.scene.ripple_calls == 1
+    assert app.scene.center_calls == []
+    assert app.panel.status == ["Pivot: no point found nearby"]
+    assert busy_calls[0][1].closed is True

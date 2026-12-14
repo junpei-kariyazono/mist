@@ -2276,8 +2276,10 @@ class MistApp(QMainWindow):
         """クリック位置に最も近い可視点へ回転中心を移す。
 
         探索は`_on_identify_pick`と同じ`_pick_nearest_visible`。
+        クリックした手応えとして、`_identify_at`と同じく検索の前にカーソル位置へ波紋を出す。
         """
         self.panel.reset_center_pick_button()
+        self.scene.play_click_ripple()
         dlg = self._show_busy("Searching...")
         try:
             hit = self._pick_nearest_visible(screen_pt)
