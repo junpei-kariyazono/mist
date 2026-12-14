@@ -16,8 +16,6 @@ _show_palette_popup：　PALETTE_COLORSの色から選ぶポップアップを�
 _load_icon       ：　assets/配下のPNGアイコンを読み込み、UIに合う色へ着色する
 _load_svg_icon   ：　assets/配下のSVGアイコンを読み込み、指定色で塗ったQIconを返す
 _EyeToggle       ：　目アイコンで表示/非表示を切り替えるトグルボタン(QPushButton)
-_ClickableRow    ：　非操作領域のクリックで`clicked`を発火する行(QWidget)。
-                  `right_panel._GroupHeader`が使う
 _keep_cell_widgets_positioned：　setCellWidgetで置いた実ウィジェットを、ヘッダーの
                   ドラッグリサイズ中も現在位置に追従させる。
                   いまの利用者は`ui/loaded_table_dialog.py`のeye列だけ
@@ -217,24 +215,6 @@ class _EyeToggle(QPushButton):
 
     def _update_icon(self, checked: bool):
         self.setIcon(self._ICON_VISIBLE if checked else self._ICON_HIDDEN)
-
-
-class _ClickableRow(QWidget):
-    """非操作領域（名前ラベル以外の余白・extraテキスト）の左クリックで `clicked` を発火する行。
-    ロック/表示トグル・色見本・名前ラベルは各自がクリックを消費するため、それ以外をクリック
-    したときだけここに伝播してくる。"""
-
-    clicked = pyqtSignal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        # カスタムQWidgetはWA_StyledBackgroundを付けないとスタイルシートの背景色を描画しない
-        self.setAttribute(Qt.WA_StyledBackground, True)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.clicked.emit()
-        super().mousePressEvent(event)
 
 
 def _keep_cell_widgets_positioned(table: QTableWidget, col: int) -> None:

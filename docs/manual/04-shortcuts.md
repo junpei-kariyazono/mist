@@ -44,4 +44,3 @@ tree in the **Loaded** list, highlights it, and shows its name. Then press **E**
 | Right-click | A row in either list | Load / Unload, Load Neighbors, Rename, … |
 | Click | A row in the **Loaded** list | Highlights it in the 3D view |
 | Click | Lock / eye / color in the **Loaded** list | Toggles lock or visibility, or picks a color |
-| Click | A list's title bar | Collapses or expands the list |

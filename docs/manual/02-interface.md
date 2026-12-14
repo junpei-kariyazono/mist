@@ -93,7 +93,8 @@ comes back as soon as you stop.
 
 ## Right panel
 
-The right panel has two lists. Click a list's title bar to collapse or expand it.
+The right panel has two lists. Drag the line between them to change how much space each
+list gets. Neither list can be made smaller than a few rows.
 
 ### Project list
 
