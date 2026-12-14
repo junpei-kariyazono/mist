@@ -8,4 +8,4 @@ MISTのバージョン番号の唯一の出どころ。
 リリースのたびにここだけを書き換える（docs/distribution.md）。
 """
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
