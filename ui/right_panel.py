@@ -157,6 +157,8 @@ RightPanel.set_highlight         ：　外部（Identify）からハイライト
                                     実体は`LoadedTreeView.set_highlight`に委譲する
                                     （シグナルは出さない
                                     ）
+RightPanel.toggle_selected_visible：　ロード済みパネルで選択中の行のeyeを反転する（Eキー）。
+                                    実体は`LoadedTreeView.toggle_selected_visible`に委譲する
 RightPanel.set_advance_enabled   ：　「Advance」ボタンと見出しの⇅ボタンの有効・無効
                                     （プロジェクト未オープン時は無効
                                     ）
@@ -647,6 +649,15 @@ class RightPanel(QWidget):
         スクロールする）。
         """
         self._loaded_view.set_highlight(source_id, tree_id)
+
+    def toggle_selected_visible(self) -> tuple[str, int, bool] | None:
+        """ロード済みパネルで選択中の行のeyeを反転する（Eキー）。
+
+        実体は`LoadedTreeView.toggle_selected_visible`。eyeクリックと同じく
+        `sig_source_visibility`/`sig_tree_visibility`が出る。
+        戻り値は (kind, ident, 反転後のvisible)、選択が無ければ None。
+        """
+        return self._loaded_view.toggle_selected_visible()
 
     def set_advance_enabled(self, enabled: bool):
         """Advanceボタンと見出しの⇅ボタンの有効・無効（プロジェクト未オープン時は無効、

@@ -33,6 +33,7 @@ cut with screen-space polygons, and saved as individuals (auto-save).
 - `ui/scene.py` — `PointCloudScene`: layers + LOD, pick modes, projection
 - `ui/camera_fit.py` — view preset / Zoom to Fit / axis compass math
 - `ui/axis_compass.py` — `AxisCompass`: XYZ axis overlay at the 3D view's bottom-right
+- `ui/click_ripple.py` — `ClickRipple`: short ring at the cursor when a click searches (`_identify_at`)
 - `ui/widgets.py` — shared widgets, icon loaders
 - `ui/startup_splash.py` — startup splash and `QApplication` creation (before the heavy imports)
 - `ui/import_dialog.py` — `ImportDialog`: input files ↔ source names (future auto-split lives here)
@@ -54,6 +55,10 @@ cut with screen-space polygons, and saved as individuals (auto-save).
 - Import: `_on_import_las` → `ImportDialog.get_import_plan` → `TreeStore.import_las_files(paths, names=, grids=)`
   → `import_las_to_npy` / `import_las_tiled_to_npy` (one source per non-empty tile).
 - Load: `_on_source_load_requested` / `_on_tree_load_requested` → `_after_load_change`.
+- Click pick (no mode, left press→release within `CLICK_SLOP_PX`): `PointCloudScene._on_mouse_release`
+  → `MistApp._on_scene_click` → `_identify_at` (shared with Identify; selects the Loaded panel row,
+  never `_selected`). E key: `MistApp._on_toggle_selected_visible` → `RightPanel.toggle_selected_visible`
+  (same path as the row's eye click; `LoadedTreeView.keyPressEvent` passes E up to `MistApp`).
 
 ## Invariants
 

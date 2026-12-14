@@ -307,6 +307,10 @@ class _FakeScene:
         self._matches = matches
         self.hide_calls = 0
         self.show_calls: list[str] = []
+        self.ripple_calls = 0
+
+    def play_click_ripple(self):
+        self.ripple_calls += 1
 
     def screen_projection_matrix(self):
         return self._M
@@ -366,6 +370,9 @@ class _FakeStore:
     def pool_bbox(self, key):
         return self._bbox.get(key)
 
+    def has_loaded_pools(self):
+        return bool(self._xyz)
+
 
 def _make_app_for_pick(M, visible_indices, xyz_by_key, bbox_by_key, meta,
                         busy_calls, matches=True):
@@ -393,6 +400,7 @@ def _make_app_for_pick(M, visible_indices, xyz_by_key, bbox_by_key, meta,
     app._redraw = _redraw
     app._show_busy = _show_busy
     app._pick_nearest_visible = main.MistApp._pick_nearest_visible.__get__(app)
+    app._identify_at = main.MistApp._identify_at.__get__(app)
     return app
 
 
@@ -469,3 +477,42 @@ def test_miss_hides_label_and_keeps_highlight_untouched():
     assert app.scene.hide_calls == 1
     assert app.right_panel.highlight_calls == []
     assert app._identify_active is False
+
+
+# ──────────────────────────────────────
+# MistApp._on_scene_click（通常時の左クリックピック）
+# ──────────────────────────────────────
+
+def test_scene_click_identifies_without_touching_identify_button():
+    M = _make_matrix(azimuth_deg=0.0, elevation_deg=0.0, distance=50.0)
+    tree_key = (POOL_TREE, 7)
+    xyz = np.array([[0.0, 0.0, 0.0]])
+    meta = _FakeMeta(sources={}, trees={7: _FakeEntry("tree_007", None)})
+
+    busy_calls: list = []
+    app = _make_app_for_pick(
+        M, {tree_key: np.array([0])}, {tree_key: xyz}, {}, meta, busy_calls, matches=True)
+
+    main.MistApp._on_scene_click(app, [800.0, 450.0])
+
+    assert app.panel.reset_calls == 0
+    assert app.scene.ripple_calls == 1
+    assert app._identify_active is True
+    assert app.right_panel.highlight_calls[-1] == (None, 7)
+    assert app.scene.show_calls[-1] == "tree / tree_007"
+    assert busy_calls[0][1].closed is True
+
+
+def test_scene_click_without_loaded_pools_is_silent():
+    M = _make_matrix(azimuth_deg=0.0, elevation_deg=0.0, distance=50.0)
+    meta = _FakeMeta(sources={}, trees={})
+
+    busy_calls: list = []
+    app = _make_app_for_pick(M, {}, {}, {}, meta, busy_calls, matches=True)
+
+    main.MistApp._on_scene_click(app, [800.0, 450.0])
+
+    assert busy_calls == []
+    assert app.scene.ripple_calls == 0
+    assert app.panel.status == []
+    assert app.right_panel.highlight_calls == []

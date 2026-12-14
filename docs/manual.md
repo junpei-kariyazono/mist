@@ -55,6 +55,7 @@ Read in order for a complete walkthrough, or jump straight to the chapter you ne
 | Hide selected points | <kbd>H</kbd> |
 | Undo the last Hide | <kbd>Ctrl</kbd> + <kbd>Z</kbd> |
 | Show all hidden points again | <kbd>R</kbd> |
+| Identify the tree under the cursor / show-hide it | Left-click / <kbd>E</kbd> |
 | Cancel the current action | <kbd>Esc</kbd> |
 
 See the [full keyboard and mouse reference](manual/04-shortcuts.md) for height clip controls and

@@ -54,6 +54,8 @@ MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loa
 MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定
 MistApp._dialog_parent        ：　モーダル表示中はその上に重ねるための親を返す
 MistApp._pick_nearest_visible ：　クリック位置に最も近い可視点を探す（Identify/Set Center共通）
+MistApp._identify_at          ：　クリック位置の点の所属をハイライト＋パネル行選択＋ラベル表示
+                          （Identifyモードと通常時クリックピック共通）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　**既存の**プロジェクトフォルダ選択ダイアログを開く（プロジェクトでなければ断る）
@@ -86,6 +88,7 @@ MistApp._confirm_selection_visible：　高さクリップ範囲外の選択点�
 MistApp._on_invert_selection ：　選択範囲を反転する（Invert）
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
+MistApp._on_toggle_selected_visible：　Eキーでロード済みパネルの選択行のeyeを反転
 MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
 MistApp._on_tree_color_changed  ：　個体の色見本クリックによる色変更
 MistApp._on_tree_renamed        ：　個体名の変更（同名は拒否）
@@ -113,6 +116,7 @@ MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更�
 MistApp._on_selection_cancelled：　ポリゴン選択ボタンの状態をリセット
 MistApp._on_center_pick        ：　クリック位置に最も近い点を回転中心に設定
 MistApp._on_identify_pick      ：　クリック位置に最も近い点の所属(source/tree)をラベル表示
+MistApp._on_scene_click        ：　通常時の左クリック（ドラッグでない）で同じく所属を表示
 
 [Qt組み込みイベントのオーバーライド]
 MistApp.keyPressEvent：　Escでポリゴン/中心ピック/所属ピック/Height Clip Editをキャンセル
@@ -284,6 +288,7 @@ class MistApp(QMainWindow):
             on_selection_cancelled=self._on_selection_cancelled,
             on_center_pick=self._on_center_pick,
             on_identify_pick=self._on_identify_pick,
+            on_click_pick=self._on_scene_click,
             on_camera_settled=self._schedule_session_save,
         )
         splitter.addWidget(self.scene.canvas.native)
@@ -1566,6 +1571,25 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._redraw()
 
+    def _on_toggle_selected_visible(self):
+        """Eキー。ロード済みパネルで選択中の行（クリックピック/Identify/パネルで選んだもの）の
+        eyeを反転する。
+
+        パネルのeyeクリックと同じ経路（`RightPanel.toggle_selected_visible` →
+        `sig_*_visibility` → `_on_source_visibility` / `_on_tree_visibility`）なので、
+        ここではステータスを出すだけ。選択が無ければその旨を出して何もしない。
+        """
+        res = self.right_panel.toggle_selected_visible()
+        if res is None:
+            self.panel.set_status("Eye: click a point or select a row first")
+            return
+        kind, ident, visible = res
+        if kind == "source":                 # パネルのkindは"source"/"tree"（PoolKeyの"src"ではない）
+            text = f"source / {source_display_name(self.store.meta.sources[ident].name)}"
+        else:
+            text = f"tree / {self.store.meta.trees[ident].name}"
+        self.panel.set_status(f"{'Shown' if visible else 'Hidden'}: {text} — press E to toggle")
+
     def _on_all_visible(self, visible: bool):
         """ロード済みパネルの共通ヘッダーのeyeで、全ソース・全個体をまとめて表示/非表示にする
         （旧_on_source_all_visible/_on_tree_all_visibleを統合し、_redraw()を1回で済ませる）。
@@ -2295,15 +2319,32 @@ class MistApp(QMainWindow):
         self.panel.reset_identify_button()
 
     def _on_identify_pick(self, screen_pt: list[float]):
+        """Identifyモードでのクリック。ボタンを戻して`_identify_at`へ。"""
+        self.panel.reset_identify_button()
+        self._identify_at(screen_pt)
+
+    def _on_scene_click(self, screen_pt: list[float]):
+        """通常時の左クリック（押下〜解放でほぼ動かなかったもの）。Identifyモードと同じ表示。
+
+        何もロードしていなければ黙って無視する（回転のつもりのクリックで警告を出さない）。
+        """
+        if not self.store.has_loaded_pools():
+            return
+        self._identify_at(screen_pt)
+
+    def _identify_at(self, screen_pt: list[float]):
         """クリック位置に最も近い可視点の所属を表示する。
 
+        Loadedパネルの該当行を選択（置き換え）し、3Dでハイライトし、カーソル横にラベルを出す。
         点がどのプールにあるかが所属そのものなので、assignmentを引く必要はない。
         探索は`_pick_nearest_visible`。
         可視点が多いと待たされるのでビジーダイアログを出す。閉じるのは`_redraw()`の後
         ——ハイライト色の変更は、そのプールのレイヤーをGPUへ積み直させるので、
         大きいソースを当てたときはそちらも待ち時間のうち。
+        クリックした手応えとして、検索の前にカーソル位置へ波紋を出す（最初のフレームは
+        `_show_busy`の`processEvents`で描かれる）。
         """
-        self.panel.reset_identify_button()
+        self.scene.play_click_ripple()
         dlg = self._show_busy("Searching...")
         try:
             hit = self._pick_nearest_visible(screen_pt)
@@ -2402,6 +2443,10 @@ class MistApp(QMainWindow):
                 return
             if key == Qt.Key_R:              # Reset（クリップ全戻し）
                 self._on_clip_reset()
+                event.accept()
+                return
+            if key == Qt.Key_E:              # Eye（選択中の行の表示/非表示）
+                self._on_toggle_selected_visible()
                 event.accept()
                 return
 
