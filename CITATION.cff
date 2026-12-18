@@ -14,8 +14,8 @@ authors:
     given-names: "Tomo'omi"
     affiliation: The University of Tokyo
     orcid: "https://orcid.org/0000-0001-8331-271X"
-version: 0.2.0
-date-released: 2026-12-04
+version: 0.2.1
+date-released: 2026-12-18
 license: GPL-3.0-only
 repository-code: "https://github.com/junpei-kariyazono/mist"
 url: "https://github.com/junpei-kariyazono/mist"
