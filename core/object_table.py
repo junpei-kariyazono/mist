@@ -27,11 +27,11 @@ build_loaded_rows     ：　ロード済みプールをLoadedRowへ畳む（iden
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 from core.project_store import BBox, Catalog
+from core.tree_store import source_display_name
 
 
 # メモリ見積もりの係数（TreeStoreのSourcePool/TreePoolのdtype）。
@@ -139,7 +139,7 @@ def _main_source(cat: Catalog, sources: dict[int, int]) -> tuple[str, float]:
     total = sum(sources.values())
     best_sid = min(sources, key=lambda sid: (-sources[sid], sid))
     if best_sid in cat.sources:
-        name = Path(cat.sources[best_sid].name).stem
+        name = source_display_name(cat.sources[best_sid].name)
     else:
         name = f"#{best_sid}"
     pct = 0.0 if total == 0 else float(sources[best_sid]) / total * 100

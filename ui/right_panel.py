@@ -4,7 +4,7 @@ right_panel.py
 右サイドパネル（2グループ構成。「プロジェクト」「ロード済み」とも
 共通ヘッダー＋Source/Treeの2フォルダ構造）。
 
-┌─ ▾ プロジェクト ─ [⇅][Advance] ┐ project.json のキャッシュだけで描画する。
+┌─ 📁 プロジェクト ── [⇅][Advance] ┐ project.json のキャッシュだけで描画する。
 │      Name           Prog.   │   本体は `ui/project_tree.py` の `ProjectTreeView`
 │ ─────────────────────────── │   （QTreeView＋QStandardItemModel、2202行で7ms）。
 │ ■ ▾ Source              57  │   未ロードでも値が出る（既定はProg.＝未分類%。
@@ -13,9 +13,9 @@ right_panel.py
 │ ■ ▾ Tree               248  │   右クリックの「名前を変更」からも可）。
 │      ● tree_001             │   Source/Treeフォルダの見出しをクリックすると
 │      ○ tree_002             │   中身だけ折り畳める
-│                              │   （グループ見出しの折り畳みとは別物）。
+│                              │   （グループ自体は折り畳めない）。
 │                              │
-├─ ▾ ロード済み ── [⇅][Advance] ┤   いまメモリにあるプールだけを表示する。
+├─ 💻 ロード済み ── [⇅][Advance] ┤   いまメモリにあるプールだけを表示する。
 │ 🔒 👁 ■  Name        Prog.  │   本体は `ui/loaded_tree.py` の `LoadedTreeView`
 │ ──────────────────────────  │   （QTreeView＋QStandardItemModel、5列＝
 │ ■ ▾ Source               3  │   lock/eye/色見本/Name/値、行ウィジェット＋
@@ -36,14 +36,18 @@ right_panel.py
 
 2グループはQSplitter(縦)。「プロジェクト」「ロード済み」とも、グループの内側は
 `ProjectTreeView`/`LoadedTreeView`そのもの（QTreeView自身がスクロール・展開を持つので
-QScrollAreaは無い）。各グループの見出し（`▾`/`▸`）はクリックで
-折り畳み・展開できる。折り畳み状態はアプリ再起動で
-保存されない。両方を折り畳んだ場合は見出し2本が上端に固定され、残りの空白は下に集まる
-（`_setup_ui`末尾の`addStretch()`が担う。QSplitterは子のmaximumHeightを自身の
-実効maximumHeightにも伝播するため、`outer`自体が見出し2本ぶんまで縮み、吸収先が無いと
-Qtのボックスレイアウトが中央に配置してしまう）。
+QScrollAreaは無い）。グループの折り畳みは無い（見出しはクリックしても何もしない）。
+各グループは最小の高さ（表が`_GROUP_MIN_VIEW_HEIGHT`）を持ち、間の区切りをドラッグしても
+それ以下には縮まない（`outer.setChildrenCollapsible(False)`）。
+見た目: グループの見出しは帯（背景色）を持たず、絵文字とグレーのタイトル文字だけ
+（絵文字の📁/💻はマニュアルの図 `docs/manual/images/workflow-session.png` の
+Project/Session に合わせたもの）。表
+（`ProjectTreeView`/`LoadedTreeView`）は1pxの`#444`枠で囲み、グループの外側に
+`_GROUP_MARGINS`（左右8px）の余白を取る。パネル全体は1枚の角丸カード（`#rightPanelCard`、背景#252526・
+枠#3c3c3c、`_CARD_QSS`）で囲み、3Dビューと分ける。2グループの間はQSplitterのつまみに1pxの
+区切り線を描く（`_setup_ui`）。
 
-点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Import LASの下）にある。
+点群のLAS出力ボタンは ui/left_panel.py の LeftPanel（Importの下）にある。
 
 関数一覧：
 ──────────────────────────────────────
@@ -80,11 +84,6 @@ RightPanel._make_icon_button        ：　見出しの右端に並べるアイ�
                                       ）
 RightPanel._show_metric_menu        ：　⇅ボタンのプロパティ選択メニュー（排他チェック、
                                       ）
-RightPanel._toggle_project_group    ：　「プロジェクト」グループの展開/折り畳み
-RightPanel._toggle_loaded_group     ：　「ロード済み」グループの展開/折り畳み
-RightPanel._set_group_expanded      ：　グループ本体の表示切替と外側QSplitterの配分復元
-                                      （両方折り畳み時の上端固定は_setup_ui末尾の
-                                      addStretch()が担う）
 RightPanel._on_project_metric_picked：　見出しの⇅メニューでプロジェクトパネルの表示プロパティを
                                       切り替える（`ProjectTreeView.set_metric_key`に委譲、
                                       ）
@@ -157,6 +156,8 @@ RightPanel.set_highlight         ：　外部（Identify）からハイライト
                                     実体は`LoadedTreeView.set_highlight`に委譲する
                                     （シグナルは出さない
                                     ）
+RightPanel.toggle_selected_visible：　ロード済みパネルで選択中の行のeyeを反転する（Eキー）。
+                                    実体は`LoadedTreeView.toggle_selected_visible`に委譲する
 RightPanel.set_advance_enabled   ：　「Advance」ボタンと見出しの⇅ボタンの有効・無効
                                     （プロジェクト未オープン時は無効
                                     ）
@@ -180,12 +181,12 @@ from __future__ import annotations
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QSplitter, QMenu, QPushButton, QActionGroup, QWIDGETSIZE_MAX,
+    QSplitter, QMenu, QPushButton, QFrame, QActionGroup,
 )
 from PyQt5.QtCore import Qt, QSize, pyqtSignal
 from PyQt5.QtGui import QColor
 
-from ui.widgets import _load_svg_icon, _ClickableRow
+from ui.widgets import _load_svg_icon
 from ui.project_tree import ProjectTreeView
 from ui.loaded_tree import LoadedTreeView
 from core.panel_metrics import METRIC_PROG, PROJECT_METRICS, metric_spec
@@ -220,36 +221,55 @@ def _section_label(text: str, icon_filename: str | None = None,
     return container
 
 
-class _GroupHeader(_ClickableRow):
-    """グループ見出し（「プロジェクト」「ロード済み」）。セクション見出しより一段強調する。
-    左端の三角は展開状態を表し、見出しのどこをクリックしても `clicked` が飛ぶ。
-    `right_widgets` を渡すと右端に**左から順に**並べる。ボタンは押されてもpressを消費する
-    ため見出しの折り畳みは誤爆しないが、**ボタンどうしの隙間（4px）は見出しの背景として
-    振る舞う**。"""
+# グループ（見出し＋表）の外側の余白 (left, top, right, bottom)。左右8pxで表をパネル端から
+# 離し、下8pxで2グループの間を空ける
+_GROUP_MARGINS = (8, 4, 8, 8)
+_GROUP_SPACING = 4      # 見出しと表の間
+# 各グループの表の最小の高さ（列見出し＋Source/Tree見出し＋数行が見える）。区切りを
+# ドラッグしてもグループはこれ以下に縮まない（`_setup_ui`の`setChildrenCollapsible(False)`）
+_GROUP_MIN_VIEW_HEIGHT = 140
 
-    def __init__(self, text: str, expanded: bool = True,
-                 right_widgets: list[QWidget] | None = None):
-        super().__init__()          # _ClickableRow が WA_StyledBackground を立てる
-        self.setStyleSheet("background-color: #16324a;")
-        self.setCursor(Qt.PointingHandCursor)
+# パネル全体のカード（`_setup_ui`）の外側の余白。左は3Dビューとのスプリッター側なので狭め
+_PANEL_MARGINS = (4, 8, 8, 8)
+# カードの背景・枠。main.pyの全体QSS `QWidget { background-color: #1e1e1e; }` により
+# 素のQWidget・見出し・QLabelは自分で#1e1e1eを塗ってしまうので、それらだけobjectName／
+# クラスで指して透明にする。セレクタ無しの全体指定は書かない ― QPushButton・
+# スクロールバー・ツリーのビューポートまで巻き込み、main.pyのボタンのhover等を
+# 上書きしてしまうため。表は自前の_QSSで#1e1e1eのままなので、一段暗いカードに見える
+_CARD_QSS = """
+#rightPanelCard { background-color: #252526; border: 1px solid #3c3c3c; border-radius: 6px; }
+#rightPanelCard QSplitter, #rightPanelCard QLabel,
+#rightPanelCard QWidget#rpGroup, #rightPanelCard QWidget#rpGroupBody,
+#rightPanelCard QWidget#rpButtonRow
+    { background: transparent; }
+"""
+
+
+class _GroupHeader(QWidget):
+    """グループ見出し（「プロジェクト」「ロード済み」）。背景の帯は持たず、絵文字と
+    グレーの太字タイトル（`_section_label`・表のフォルダ行と同じ#ccc）だけ。クリックしても
+    何もしない（グループの折り畳みは無い）。左右の余白は0で、グループのコンテナ側の余白
+    （`_GROUP_MARGINS`）により絵文字と右端のボタンが表の枠とそろう。
+    `right_widgets` を渡すと右端に**左から順に**並べる。
+    QWidgetのサブクラスでWA_StyledBackgroundを立てないので、自分の背景は塗らない
+    （明るいカードの背景がそのまま見える）。"""
+
+    def __init__(self, text: str, right_widgets: list[QWidget] | None = None,
+                 icon: str | None = None):
+        super().__init__()
         h = QHBoxLayout(self)
-        h.setContentsMargins(6, 5, 6, 5)
+        h.setContentsMargins(0, 5, 0, 5)
         h.setSpacing(4)
-        self._arrow = QLabel()
-        self._arrow.setFixedWidth(12)          # ▾ と ▸ で字幅が違うのでタイトルが動かないよう固定
-        self._arrow.setAlignment(Qt.AlignCenter)
-        self._arrow.setStyleSheet("color: #4a9eff;")
-        h.addWidget(self._arrow)
+        if icon is not None:
+            # 絵文字（マニュアルの図 docs/manual/images/workflow-session.png と同じ📁/💻）。
+            # タイトルの色が乗らないよう別ラベルにし、色は指定しない
+            h.addWidget(QLabel(icon))
         text_lbl = QLabel(text)
-        text_lbl.setStyleSheet("font-weight: bold; color: #4a9eff;")
+        text_lbl.setStyleSheet("font-weight: bold; color: #ccc;")
         h.addWidget(text_lbl)
         h.addStretch()
         for w in (right_widgets or []):
             h.addWidget(w)
-        self.set_expanded(expanded)
-
-    def set_expanded(self, expanded: bool):
-        self._arrow.setText("▾" if expanded else "▸")
 
 
 class RightPanel(QWidget):
@@ -265,6 +285,7 @@ class RightPanel(QWidget):
     sig_tree_renamed          = pyqtSignal(int, str)   # (tree_id, new_name)
     sig_tree_unassign_requested = pyqtSignal(int)      # tree_id を未分類に戻す要求
     sig_source_delete_requested = pyqtSignal(int)      # source_id を削除する要求
+    sig_properties_requested  = pyqtSignal(str, int)   # (kind, ident) Propertiesを開く要求
     sig_tree_highlighted      = pyqtSignal(object)     # tree_id(int) | None
     sig_all_visible           = pyqtSignal(bool)       # True=全表示, False=全非表示（旧2本を統合）
     # シグナル（プロジェクトパネル: ロード/アンロード）
@@ -279,7 +300,6 @@ class RightPanel(QWidget):
         super().__init__(parent)
         self.setMinimumWidth(180)
         self.setMaximumWidth(500)
-        self._outer_sizes_before_collapse: list[int] | None = None
 
         # プロジェクトパネル（並び順・展開状態・選択・スクロール位置はProjectTreeViewが持つ）
         self._project_metric_key: str = METRIC_PROG   # 行の右端に出すプロパティ
@@ -293,15 +313,33 @@ class RightPanel(QWidget):
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setSpacing(0)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(*_PANEL_MARGINS)
+
+        # パネル全体を1枚の角丸カードで囲み、背景を一段明るくして3Dビューと分ける
+        card = QFrame()
+        card.setObjectName("rightPanelCard")
+        card.setStyleSheet(_CARD_QSS)
+        layout.addWidget(card)
+        card_layout = QVBoxLayout(card)
+        card_layout.setSpacing(0)
+        card_layout.setContentsMargins(0, 4, 0, 0)   # 見出しの上を_GROUP_MARGINSと合わせて8pxに
 
         outer = QSplitter(Qt.Vertical)
+        # 2グループの区切り線。つまみ（5px）の上から4pxの位置に1pxの線を描く（Fusionの
+        # 点々の代わり）。線の下に余白を残さないのは、Loaded側にはグループの上余白と見出しの
+        # 上余白が既にあり、線の上（Projectの表の下）と見た目の間隔をそろえるため。
+        # 左右のmarginは_GROUP_MARGINSと同じ8pxで、表の枠と端をそろえる。
+        # ドラッグで配分を変えられるのは従来どおり。どちらのグループも0まで潰れず、
+        # 最小の高さ（表は_GROUP_MIN_VIEW_HEIGHT）で止まる
+        outer.setChildrenCollapsible(False)
+        outer.setHandleWidth(5)
+        outer.setStyleSheet(
+            "QSplitter::handle:vertical { background: transparent;"
+            " border-top: 1px solid #444; margin: 4px 8px 0 8px; }")
         outer.addWidget(self._make_project_group())
         outer.addWidget(self._make_loaded_group())
         outer.setSizes([400, 400])
-        layout.addWidget(outer, stretch=1)
-        layout.addStretch()          # 両方折り畳み時、outerの実効maximumHeightが
-                                      # 縮んだ分の余白を下に逃がす
+        card_layout.addWidget(outer, stretch=1)
         self._outer_splitter = outer
 
     # ──────────────────────────────────────
@@ -310,9 +348,10 @@ class RightPanel(QWidget):
 
     def _make_project_group(self) -> QWidget:
         container = QWidget()
+        container.setObjectName("rpGroup")   # _CARD_QSSで背景を透明にする
         v = QVBoxLayout(container)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
+        v.setContentsMargins(*_GROUP_MARGINS)
+        v.setSpacing(_GROUP_SPACING)
         self._btn_project_metric = self._make_icon_button("ti-arrows-sort.svg", "Choose the value shown on each row")
         self._btn_project_metric.setEnabled(False)    # プロジェクトを開くまで無効（Advanceと同条件）
         self._btn_project_metric.clicked.connect(
@@ -325,15 +364,13 @@ class RightPanel(QWidget):
         self._btn_advance.setEnabled(False)           # プロジェクトを開くまで無効
         self._btn_advance.clicked.connect(self.sig_advance_requested.emit)
         self._project_header = _GroupHeader(
-            "Project", right_widgets=[self._btn_project_metric, self._btn_advance])
-        self._project_header.clicked.connect(self._toggle_project_group)
+            "Project", right_widgets=[self._btn_project_metric, self._btn_advance],
+            icon="\U0001F4C1")      # 📁 project.json＝保存先
         v.addWidget(self._project_header)
 
         body = self._make_project_body()          # 内側QSplitterは廃止
         v.addWidget(body, stretch=1)
 
-        self._project_group = container
-        self._project_body = body
         return container
 
     def _make_project_body(self) -> QWidget:
@@ -341,6 +378,7 @@ class RightPanel(QWidget):
         描く（行ウィジェット＋QScrollArea方式から置き換え、
         ）。5本のシグナルをそのまま中継する。"""
         self._project_view = ProjectTreeView()
+        self._project_view.setMinimumHeight(_GROUP_MIN_VIEW_HEIGHT)
         self._project_view.sig_source_load_requested.connect(self.sig_source_load_requested)
         self._project_view.sig_tree_load_requested.connect(self.sig_tree_load_requested)
         self._project_view.sig_adjacent_load_requested.connect(self.sig_adjacent_load_requested)
@@ -393,10 +431,12 @@ class RightPanel(QWidget):
             row_widget, pos, loaded,
             lambda load, s=sig, i=obj_id: s.emit(i, load),
             lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
-            on_rename, on_unassign, on_delete)
+            on_rename, on_unassign, on_delete,
+            on_properties=lambda: self.sig_properties_requested.emit(kind, obj_id))
 
     def _show_load_menu(self, row: QWidget, pos, loaded: bool, on_chosen, on_adjacent,
-                         on_rename=None, on_unassign=None, on_delete=None):
+                         on_rename=None, on_unassign=None, on_delete=None,
+                         on_properties=None):
         """行の右クリックメニュー（ロード / アンロード ＋ 隣接一括ロード、
          ＋ 個体の改名 ＋
         個体を未分類に戻す）。
@@ -406,6 +446,7 @@ class RightPanel(QWidget):
         。破壊的な操作なので最後に置く。
         `on_delete` を渡した行（ソース行のみ）も同様に「Delete Source」を足す（v3 §4.6）。
         全点未分類かどうかはここでは見ない（判定はMistApp側）。
+        `on_properties` を渡すと区切り線の後の最後に「Properties...」を足す（見るだけの操作）。
         プロジェクトパネルとロード済みパネルの両方から呼ばれる。
         `row`はどちらのパネルでも`mapToGlobal`が使えれば良く、`QTreeView`のビューポートを
         渡しても動く。
@@ -425,6 +466,10 @@ class RightPanel(QWidget):
         if on_delete is not None:
             menu.addSeparator()
             act_delete = menu.addAction("Delete Source")
+        act_properties = None
+        if on_properties is not None:
+            menu.addSeparator()
+            act_properties = menu.addAction("Properties...")
         chosen = menu.exec_(row.mapToGlobal(pos))
         menu.deleteLater()   # 親付きのままだと右クリックのたびにメニュー窓が残る（GDI/USERハンドルの消費）
         if chosen is act_load:
@@ -437,6 +482,8 @@ class RightPanel(QWidget):
             on_unassign()
         elif act_delete is not None and chosen is act_delete:
             on_delete()
+        elif act_properties is not None and chosen is act_properties:
+            on_properties()
 
     # ──────────────────────────────────────
     # ロード済みパネル（eye/lock/色/リネーム/ハイライト）
@@ -444,9 +491,10 @@ class RightPanel(QWidget):
 
     def _make_loaded_group(self) -> QWidget:
         container = QWidget()
+        container.setObjectName("rpGroup")   # _CARD_QSSで背景を透明にする
         v = QVBoxLayout(container)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
+        v.setContentsMargins(*_GROUP_MARGINS)
+        v.setSpacing(_GROUP_SPACING)
         self._btn_loaded_metric = self._make_icon_button("ti-arrows-sort.svg", "Choose the value shown on each row")
         self._btn_loaded_metric.setEnabled(False)     # ロード済み0件では無効（Advanceと同条件）
         self._btn_loaded_metric.clicked.connect(
@@ -457,19 +505,21 @@ class RightPanel(QWidget):
         self._btn_loaded_advance.setEnabled(False)           # ロード済み0件では無効
         self._btn_loaded_advance.clicked.connect(self.sig_loaded_advance_requested.emit)
         self._loaded_header = _GroupHeader(
-            "Loaded", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance])
-        self._loaded_header.clicked.connect(self._toggle_loaded_group)
+            "Loaded", right_widgets=[self._btn_loaded_metric, self._btn_loaded_advance],
+            icon="\U0001F4BB")      # 💻 マニュアルの「Session」＝いまメモリにあるもの
         v.addWidget(self._loaded_header)
 
         body = QWidget()
+        body.setObjectName("rpGroupBody")
         bv = QVBoxLayout(body)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(0)
         bv.addWidget(self._make_loaded_body(), stretch=1)   # 内側QSplitterは廃止
 
         btn_row = QWidget()
+        btn_row.setObjectName("rpButtonRow")
         btn_layout = QHBoxLayout(btn_row)
-        btn_layout.setContentsMargins(4, 4, 4, 4)
+        btn_layout.setContentsMargins(0, 8, 0, 0)   # 左右はグループの余白に任せ、表と同じ幅にする
         self._btn_unload_all = QPushButton("Unload All")
         # アイコンはテキストの左（Qt既定の並び）。assets/download-x.svg は自作 ―
         # Tablerのdownloadのトレイはそのまま、矢印を×に差し替えたもの
@@ -483,8 +533,6 @@ class RightPanel(QWidget):
         bv.addWidget(btn_row)
         v.addWidget(body, stretch=1)
 
-        self._loaded_group = container
-        self._loaded_body = body
         return container
 
     def _make_loaded_body(self) -> QWidget:
@@ -493,6 +541,7 @@ class RightPanel(QWidget):
         ）。10本のシグナルをそのまま中継し、
         右クリックだけ`_on_loaded_context_menu`で受ける。"""
         self._loaded_view = LoadedTreeView()
+        self._loaded_view.setMinimumHeight(_GROUP_MIN_VIEW_HEIGHT)
         self._loaded_view.sig_source_visibility.connect(self.sig_source_visibility)
         self._loaded_view.sig_tree_visibility.connect(self.sig_tree_visibility)
         self._loaded_view.sig_source_lock_changed.connect(self.sig_source_lock_changed)
@@ -505,38 +554,6 @@ class RightPanel(QWidget):
         self._loaded_view.sig_tree_renamed.connect(self.sig_tree_renamed)
         self._loaded_view.sig_context_menu_requested.connect(self._on_loaded_context_menu)
         return self._loaded_view
-
-    def _toggle_project_group(self):
-        self._set_group_expanded("project", not self._project_body.isVisible())
-
-    def _toggle_loaded_group(self):
-        self._set_group_expanded("loaded", not self._loaded_body.isVisible())
-
-    def _set_group_expanded(self, which: str, expanded: bool):
-        """グループの本体を出し入れする。QSplitterは子を隠しただけでは縮まないので、
-        コンテナのmaximumHeightを見出しの高さに固定するのがセット。"""
-        if which == "project":
-            container, body, header = (self._project_group, self._project_body,
-                                       self._project_header)
-        else:
-            container, body, header = (self._loaded_group, self._loaded_body,
-                                       self._loaded_header)
-        if body.isVisible() == expanded:
-            return
-
-        # 全展開から崩れる瞬間の配分を控える（両方折り畳むとQSplitterが忘れるため）
-        if self._project_body.isVisible() and self._loaded_body.isVisible():
-            self._outer_sizes_before_collapse = self._outer_splitter.sizes()
-
-        body.setVisible(expanded)
-        header.set_expanded(expanded)
-        container.setMaximumHeight(
-            QWIDGETSIZE_MAX if expanded else header.sizeHint().height())
-
-        if (self._project_body.isVisible() and self._loaded_body.isVisible()
-                and self._outer_sizes_before_collapse is not None):
-            self._outer_splitter.setSizes(self._outer_sizes_before_collapse)
-            self._outer_sizes_before_collapse = None
 
     def _update_loaded_buttons_enabled(self):
         """ロード済みが0件なら下部の「Unload All」と見出しの「Advance」・⇅を無効化する。
@@ -638,6 +655,15 @@ class RightPanel(QWidget):
         """
         self._loaded_view.set_highlight(source_id, tree_id)
 
+    def toggle_selected_visible(self) -> tuple[str, int, bool] | None:
+        """ロード済みパネルで選択中の行のeyeを反転する（Eキー）。
+
+        実体は`LoadedTreeView.toggle_selected_visible`。eyeクリックと同じく
+        `sig_source_visibility`/`sig_tree_visibility`が出る。
+        戻り値は (kind, ident, 反転後のvisible)、選択が無ければ None。
+        """
+        return self._loaded_view.toggle_selected_visible()
+
     def set_advance_enabled(self, enabled: bool):
         """Advanceボタンと見出しの⇅ボタンの有効・無効（プロジェクト未オープン時は無効、
         。名前はAdvanceだけを指しているが、⇅の面倒もここで見る、
@@ -673,4 +699,5 @@ class RightPanel(QWidget):
             lambda load, s=sig, i=obj_id: s.emit(i, load),
             lambda: self.sig_adjacent_load_requested.emit(kind, obj_id),
             on_rename, on_unassign, on_delete,
+            on_properties=lambda: self.sig_properties_requested.emit(kind, obj_id),
         )

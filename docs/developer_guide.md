@@ -179,7 +179,7 @@ This is the only file ever replaced: temp file → fsync → `os.replace`.
   "next_tree_id": 13,
   "sources": {
     "1": {
-      "name": "tree_369460_8074920_01.las",
+      "name": "tree_369460_8074920_01",
       "ref": "000012-a3f1",
       "n_points": 5234109,
       "n_assigned": 251043,
@@ -209,13 +209,19 @@ This is the only file ever replaced: temp file → fsync → `os.replace`.
 | `sources[sid].n_points` | int | rows in `raw/sources/<sid>/xyz.npy` |
 | `sources[sid].n_assigned` | int | count of `assignment > 0` (cache) |
 | `sources[sid].bbox` | [[x,y,z],[x,y,z]] | min / max |
+| `sources[sid].origin_path` | str (optional) | absolute path of the imported file (every tile of a split file has the same one) |
+| `sources[sid].imported_at` | str (optional) | import time, UTC, RFC 3339 |
 | `trees[tid].name` | str | user-given tree name |
 | `trees[tid].ref` | str | rev of `data/trees/<tid>/<ref>/` |
 | `trees[tid].n_points` | int | point count |
 | `trees[tid].sources` | {sid: count} | per-source point counts |
 | `trees[tid].bbox` | [[x,y,z],[x,y,z]] | min / max |
+| `trees[tid].created_at` | str (optional) | Create Tree time, UTC, RFC 3339 |
+| `trees[tid].modified_at` | str (optional) | last save that rewrote the tree's points (including losing points to another tree) or renamed it |
 
 - Object keys are strings (`"1"`), converted with `int()` on read.
+- The optional keys are only for the Properties dialog. Catalogs written before they existed lack
+  them; they read as `None` and are written only when set. `json_version` stays 3.
 - Colors are not saved; they are reassigned from `PALETTE_COLORS` by ID order.
 - View state (eye / lock / clip) is not in the catalog; it goes to `session/` (§10).
 
@@ -414,12 +420,46 @@ Removed in v3; **do not reintroduce**:
 
 Import always finishes with the new sources **unloaded**; only Project panel rows are added.
 
-0. Reject names that collide (extension dropped, case-insensitive, `core.tree_store.source_name_key`)
+The GUI first opens the Import dialog (`ui/import_dialog.py`): left = input files (LAS header only,
+via `core.import_plan.read_point_summary`), right = the source name each becomes, editable, with the
+catalog's existing sources listed above; an Import options panel (tile splitting) sits to the right and a
+wide Import button below. Per-output problems (`core.import_plan.plan_outputs`: unreadable
+header, too many tiles, empty name, a name containing `.`, step-0 collisions) are shown inline and
+disable Import. The chosen names and grids go to `TreeStore.import_las_files(paths, names=..., grids=...)`.
+
+**Source names.** New names are stored **without an extension** and may not contain `.`: the default
+is the file stem with `.` replaced by `_` (`plot_1.2.las` → `plot_1_2`, `core.tree_store.default_source_name`),
+and `import_las_files` rejects a name with `.` (`ValueError`). Projects made before this keep names such
+as `a.las`; `core.tree_store.source_display_name` drops only a trailing `.las`/`.laz` (case-insensitive),
+so both forms show as `a` in every panel/dialog, and `source_name_key` (its casefold) treats them as the
+same name. Display and comparison of source names go only through these two functions, never
+`Path(name).stem` (which would cut `plot.v2` to `plot`). Export writes `<display name>.las`.
+
+**Input formats** (`core/point_reader.py`). `.las`/`.laz` are read with laspy; `.ply` with the
+numpy-only reader `core/ply_io.py` (ascii / binary little- or big-endian; only `vertex` `x`/`y`/`z`,
+other properties and elements skipped; a list property in `vertex` is rejected). Both are read as
+`(n, 3)` float64 chunks, so the import steps below do not depend on the format. A PLY header has no
+bounds, so the dialog scans all points once (`scan_bbox_xy`) when tile splitting needs the extent.
+
+**Tile splitting** (`core/tiling.py`). With "Split into tiles" on, a file whose header XY extent is
+wider than one tile gets a `TileGrid`: square tiles of the chosen size, origin at the header's XY
+minimum. Tile `k = iy*nx + ix` (south-west first, west→east, then south→north). Each non-empty tile
+becomes one source named `<name>_<k+1>`, zero-padded to the digits of `nx*ny`; empty tiles are
+not created, so numbers can be skipped. Files that fit in one tile are imported whole under their own
+name. Step 0 checks **every** tile name of the grid, including tiles that will turn out empty (the
+dialog cannot know which without reading all points). `project_store.import_las_tiled_to_npy` reads
+the LAS twice (no temp file, one chunk of memory): *Scanning* counts points per tile with
+`bincount`; *Splitting* gives the non-empty tiles consecutive `sid`s in `k` order, allocates each
+`xyz.npy` with `open_memmap`, and copies each chunk's points (stable-sorted by tile, so file order is
+kept within a tile). The dialog caps a file at `MAX_TILES_PER_FILE` tiles.
+
+0. Reject names that collide (trailing `.las`/`.laz` dropped, case-insensitive, `core.tree_store.source_name_key`)
    with existing sources or each other, before writing anything (`DuplicateSourceNameError`).
    This is a guard, not a catalog invariant (older projects may contain duplicates).
 1. Allocate rev `R`.
 2. Per LAS: issue `sid` from `next_source_id`; stream `chunk_iterator` into
    `raw/sources/<sid>/xyz.npy` via `open_memmap`; write a zero `data/sources/<sid>/R/assignment.npy`; fsync.
+   A tiled LAS does the same per non-empty tile, with consecutive `sid`s.
 3. Write `revs/R.json` with the new entries.
 4. Replace `project.json` ← commit point.
 5. Garbage collection.

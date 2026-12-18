@@ -221,7 +221,7 @@ MIST/
 
   "sources": {
     "1": {
-      "name": "tree_369460_8074920_01.las",
+      "name": "tree_369460_8074920_01",
       "ref": "000012-a3f1",
       "n_points": 5234109,
       "n_assigned": 251043,
@@ -252,13 +252,19 @@ MIST/
 | `sources[sid].n_points` | int | `raw/sources/<sid>/xyz.npy` の行数 |
 | `sources[sid].n_assigned` | int | `assignment > 0` の点数（未分類 % の算出用キャッシュ） |
 | `sources[sid].bbox` | [[x,y,z],[x,y,z]] | min / max |
+| `sources[sid].origin_path` | str（任意） | インポート元ファイルの絶対パス（タイル分割は全タイル同じ） |
+| `sources[sid].imported_at` | str（任意） | インポート時刻（UTC、RFC 3339） |
 | `trees[tid].name` | str | 個体名（ユーザー入力・任意文字列） |
 | `trees[tid].ref` | str | `data/trees/<tid>/<ref>/` を指す rev ID |
 | `trees[tid].n_points` | int | 個体の点数 |
 | `trees[tid].sources` | {sid(str): 点数(int)} | 由来ソースと点数のサマリ。開始位置は持たない |
 | `trees[tid].bbox` | [[x,y,z],[x,y,z]] | 表示範囲・カメラ初期化用 |
+| `trees[tid].created_at` | str（任意） | Create Tree の時刻（UTC、RFC 3339） |
+| `trees[tid].modified_at` | str（任意） | 点を書き直した保存（他の個体に点を奪われた場合を含む）か改名の最後の時刻 |
 
 - **オブジェクトキーは必ず文字列**（`"1"`）。読み込み時に `int()` へ変換する
+- **任意キーは Properties ダイアログの表示用だけ。** 追加前の目録には無く、読むと `None`、
+  値があるときだけ書く。`json_version` は 3 のまま
 - **色（source_colors / tree_colors）は保存しない。** `PALETTE_COLORS` から ID 順に毎回再割り当てする
 - **view_state（表示 / 非表示・ロック・クリップ）は目録には保存しない。** 作業状態として
   世代管理の外の `session/` に保存し、開くときに再開するかを選べる（§10）
@@ -573,9 +579,43 @@ v2 は 1 回の保存で複数のファイルを上書き・置換していた�
 インポートは**常にアンロード状態で完了する**。
 3D ビューには何も出ず、プロジェクトパネルに行が増えるだけである。
 
+GUI ではまず Import ダイアログ（`ui/import_dialog.py`）を開く。左に入力ファイル
+（点数とサイズはヘッダだけ読む、`core.import_plan.read_point_summary`）、右にそれぞれが
+登録される Source 名（編集可）を 1 行ずつ対応させ、目録の既存ソースを上部に並べる。
+その右に Import options パネル（タイル分割の設定）、下に横長の Import ボタンを置く。
+出力ごとの問題（ヘッダが読めない・タイルが多すぎる・空名・「.」を含む名前・手順 0 の衝突、
+`core.import_plan.plan_outputs`）はその場で赤く示し、解消するまで Import を押せない。
+決めた名前と格子は `TreeStore.import_las_files(paths, names=..., grids=...)` に渡る。
+
+**ソース名**。新しい名前は**拡張子なし**で目録に保存し、「.」は使えない。初期名はファイル名の stem の
+「.」を「_」にしたもの（`plot_1.2.las` → `plot_1_2`、`core.tree_store.default_source_name`）で、
+`import_las_files` は「.」を含む名前を `ValueError` で拒む。これより前に作ったプロジェクトの名前は
+`a.las` のように拡張子付きのまま残る。`core.tree_store.source_display_name` は末尾の `.las`/`.laz`
+（大小無視）だけを落とすので、どちらの形もすべてのパネル・ダイアログで `a` と表示され、
+`source_name_key`（その casefold）でも同じ名前として扱われる。ソース名の表示・比較はこの 2 関数だけを
+使い、`Path(name).stem` は使わない（`plot.v2` を `plot` に削ってしまう）。Export は `<表示名>.las` に書く。
+
+**入力形式**（`core/point_reader.py`）。`.las`/`.laz` は laspy、`.ply` は numpy だけの読み取り器
+`core/ply_io.py`（ascii / binary little・big endian。`vertex` の `x`/`y`/`z` だけを読み、他のプロパティと
+要素は読み飛ばす。`vertex` の list プロパティは非対応）で読む。どちらも (n, 3) float64 のチャンク列に
+そろえるので、以下の手順は形式によらない。PLY のヘッダには範囲が無いため、タイル分割で範囲が
+必要になったときだけダイアログが全点を 1 回読む（`scan_bbox_xy`）。
+
+**タイル分割**（`core/tiling.py`）。「Split into tiles」がオンのとき、ヘッダの XY 範囲が
+1 タイルより広いファイルに `TileGrid` を作る。原点はヘッダの XY 最小、指定サイズの正方形タイル。
+タイル番号は `k = iy*nx + ix`（南西から、西→東、次に南→北）。空でないタイルごとに 1 ソースになり、
+名前は `<名前>_<k+1>`（`nx*ny` の桁数で 0 埋め）。空のタイルは作らないので番号は欠番になり得る。
+1 タイルに収まるファイルは分割せず、元の名前のまま入る。手順 0 の同名検査は、空になるかもしれない
+タイルも含めた**格子の全タイル名**で行う（全点を読むまでどれが空か分からず、ダイアログ表示と
+そろえるため）。`project_store.import_las_tiled_to_npy` は LAS を 2 回読む（一時ファイルなし、
+メモリは 1 チャンク分）: *Scanning* で `bincount` によりタイル別点数を数え、*Splitting* で空でない
+タイルに k 順で連番の `sid` を割り当て、各 `xyz.npy` を `open_memmap` で確保し、チャンクをタイル順に
+stable sort して書き分ける（タイル内は元ファイルの順）。ダイアログは 1 ファイルのタイル数を
+`MAX_TILES_PER_FILE` までに制限する。
+
 手順:
 
-0. 目録の既存ソース名、および今回の入力どうしで、**拡張子を落として大文字小文字を
+0. 目録の既存ソース名、および今回の入力どうしで、**末尾の `.las`/`.laz` を落として大文字小文字を
    無視した名前**（`core.tree_store.source_name_key`）が衝突しないことを確かめる。
    1 件でも衝突すれば、rev を採番する前に中止する（1 ファイルも書かない、
    `DuplicateSourceNameError`）。
@@ -589,6 +629,7 @@ v2 は 1 回の保存で複数のファイルを上書き・置換していた�
      laspy の `chunk_iterator` から直接書き込む（ピークは 1 チャンク分）
    - ゼロで埋めた `data/sources/<sid>/R/assignment.npy` を書く
    - `fsync`
+   - タイル分割するファイルは、空でないタイルごとに連番の `sid` で同じことをする
 3. 目録に各ソースのエントリを追加して `revs/R.json` を書く
 4. `project.json` を置換する ← ★ コミット点
 5. ゴミ回収

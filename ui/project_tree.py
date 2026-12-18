@@ -77,13 +77,13 @@ sig_context_menu_requested  ：　(row_widget, pos, is_source, obj_id, loaded) �
 
 from __future__ import annotations
 
-import os.path
 
 from PyQt5.QtCore import Qt, QItemSelectionModel, QRect, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItem, QStandardItemModel
 from PyQt5.QtWidgets import QHeaderView, QStyledItemDelegate, QStyleOptionViewItem, QTreeView
 
 from core.panel_metrics import PROJECT_METRICS, format_metric, metric_spec, sorted_ids
+from core.tree_store import source_display_name
 from ui.widgets import _load_svg_icon
 
 _ITEM_INDENT = 14   # ui/right_panel.py の _ITEM_INDENT と同じ値（子行の字下げ）
@@ -101,7 +101,7 @@ _COUNT_FG = QColor("#888")
 _ITEM_FG = QColor("#ccc")
 
 _QSS = """
-QTreeView { background-color: #1e1e1e; border: none; outline: none; }
+QTreeView { background-color: #1e1e1e; border: 1px solid #444; outline: none; }
 QTreeView::item { padding: 1px 0; }
 /* 列ヘッダーの背景は Source/Tree のフォルダ行と同じグレー（_FOLDER_BG = #333）にする。
    列間の区切りは border-right（最後の列だけは右端に線が残らないよう外す）。 */
@@ -287,9 +287,9 @@ class ProjectTreeView(QTreeView):
 
             src_names, src_metrics, src_loaded = self._source_args or ({}, {}, {})
             tree_names, tree_metrics, tree_loaded = self._tree_args or ({}, {}, {})
-            # Path(name).stemと同じ結果を、2202件規模でも軽いos.path.splitextで求める
-            # （計測では2202行の描画時間の1/4近くをPathオブジェクト構築が占めていた）
-            src_display = {sid: os.path.splitext(name)[0] for sid, name in src_names.items()}
+            # source_display_nameは文字列操作だけなので2202件規模でも軽い
+            # （Path(name).stemは描画時間の1/4近くをPathオブジェクト構築が占めていた）
+            src_display = {sid: source_display_name(name) for sid, name in src_names.items()}
 
             # フォルダ項目はモデルに挿す前に子を全部appendRowする
             src_folder, src_count = self._build_folder(

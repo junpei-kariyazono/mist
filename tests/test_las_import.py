@@ -200,3 +200,91 @@ def test_import_never_deletes_raw_of_a_sid_in_the_catalog(las_file, tmp_path, bu
                              ps.new_rev_id(built_project.meta.rev))
 
     assert raw_path.read_bytes() == before
+
+
+# ──────────────────────────────────────
+# タイル分割インポート import_las_tiled_to_npy
+# ──────────────────────────────────────
+
+from core.tiling import TileGrid, tile_index  # noqa: E402
+
+
+def _tiled_xyz():
+    """3×2 の格子（10 m）のうち、タイル k=1（中央下）だけが空になる点群。"""
+    rng = np.random.default_rng(5)
+    xyz = rng.random((600, 3)) * [30, 20, 5]
+    in_k1 = (xyz[:, 0] >= 10) & (xyz[:, 0] < 20) & (xyz[:, 1] < 10)
+    xyz = xyz[~in_k1]
+    xyz[0] = [0.0, 0.0, 1.0]       # 格子の原点をデータの最小に合わせる
+    xyz[1] = [29.99, 19.99, 1.0]
+    return xyz
+
+
+def _import_tiled(path, folder, cat, grid, first_sid=1, **kwargs):
+    rev = ps.new_rev_id(cat.rev)
+    return ps.import_las_tiled_to_npy(path, folder, cat, first_sid, rev, grid, **kwargs), rev
+
+
+def test_tiled_import_partitions_every_point_once(tmp_path, empty_cat, monkeypatch):
+    monkeypatch.setattr(ps, "CHUNK_SIZE", 97)   # 複数チャンクでタイルの書き込み位置が進むこと
+    xyz = _tiled_xyz()
+    path = tmp_path / "wide.las"
+    _write_las(path, xyz)
+    folder = tmp_path / "project"
+    grid = TileGrid(0.0, 0.0, 10.0, 3, 2)
+
+    tiles, rev = _import_tiled(path, folder, empty_cat, grid)
+
+    # 空のタイル k=1 は作られず、sidは空でないタイルにk順で連番
+    assert [t["tile"] for t in tiles] == [0, 2, 3, 4, 5]
+    assert [t["source_id"] for t in tiles] == [1, 2, 3, 4, 5]
+    assert not ps.raw_xyz_path(folder, 6).parent.exists()
+
+    las = laspy.read(str(path))   # 量子化後の座標（LASのscale/offset込み）で比べる
+    quantized = np.column_stack([np.asarray(las.x), np.asarray(las.y), np.asarray(las.z)])
+    expected_k = tile_index(quantized[:, 0], quantized[:, 1], grid)
+    got = []
+    for t in tiles:
+        part = np.load(ps.raw_xyz_path(folder, t["source_id"]))
+        assert len(part) == t["n_points"]
+        # そのタイルの点だけが、元ファイルの順のまま入っている
+        assert np.allclose(part, quantized[expected_k == t["tile"]], atol=1e-6)
+        lo, hi = t["bbox"]
+        assert np.allclose(lo, part.min(axis=0)) and np.allclose(hi, part.max(axis=0))
+        assign = np.load(folder / ps.DATA_DIRNAME / ps.SOURCES_DIRNAME
+                         / f"{t['source_id']:04d}" / rev / "assignment.npy")
+        assert assign.shape == (len(part),) and (assign == 0).all()
+        got.append(part)
+    assert sum(len(p) for p in got) == len(xyz)
+
+
+def test_tiled_import_reports_phases_and_progress(tmp_path, empty_cat):
+    xyz = _tiled_xyz()
+    _write_las(tmp_path / "wide.las", xyz)
+    phases, calls = [], []
+    _import_tiled(tmp_path / "wide.las", tmp_path / "project", empty_cat,
+                  TileGrid(0.0, 0.0, 10.0, 3, 2),
+                  on_progress=lambda d, t: calls.append((d, t)), on_phase=phases.append)
+    assert phases == ["Scanning", "Splitting"]
+    assert calls.count((len(xyz), len(xyz))) == 2   # フェーズごとに最後まで進む
+
+
+def test_tiled_import_reclaims_leftovers_of_unlisted_sids(tmp_path, empty_cat):
+    xyz = _tiled_xyz()
+    _write_las(tmp_path / "wide.las", xyz)
+    folder = tmp_path / "project"
+    stale = ps.raw_xyz_path(folder, 3)
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"half-written")
+
+    tiles, _ = _import_tiled(tmp_path / "wide.las", folder, empty_cat,
+                             TileGrid(0.0, 0.0, 10.0, 3, 2))
+    assert len(np.load(stale)) == tiles[2]["n_points"]
+
+
+def test_tiled_import_refuses_to_overwrite_a_listed_source(tmp_path, built_project):
+    xyz = _tiled_xyz()
+    _write_las(tmp_path / "wide.las", xyz)
+    with pytest.raises(FileExistsError):
+        _import_tiled(tmp_path / "wide.las", built_project.folder, built_project.meta,
+                      TileGrid(0.0, 0.0, 10.0, 3, 2), first_sid=2)

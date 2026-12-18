@@ -55,6 +55,7 @@ LoadedTreeView.set_highlight       ：　外部（Identify）からの選択。�
 LoadedTreeView.edit_tree_name      ：　指定した個体の名前セルの編集を開始する（右クリックメニュー用）
 LoadedTreeView.row_count           ：　Source＋Treeの行数（`RightPanel`のボタン有効化に使う）
 LoadedTreeView.set_all_visible     ：　全行のeye列をその場で書き換える（モデルは作り直さない）
+LoadedTreeView.toggle_selected_visible：　選択中の行のeyeを反転する（Eキー。eyeクリックと同じ経路）
 LoadedTreeView.refresh             ：　モデルを作り直す（展開状態・選択・スクロール位置を保ったまま）
 
 [内部処理]
@@ -69,6 +70,7 @@ LoadedTreeView._apply_sort_indicator：　ソートの矢印をName/値のうち
 LoadedTreeView.mousePressEvent     ：　フォルダ開閉→トグル列→選択解除→標準選択、の順で判定する
 LoadedTreeView.mouseDoubleClickEvent：　2回目の押下もmousePressEventへ回す（連打で選択トグルが
                                       飲まれないように。ダブルクリックでの改名はしない）
+LoadedTreeView.keyPressEvent       ：　Eキーは先頭文字検索に使わず親（MistApp）へ流す
 LoadedTreeView._handle_toggle_click：　lock/eye/色見本クリックの処理（選択は動かさない）
 LoadedTreeView._on_selection_changed：　選択変更→sig_source_highlighted/sig_tree_highlighted
 LoadedTreeView._on_expanded        ：　フォルダの展開シグナル→三角の更新＋状態の記憶
@@ -98,7 +100,6 @@ sig_context_menu_requested  ：　(viewport, pos, is_source, ident) ―
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from PyQt5.QtCore import Qt, QModelIndex, QItemSelectionModel, QRect, QSize, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItem, QStandardItemModel
@@ -110,7 +111,7 @@ from core.panel_metrics import (
     METRIC_DISTANCE, METRIC_PROG, MetricSpec, format_metric, loaded_metrics, metric_spec,
     sorted_ids,
 )
-from core.tree_store import PALETTE_COLORS
+from core.tree_store import PALETTE_COLORS, source_display_name
 from ui.widgets import _load_icon, _load_svg_icon, _show_palette_popup
 
 _ITEM_INDENT = 14          # 子行の字下げ（旧 right_panel._ITEM_INDENT と同じ値）
@@ -137,7 +138,7 @@ _ITEM_FG = QColor("#ccc")
 # 選択のハイライト色はQt（Fusion）の既定（#308cc6、Active/Inactive同値）のまま。
 # QTreeView::item:selected は書かない。
 _QSS = """
-QTreeView { background-color: #1e1e1e; border: none; outline: none; }
+QTreeView { background-color: #1e1e1e; border: 1px solid #444; outline: none; }
 QTreeView::item { padding: 1px 0; }
 /* 列ヘッダーの背景は Source/Tree のフォルダ行と同じグレー（_FOLDER_BG = #333）にする。
    列間の区切りは border-right（最後の列だけは右端に線が残らないよう外す）。
@@ -421,7 +422,7 @@ class LoadedTreeView(QTreeView):
                 self._source_args or ({}, {}, {}, {}, None))
             tree_names, tree_colors, tree_metrics, tree_locked, tree_visible = (
                 self._tree_args or ({}, {}, {}, {}, None))
-            src_display = {sid: Path(name).stem for sid, name in src_names.items()}
+            src_display = {sid: source_display_name(name) for sid, name in src_names.items()}
 
             src_folder, src_blanks = self._build_folder(
                 "source", "Source", self._source_icon,
@@ -619,6 +620,38 @@ class LoadedTreeView(QTreeView):
                 eye.setData(visible, _ROLE_VISIBLE)
                 eye.setIcon(icon)
         self._update_header_eye_icon()
+
+    def toggle_selected_visible(self) -> tuple[str, int, bool] | None:
+        """選択中の行のeyeを反転する（MistAppのEキー）。
+
+        行のeyeクリック（`_handle_toggle_click`のCOL_EYE分岐）をそのまま通すので、
+        アイコン・ヘッダー・`sig_*_visibility`の順も同じ。モデルは作り直さず、選択も動かさない
+        （非表示にした行は選ばれたままなので、もう一度押せば戻る）。
+        戻り値は (kind, ident, 反転後のvisible)。選択が無ければ None。
+        """
+        sel = self.selected()
+        if sel is None:
+            return None
+        kind, ident = sel
+        items = self._source_name_items if kind == "source" else self._tree_name_items
+        name_item = items.get(ident)
+        if name_item is None:
+            return None
+        eye_index = name_item.index().siblingAtColumn(COL_EYE)
+        self._handle_toggle_click(eye_index)
+        eye = self.model().itemFromIndex(eye_index)
+        return kind, ident, bool(eye.data(_ROLE_VISIBLE))
+
+    def keyPressEvent(self, event):
+        """Eキー（修飾なし）は`QTreeView`の先頭文字検索に食わせず、親へ流す。
+
+        パネルで行を選んだ直後はフォーカスがここにあり、そのままだとEが
+        `keyboardSearch`に消費されて`MistApp.keyPressEvent`（表示切替）へ届かない。
+        """
+        if event.key() == Qt.Key_E and event.modifiers() == Qt.NoModifier:
+            event.ignore()
+            return
+        super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
         """段階の順で判定する。フォルダ判定をトグル列の判定より先に行う

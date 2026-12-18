@@ -71,7 +71,6 @@ _freeze_row_height    ：　全行を先頭1行の実測高さで固定する（
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
 from PyQt5.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, pyqtSignal
@@ -85,7 +84,7 @@ from PyQt5.QtWidgets import (
 from core.format_utils import format_point_count
 from core.object_table import build_source_rows, build_tree_rows, format_bytes
 from core.text_match import matches_query
-from core.tree_store import TreeStore
+from core.tree_store import TreeStore, source_display_name
 from ui.adjacent_load_dialog import _MEMORY_WARN_BYTES
 from ui.widgets import _load_svg_icon
 
@@ -413,7 +412,7 @@ class AdvanceTableDialog(QDialog):
             table.setItem(row, 0, dot)
             self._source_dot_items[r.source_id] = dot
 
-            name_item = QTableWidgetItem(Path(r.name).stem)
+            name_item = QTableWidgetItem(source_display_name(r.name))
             name_item.setData(_RAW_NAME_ROLE, r.name)  # 拡張子つきでも当たるように
             table.setItem(row, _SOURCE_NAME_COL, name_item)
             table.setItem(row, 2, _NumItem(format_point_count(r.n_points), r.n_points))

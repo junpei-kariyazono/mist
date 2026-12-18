@@ -31,7 +31,7 @@ from core.tree_store import (
     POOL_SOURCE, POOL_TREE, TreeStore, layer_id,
     ProjectPointerMissingError, ProjectRefsMissingError,
     DuplicateSource, DuplicateSourceNameError,
-    source_name_key, find_duplicate_sources,
+    source_name_key, source_display_name, default_source_name, find_duplicate_sources,
 )
 
 
@@ -689,6 +689,28 @@ def test_source_name_key_ignores_extension_and_case():
     assert source_name_key("a.las") == source_name_key("A.LAZ") == source_name_key("a")
 
 
+def test_source_name_key_keeps_other_dots():
+    """落とすのは .las/.laz だけ。古い名前 plot.v1.las と plot.v2.las は別物。"""
+    assert source_name_key("plot.v1.las") != source_name_key("plot.v2.las")
+    assert source_name_key("plot.v2.las") == source_name_key("plot.v2")
+
+
+def test_source_display_name_drops_only_las_laz():
+    assert source_display_name("a.las") == "a"
+    assert source_display_name("b.LAZ") == "b"
+    assert source_display_name("plot.v2") == "plot.v2"
+    assert source_display_name("plot.v2.las") == "plot.v2"
+    assert source_display_name("x.ply") == "x.ply"
+    assert source_display_name("plot_a") == "plot_a"
+    assert source_display_name(".las") == ".las"      # 名前が拡張子だけなら落とさない
+
+
+def test_default_source_name_has_no_extension_and_no_dot():
+    assert default_source_name("dir/plot_a.las") == "plot_a"
+    assert default_source_name(Path("plot_1.2.laz")) == "plot_1_2"
+    assert default_source_name("x.ply") == "x"
+
+
 def test_find_duplicate_sources_returns_empty_for_all_new_names():
     dups = find_duplicate_sources(["c.las", "d.las"], {1: "a.las", 2: "b.las"})
     assert dups == []
@@ -706,7 +728,7 @@ def test_find_duplicate_sources_detects_duplicates_within_the_batch():
     p2 = Path("dir2/p.las")
     dups = find_duplicate_sources([p1, p2], {1: "a.las", 2: "b.las"})
     assert len(dups) == 1
-    assert dups[0] == DuplicateSource(path=p2, conflict="p.las", in_catalog=False)
+    assert dups[0] == DuplicateSource(path=p2, conflict="p", in_catalog=False)
 
 
 def test_find_duplicate_sources_reports_every_occurrence_after_the_first():
@@ -714,8 +736,8 @@ def test_find_duplicate_sources_reports_every_occurrence_after_the_first():
     p1, p2, p3 = Path("p.las"), Path("dir2/p.las"), Path("dir3/P.LAS")
     dups = find_duplicate_sources([p1, p2, p3], {})
     assert len(dups) == 2
-    assert dups[0] == DuplicateSource(path=p2, conflict="p.las", in_catalog=False)
-    assert dups[1] == DuplicateSource(path=p3, conflict="p.las", in_catalog=False)
+    assert dups[0] == DuplicateSource(path=p2, conflict="p", in_catalog=False)
+    assert dups[1] == DuplicateSource(path=p3, conflict="p", in_catalog=False)
 
 
 def test_find_duplicate_sources_keeps_input_order():
@@ -821,7 +843,130 @@ def test_import_after_a_rolled_back_import_still_works(built_project, tmp_path):
     new_one = _write_las_file(tmp_path / "plot_c.las", np.full((4, 3), 1.0))
     added = store.import_las_files([new_one])
     assert added == [3]
-    assert store.meta.sources[3].name == "plot_c.las"
+    assert store.meta.sources[3].name == "plot_c"     # 拡張子なし
+
+
+# ──────────────────────────────────────
+# Importダイアログで付けた名前（names）
+# ──────────────────────────────────────
+
+def test_find_duplicate_sources_uses_given_names():
+    """names を渡すと、ファイル名ではなくその名前で判定する。"""
+    paths = [Path("dir1/a.las"), Path("dir2/x.las")]
+    assert find_duplicate_sources(paths, {1: "a.las"}, ["a_new", "y"]) == []
+    dups = find_duplicate_sources(paths, {1: "a.las"}, ["q", "Q"])
+    assert dups == [DuplicateSource(path=Path("dir2/x.las"), conflict="q", in_catalog=False)]
+
+
+def test_import_las_files_registers_given_names(built_project, tmp_path):
+    """同名のファイルでも、別名を付ければ入る。目録には付けた名前（前後空白なし）が載る。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    f = _write_las_file(tmp_path / "a.las", np.full((4, 3), 1.0))
+
+    [sid] = store.import_las_files([f], names=["  a_2026 "])
+
+    assert store.meta.sources[sid].name == "a_2026"
+    assert TreeStore.open(folder).meta.sources[sid].name == "a_2026"
+
+
+def test_import_las_files_new_name_conflicts_with_legacy_extension_name(built_project, tmp_path):
+    """目録の古い名前（拡張子付き a.las 等）と、拡張子なしの新しい名前 a は同名扱い。"""
+    store = TreeStore.open(built_project.folder)
+    legacy = next(iter(store.meta.sources.values())).name
+    f = _write_las_file(tmp_path / "x.las", np.full((4, 3), 1.0))
+    with pytest.raises(DuplicateSourceNameError):
+        store.import_las_files([f], names=[source_display_name(legacy)])
+
+
+def test_import_las_files_rejects_duplicates_among_given_names(built_project, tmp_path):
+    store = TreeStore.open(built_project.folder)
+    p1 = _write_las_file(tmp_path / "p1.las", np.full((4, 3), 1.0))
+    p2 = _write_las_file(tmp_path / "p2.las", np.full((4, 3), 2.0))
+
+    with pytest.raises(DuplicateSourceNameError) as e:
+        store.import_las_files([p1, p2], names=["same", "SAME"])
+    assert e.value.duplicates[0].in_catalog is False
+    assert store.meta.next_source_id == 3
+
+
+def _wide_las(path):
+    """3×1 の格子（10 m）で、中央のタイルだけが空になるLAS。"""
+    xyz = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [25.0, 5.0, 2.0], [29.0, 9.0, 3.0]])
+    return _write_las_file(path, xyz)
+
+
+def test_import_las_files_splits_into_tiles(built_project, tmp_path):
+    """格子のあるファイルは空でないタイルごとに1ソース。名前は格子位置の番号（欠番あり）。"""
+    from core.tiling import TileGrid
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+    wide = _wide_las(tmp_path / "wide.las")
+    small = _write_las_file(tmp_path / "small.las", np.full((4, 3), 1.0))
+    phases = []
+
+    added = store.import_las_files([wide, small], names=["plot", "small"],
+                                   grids=[TileGrid(0.0, 0.0, 10.0, 3, 1), None],
+                                   on_phase=phases.append)
+
+    assert added == [3, 4, 5]
+    assert [store.meta.sources[s].name for s in added] == ["plot_1", "plot_3", "small"]
+    assert [store.meta.sources[s].n_points for s in added] == [2, 2, 4]
+    assert store.meta.parent == old_rev          # まとめて1世代
+    assert phases == ["Scanning", "Splitting", "Reading"]
+    reopened = TreeStore.open(folder)
+    assert ps.check_refs(folder, reopened.meta) == []
+
+
+def test_import_las_files_checks_every_tile_name(built_project, tmp_path):
+    """空になるタイル（plot_2）の名前も同名検査に入る。1ファイルも書かない。"""
+    from dataclasses import replace
+    from core.tiling import TileGrid
+    store = TreeStore.open(built_project.folder)
+    wide = _wide_las(tmp_path / "wide.las")
+    store.meta.sources[1] = replace(store.meta.sources[1], name="PLOT_2.laz")
+
+    with pytest.raises(DuplicateSourceNameError) as e:
+        store.import_las_files([wide], names=["plot"],
+                               grids=[TileGrid(0.0, 0.0, 10.0, 3, 1)])
+    assert e.value.duplicates[0].conflict == "PLOT_2.laz"
+    assert not ps.raw_xyz_path(built_project.folder, 3).parent.exists()
+
+
+def test_import_las_files_rolls_back_a_failed_tiled_import(built_project, tmp_path):
+    from core.tiling import TileGrid
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+    wide = _wide_las(tmp_path / "wide.las")
+
+    with pytest.raises(FileNotFoundError):
+        store.import_las_files([wide, tmp_path / "nope.las"], names=["plot", "nope"],
+                               grids=[TileGrid(0.0, 0.0, 10.0, 3, 1), None])
+    assert set(store.meta.sources) == {1, 2}
+    assert store.meta.next_source_id == 3
+    assert ps.load_pointer(folder).rev == old_rev
+
+    # やり直せる（残骸は目録に無いsidなので回収される）
+    added = store.import_las_files([wide], names=["plot"],
+                                   grids=[TileGrid(0.0, 0.0, 10.0, 3, 1)])
+    assert added == [3, 4]
+
+
+@pytest.mark.parametrize("names", [["only_one"], ["ok", "  "], ["ok", "dot.las"]])
+def test_import_las_files_rejects_bad_names(built_project, tmp_path, names):
+    """長さ不一致・空名・「.」を含む名前は ValueError で、1ファイルも書かない。"""
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    old_rev = store.meta.rev
+    p1 = _write_las_file(tmp_path / "p1.las", np.full((4, 3), 1.0))
+    p2 = _write_las_file(tmp_path / "p2.las", np.full((4, 3), 2.0))
+
+    with pytest.raises(ValueError):
+        store.import_las_files([p1, p2], names=names)
+    assert store.meta.rev == old_rev
+    assert not ps.raw_xyz_path(folder, 3).parent.exists()
 
 
 def test_load_source_applies_pending(built_project):
@@ -1779,3 +1924,71 @@ def test_visible_xyz_bounds_correct_after_unload_and_reload(built_project):
     xyz = store.pool_xyz(key)
     remaining = xyz[mask]
     assert store.visible_xyz_bounds() == _xyz_bounds_of(remaining)
+
+
+# ──────────────────────────────────────
+# Propertiesの記録（origin_path / imported_at / created_at / modified_at）
+# ──────────────────────────────────────
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    """ps.utc_now_iso を呼ぶたびに1秒進む決まった時刻にする。"""
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(ps, "utc_now_iso",
+                        lambda: f"2026-12-10T00:00:{next(ticks):02d}Z"[:20])
+    return ticks
+
+
+def test_import_records_origin_path_and_time(built_project, tmp_path, fake_clock):
+    from core.tiling import TileGrid
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    wide = _wide_las(tmp_path / "wide.las")
+    small = _write_las_file(tmp_path / "small.las", np.full((4, 3), 1.0))
+
+    added = store.import_las_files([wide, small], names=["plot", "small"],
+                                   grids=[TileGrid(0.0, 0.0, 10.0, 3, 1), None])
+
+    reopened = TreeStore.open(folder)
+    origins = [reopened.meta.sources[s].origin_path for s in added]
+    assert origins == [str(wide.resolve()), str(wide.resolve()), str(small.resolve())]
+    assert all(reopened.meta.sources[s].imported_at for s in added)
+    # フィクスチャの既存ソースは記録を持たないまま
+    assert reopened.meta.sources[1].origin_path is None
+
+
+def test_create_tree_records_created_and_modified(built_project, fake_clock):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    tid = store.create_tree("new_tree", {(POOL_SOURCE, 1): np.array([0, 1])})
+    created = store.meta.trees[tid].created_at
+    assert created is not None
+    store.save()
+
+    entry = TreeStore.open(folder).meta.trees[tid]
+    assert entry.created_at == created
+    assert entry.modified_at is not None and entry.modified_at > created
+
+
+def test_editing_or_renaming_a_tree_advances_modified_but_not_created(built_project, fake_clock):
+    folder = built_project.folder
+    store = TreeStore.open(folder)
+    store.load_source(1)
+    tid = store.create_tree("new_tree", {(POOL_SOURCE, 1): np.array([0])})
+    store.save()
+    first = store.meta.trees[tid]
+
+    # 別の個体に点を奪われる → 奪われた側もdirtyとして保存され modified が進む
+    store.create_tree("thief", {(POOL_TREE, tid): np.array([0])})
+    store.save()
+    after_edit = store.meta.trees[tid]
+    assert after_edit.created_at == first.created_at
+    assert after_edit.modified_at > first.modified_at
+    edited_at = after_edit.modified_at   # rename_treeはエントリをその場で書き換えるので値で取る
+
+    store.rename_tree(tid, "renamed")
+    after_rename = TreeStore.open(folder).meta.trees[tid]
+    assert after_rename.name == "renamed"
+    assert after_rename.created_at == first.created_at
+    assert after_rename.modified_at > edited_at

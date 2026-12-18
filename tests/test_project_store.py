@@ -760,3 +760,41 @@ def test_check_refs_on_legacy_project_reports_missing(tmp_path):
 
     missing = ps.check_refs(folder, cat)
     assert str(assignment_file) in missing
+
+
+# ──────────────────────────────────────
+# 任意フィールド（Propertiesの記録: origin_path / imported_at / created_at / modified_at）
+# ──────────────────────────────────────
+
+def _one_entry_catalog(src: ps.SourceEntry, tree: ps.TreeEntry) -> ps.Catalog:
+    return ps.Catalog(rev="000001-aaaa", parent=None, created_at="2026-09-07T00:00:00Z",
+                      next_source_id=2, next_tree_id=2, sources={1: src}, trees={1: tree})
+
+
+def test_optional_fields_round_trip(tmp_path):
+    bbox = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    cat = _one_entry_catalog(
+        ps.SourceEntry("plot", "000001-aaaa", 10, 2, bbox,
+                       origin_path=r"D:\lidar\plot.laz", imported_at="2026-12-10T01:02:03Z"),
+        ps.TreeEntry("t1", "000001-aaaa", 2, {1: 2}, bbox,
+                     created_at="2026-12-10T02:00:00Z", modified_at="2026-12-10T03:00:00Z"),
+    )
+    ps.commit_catalog(tmp_path, cat, prev_rev=None)
+    loaded = ps.load_catalog(tmp_path, cat.rev)
+    assert loaded.sources[1] == cat.sources[1]
+    assert loaded.trees[1] == cat.trees[1]
+
+
+def test_optional_fields_absent_in_old_catalogs_read_as_none(tmp_path):
+    """項目が無い（この機能より前の）目録は None で読め、書くときもキーを足さない。"""
+    bbox = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    cat = _one_entry_catalog(ps.SourceEntry("plot", "000001-aaaa", 10, 0, bbox),
+                             ps.TreeEntry("t1", "000001-aaaa", 0, {}, bbox))
+    ps.commit_catalog(tmp_path, cat, prev_rev=None)
+    raw = json.loads((tmp_path / ps.REVS_DIRNAME / f"{cat.rev}.json").read_text(encoding="utf-8"))
+    assert "origin_path" not in raw["sources"]["1"] and "imported_at" not in raw["sources"]["1"]
+    assert "created_at" not in raw["trees"]["1"] and "modified_at" not in raw["trees"]["1"]
+
+    loaded = ps.load_catalog(tmp_path, cat.rev)
+    assert loaded.sources[1].origin_path is None and loaded.sources[1].imported_at is None
+    assert loaded.trees[1].created_at is None and loaded.trees[1].modified_at is None

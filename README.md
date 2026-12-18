@@ -57,16 +57,22 @@ Download `MIST-<version>-setup.exe` from the
 See the [installation guide](docs/manual/01-installation.md) for Windows security
 prompts, the ZIP version, and updates.
 
+> [!NOTE]
+> The User Manual is written for **MIST v0.2.0**. Some screens and button names differ in the
+> current release (v0.2.1). To follow the manual exactly, install
+> [v0.2.0](https://github.com/junpei-kariyazono/mist/releases/tag/v0.2.0).
+
 ## 🚀 Quick start
 
 ![MIST workflow: load sources, select points, save a tree to the project, and export it as LAS](docs/manual/images/workflow-session.png)
 
 > [!IMPORTANT]
 > In the current version, import initial tree segmentation results as **one LAS/LAZ file per tree**.
-> Splitting point clouds during import is planned for a future release.
+> Wide point clouds (such as unassigned points) can be split into tiles during import
+> (**Split into tiles** in the Import window).
 
 1. **New Project** — Create a project.
-2. **Import LAS** — Import the LAS/LAZ files. In the **Project** list, right-click
+2. **Import** — Import the LAS/LAZ or PLY files. In the **Project** list, right-click
    a source and choose **Load**.
 3. **Start** and **Hide** — Click **Start**, draw a polygon around points that obscure
    the target tree, and right-click to finish. Click **Hide** to hide those points.
@@ -78,7 +84,7 @@ prompts, the ZIP version, and updates.
    **Create Tree** to save them as a corrected tree.
 6. **Unload All** — Click **Unload All** at the bottom of the **Loaded** list to
    clear the view. The corrected tree stays in the project.
-7. **Export LAS** — Select the corrected trees to export.
+7. **Export** — Select the corrected trees to export.
 
 ![Quick start buttons: the numbers match the steps above](fig/quick_start_buttons.png)
 

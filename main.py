@@ -54,6 +54,8 @@ MistApp._fit_bbox             ：　ビュー操作の対象bbox（visible→loa
 MistApp._tree_name_taken      ：　同名の個体が既にあるかの判定
 MistApp._dialog_parent        ：　モーダル表示中はその上に重ねるための親を返す
 MistApp._pick_nearest_visible ：　クリック位置に最も近い可視点を探す（Identify/Set Center共通）
+MistApp._identify_at          ：　クリック位置の点の所属をハイライト＋パネル行選択＋ラベル表示
+                          （Identifyモードと通常時クリックピック共通）
 
 [LeftPanel / RightPanelのpyqtSignalスロット（panel.sig_* / right_panel.sig_*に接続）]
 MistApp._on_open_project     ：　**既存の**プロジェクトフォルダ選択ダイアログを開く（プロジェクトでなければ断る）
@@ -61,8 +63,7 @@ MistApp._on_new_project      ：　新規プロジェクトを作るフォルダ
 MistApp._on_close_project    ：　プロジェクトを閉じる
 MistApp._on_export_points    ：　選択したソース(未分類点)・個体の点群をLASファイルとして出力
 MistApp._on_import_las       ：　LASファイルをプロジェクトにインポート（ロードはしない）。
-                          同名は進捗ダイアログの前に弾く（`_warn_duplicate_sources`）
-MistApp._warn_duplicate_sources：　同名のためインポートを中止したことを警告ダイアログで伝える
+                          対象と登録名はImportダイアログ（`ui/import_dialog.py`）で決める
 MistApp._on_source_load_requested：　ソースのロード / アンロード
 MistApp._on_tree_load_requested  ：　個体のロード / アンロード
 MistApp._on_adjacent_load_requested：　隣接ソース・個体をまとめてロード
@@ -87,13 +88,14 @@ MistApp._confirm_selection_visible：　高さクリップ範囲外の選択点�
 MistApp._on_invert_selection ：　選択範囲を反転する（Invert）
 MistApp._on_create_tree      ：　選択範囲から個体を作成
 MistApp._on_tree_visibility  ：　個体の表示/非表示の切り替え
+MistApp._on_toggle_selected_visible：　Eキーでロード済みパネルの選択行のeyeを反転
 MistApp._on_source_color_changed：　ソースの色見本クリックによる色変更
 MistApp._on_tree_color_changed  ：　個体の色見本クリックによる色変更
 MistApp._on_tree_renamed        ：　個体名の変更（同名は拒否）
 MistApp._on_tree_unassign_requested：　個体を未分類に戻す
 MistApp._on_source_delete_requested：　全点未分類のソースを削除する（v3 §4.6）
 MistApp._on_clip_undo        ：　クリップをUndo
-MistApp._on_clip_reset       ：　クリップを全表示にリセット
+MistApp._on_clip_reset       ：　クリップを全表示にリセット（隠した点があれば確認ダイアログ）
 MistApp._on_height_range_changed：　高さクリップを適用
 MistApp._on_height_range_reset  ：　高さクリップを解除
 MistApp._on_height_range_preview：　高さクリップバー操作中のプレビュー平面を毎ティック更新
@@ -104,6 +106,8 @@ MistApp._on_height_interaction_toggled：　下部バーの連続操作（ドラ
                           3DビューをLOD（間引き）表示にする唯一の入口
 MistApp._on_start_center_pick：　回転中心ピックモード開始
 MistApp._on_start_identify   ：　所属表示ピックモード開始
+MistApp._cancel_pick_modes   ：　ポリゴン/中心ピック/所属ピックを畳んでボタンを戻す
+                          （モードボタン再押下・Esc・Close Project 共通）
 MistApp._on_view_preset      ：　ビュープリセット切替（向きのみ。距離は変えない）
 MistApp._on_zoom_fit         ：　Zoom to Fit（_fit_bboxに合わせてカメラ調整）
 
@@ -112,9 +116,10 @@ MistApp._on_polygon_selected   ：　ポリゴン確定時に選択範囲を更�
 MistApp._on_selection_cancelled：　ポリゴン選択ボタンの状態をリセット
 MistApp._on_center_pick        ：　クリック位置に最も近い点を回転中心に設定
 MistApp._on_identify_pick      ：　クリック位置に最も近い点の所属(source/tree)をラベル表示
+MistApp._on_scene_click        ：　通常時の左クリック（ドラッグでない）で同じく所属を表示
 
 [Qt組み込みイベントのオーバーライド]
-MistApp.keyPressEvent：　Escでポリゴン/中心ピックをキャンセル
+MistApp.keyPressEvent：　Escでポリゴン/中心ピック/所属ピック/Height Clip Editをキャンセル
 
 [モジュール関数（クラス外）]
 _points_in_polygon：　Ray casting法によるポリゴン内判定
@@ -152,9 +157,8 @@ from PyQt5.QtCore import Qt, QTimer
 from ui import startup_splash
 startup_splash.show_message("Loading modules…")   # スプラッシュが無い（テスト時）なら何もしない
 from core.tree_store import (
-    TreeStore, POOL_SOURCE, POOL_TREE, layer_id,
+    TreeStore, POOL_SOURCE, POOL_TREE, layer_id, source_display_name,
     ProjectPointerMissingError, ProjectRefsMissingError,
-    find_duplicate_sources,
 )
 from core.las_io import save_las
 from core.format_utils import clamp_height_range, height_slider_bounds, dim_color
@@ -165,11 +169,14 @@ from ui.left_panel import LeftPanel
 from ui.right_panel import RightPanel
 from ui.new_project_dialog import NewProjectDialog
 from ui.export_dialog import ExportSelectionDialog
+from ui.import_dialog import ImportDialog
 from ui.adjacent_load_dialog import AdjacentLoadDialog
 from ui.advance_table_dialog import AdvanceTableDialog
 from ui.loaded_table_dialog import LoadedTableDialog
+from ui.properties_dialog import PropertiesDialog
 startup_splash.show_message("Loading 3D engine…")
 from core.object_table import build_loaded_rows
+from core.object_properties import source_properties, tree_properties
 from core.cloud_distance import min_distance_to_many, DEFAULT_DOWNSAMPLE_STEP
 from ui.scene import PointCloudScene, SELECTED_COLOR, ProjectionMismatchError
 
@@ -180,7 +187,6 @@ CENTER_PICK_RADIUS_PX = 20  # 回転中心ピックの許容ピクセル距離
 POINT_SIZE = 1.0
 HIGHLIGHT_COLOR = [1.0, 1.0, 1.0]  # ハイライト時の点群色（白）
 _EXPORT_CHUNK = 1_000_000  # エクスポート時にxyz.npyから拾うチャンクの点数
-_DUP_PREVIEW = 10  # 同名インポート警告ダイアログの本文に並べる最大件数
 _EMPTY_XYZ = np.empty((0, 3), dtype=np.float32)  # Height Clip Edit中、空レイヤをset_layerへ渡す用
 # 作業状態（session/、developer_guide.md §10）を書くまでの待ち。操作が続く間は延び、
 # 止まってからこの時間後に1回だけ書く
@@ -282,6 +288,7 @@ class MistApp(QMainWindow):
             on_selection_cancelled=self._on_selection_cancelled,
             on_center_pick=self._on_center_pick,
             on_identify_pick=self._on_identify_pick,
+            on_click_pick=self._on_scene_click,
             on_camera_settled=self._schedule_session_save,
         )
         splitter.addWidget(self.scene.canvas.native)
@@ -334,6 +341,7 @@ class MistApp(QMainWindow):
         p.sig_clear_selection.connect(self._on_clear_selection)
         p.sig_center_pick.connect(self._on_start_center_pick)
         p.sig_identify_pick.connect(self._on_start_identify)
+        p.sig_pick_mode_cancel.connect(self._cancel_pick_modes)
         p.sig_view_preset.connect(self._on_view_preset)
         p.sig_zoom_fit.connect(self._on_zoom_fit)
         p.sig_height_range_changed.connect(self._on_height_range_changed)
@@ -355,6 +363,7 @@ class MistApp(QMainWindow):
         rp.sig_tree_renamed.connect(self._on_tree_renamed)
         rp.sig_tree_unassign_requested.connect(self._on_tree_unassign_requested)
         rp.sig_source_delete_requested.connect(self._on_source_delete_requested)
+        rp.sig_properties_requested.connect(self._on_properties_requested)
         rp.sig_all_visible.connect(self._on_all_visible)
         rp.sig_source_load_requested.connect(self._on_source_load_requested)
         rp.sig_tree_load_requested.connect(self._on_tree_load_requested)
@@ -523,15 +532,11 @@ class MistApp(QMainWindow):
         self._identify_active = False
 
         # 進行中のモードを畳む（Escと同じ後始末）
-        self.scene.cancel_polygon_selection()
-        self.scene.cancel_center_pick_mode()
-        self.scene.cancel_identify_mode()
+        self._cancel_pick_modes()
+        self.panel.reset_polygon_button()       # ポリゴン外でも念のため（従来どおり）
         self.scene.hide_pick_label()
         self.scene.hide_height_clip_preview()
-        self.panel.reset_polygon_button()
-        self.panel.reset_center_pick_button()
-        self.panel.reset_identify_button()
-        self.panel.cancel_height_edit()         # Editを残さない（レイヤも一緒に消える）
+        self.panel.cancel_height_edit()        # Editを残さない（レイヤも一緒に消える）
 
         self.scene.discard_all_layers()         # Markersと_layer_cacheごと捨てる
         self._draw_cache.clear()                # プール配列への参照を残さない（discard_all_layers と同じ理由）
@@ -605,15 +610,15 @@ class MistApp(QMainWindow):
         self.panel.set_hide_button_enabled(False)
         self._refresh_view_bounds(reset_camera=True)
         self._update_window_title()
-        self.panel.set_project_open(True)
+        self.panel.set_project_open(True, folder.name)
         if created:
             self.panel.set_status(
                 f"Created project {folder.name}"
-                " — use Import LAS to add LAS files"
+                " — use Import to add point cloud files"
             )
             QMessageBox.information(
                 self, "Project created",
-                f"Created {folder.name}.\n\nUse Import LAS to add LAS files.",
+                f"Created {folder.name}.\n\nUse Import to add point cloud files (LAS/LAZ/PLY).",
             )
         else:
             self.panel.set_status(
@@ -729,7 +734,8 @@ class MistApp(QMainWindow):
         skipped: list[str] = []
         try:
             for i, (kind, ident) in enumerate(todo, 1):
-                name = (meta.sources[ident].name if kind == "source" else meta.trees[ident].name)
+                name = (source_display_name(meta.sources[ident].name) if kind == "source"
+                        else meta.trees[ident].name)
                 dlg.setLabelText(f"Loading {kind} {i}/{len(todo)}: {name}")
                 QApplication.processEvents()
                 if kind == "source":
@@ -918,20 +924,17 @@ class MistApp(QMainWindow):
             QMessageBox.warning(self, "Warning", "Open a project first.")
             return
 
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Select LAS files", "", "LAS files (*.las *.laz)"
-        )
-        if not paths:
-            return
-
-        # 進捗ダイアログを出す前に検査する（一瞬出てすぐ消えるのを避けるため）。
+        # 対象ファイル・登録名・タイル分割を決める。同名・空名・読めないヘッダはダイアログ内で
+        # 行ごとに示し、解消するまでImportを押せない（進捗ダイアログを出す前に済ませる）。
         # TreeStore.import_las_files側のガードは他の呼び出し元・テストのための最後の砦
-        duplicates = find_duplicate_sources(paths, self.store.source_names)
-        if duplicates:
-            self._warn_duplicate_sources(duplicates)
+        plan = ImportDialog.get_import_plan(self, self.store.source_names)
+        if not plan:
             return
+        paths = [item.path for item in plan]
+        names = [item.name for item in plan]
+        grids = [item.grid for item in plan]
 
-        progress = QProgressDialog("Reading LAS files...", None, 0, len(paths), self)
+        progress = QProgressDialog("Reading point clouds...", None, 0, len(paths), self)
         progress.setAttribute(Qt.WA_DeleteOnClose)   # _show_busyと同じ理由（closeだけでは窓が残る）
         progress.setWindowTitle("Reading")
         progress.setWindowModality(Qt.WindowModal)
@@ -939,6 +942,7 @@ class MistApp(QMainWindow):
         progress.setCancelButton(None)
 
         current_name = ""
+        phase = "Reading"   # タイル分割するファイルは Scanning → Splitting の2回読む
 
         def _on_file(index, path):
             nonlocal current_name
@@ -946,16 +950,21 @@ class MistApp(QMainWindow):
             progress.setValue(index)
             QApplication.processEvents()
 
+        def _on_phase(name):
+            nonlocal phase
+            phase = name
+
         def _on_progress(done, total):
             pct = int(done / total * 100) if total else 0
             progress.setLabelText(
-                f"Reading: {current_name}\n{done:,} / {total:,} pts  ({pct}%)"
+                f"{phase}: {current_name}\n{done:,} / {total:,} pts  ({pct}%)"
             )
             QApplication.processEvents()
 
         try:
-            added = self.store.import_las_files(paths, on_file=_on_file,
-                                                on_progress=_on_progress)
+            added = self.store.import_las_files(paths, names=names, grids=grids,
+                                                on_file=_on_file, on_progress=_on_progress,
+                                                on_phase=_on_phase)
             progress.setValue(len(paths))
         except Exception as e:
             progress.close()
@@ -969,29 +978,13 @@ class MistApp(QMainWindow):
         self._refresh_source_panel()
         self._refresh_view_bounds(reset_camera=not self.store.has_loaded_pools())
         self._update_window_title()
+        files = f"{len(paths)} file(s)"
+        if len(added) != len(paths):
+            files += f" as {len(added)} sources"
         self.panel.set_status(
-            f"Imported {len(added)} file(s) — not loaded; right-click to load"
+            f"Imported {files} — not loaded; right-click to load"
             + self._orphan_raw_note()
         )
-
-    def _warn_duplicate_sources(self, duplicates):
-        """同名のためインポートを中止したことを伝える。"""
-        lines = [
-            f"• {d.path.name} — already in the project ({d.conflict})"
-            if d.in_catalog else
-            f"• {d.path.name} — same name as {d.conflict} in this selection"
-            for d in duplicates
-        ]
-        body = "\n".join(lines[:_DUP_PREVIEW])
-        if len(lines) > _DUP_PREVIEW:
-            body += f"\n… and {len(lines) - _DUP_PREVIEW} more"
-        box = QMessageBox(QMessageBox.Warning, "Import cancelled",
-                          "No files were imported because some names clash with existing sources.\n"
-                          "Rename the files and select them again.\n\n" + body,
-                          QMessageBox.Ok, self)
-        if len(lines) > _DUP_PREVIEW:
-            box.setDetailedText("\n".join(lines))
-        box.exec_()
 
     def _on_export_points(self):
         """ロード状態と無関係に、プロジェクトフォルダのnpyから直接読んで出力する。
@@ -1009,7 +1002,8 @@ class MistApp(QMainWindow):
             return
 
         selection = ExportSelectionDialog.get_selected_ids(
-            self, self.store.source_names, self.store.source_colors,
+            self, {sid: source_display_name(n) for sid, n in self.store.source_names.items()},
+            self.store.source_colors,
             self.store.tree_names, self.store.tree_colors,
         )
         if selection is None:
@@ -1042,7 +1036,7 @@ class MistApp(QMainWindow):
                     for s in range(0, len(idx), _EXPORT_CHUNK):
                         xyz[s:s + _EXPORT_CHUNK] = mm[idx[s:s + _EXPORT_CHUNK]]
                     del mm
-                    stem = Path(self.store.meta.sources[source_id].name).stem
+                    stem = source_display_name(self.store.meta.sources[source_id].name)
                     save_las(source_out / f"{stem}.las", xyz)
                     n_sources += 1
 
@@ -1279,7 +1273,7 @@ class MistApp(QMainWindow):
         QApplication.processEvents()
         self._after_load_change(was_empty)
         dlg.close()
-        name = self.store.meta.sources[source_id].name
+        name = source_display_name(self.store.meta.sources[source_id].name)
         self.panel.set_status(
             f"{'Loaded' if load else 'Unloaded'} source: {name}"
         )
@@ -1337,12 +1331,12 @@ class MistApp(QMainWindow):
         done = 0
         for source_id in source_ids:
             done += 1
-            dlg.setLabelText(f"Loading... ({done}/{total}) {self.store.meta.sources[source_id].name}")
+            dlg.setLabelText(f"Loading... ({done}/{total}) {source_display_name(self.store.meta.sources[source_id].name)}")
             QApplication.processEvents()
             try:
                 self.store.load_source(source_id)
             except Exception as e:
-                failed.append(f"{self.store.meta.sources[source_id].name}: {e}")
+                failed.append(f"{source_display_name(self.store.meta.sources[source_id].name)}: {e}")
         for tree_id in tree_ids:
             done += 1
             dlg.setLabelText(f"Loading... ({done}/{total}) {self.store.meta.trees[tree_id].name}")
@@ -1576,6 +1570,25 @@ class MistApp(QMainWindow):
         self._selected = {}
         self.panel.set_hide_button_enabled(False)
         self._redraw()
+
+    def _on_toggle_selected_visible(self):
+        """Eキー。ロード済みパネルで選択中の行（クリックピック/Identify/パネルで選んだもの）の
+        eyeを反転する。
+
+        パネルのeyeクリックと同じ経路（`RightPanel.toggle_selected_visible` →
+        `sig_*_visibility` → `_on_source_visibility` / `_on_tree_visibility`）なので、
+        ここではステータスを出すだけ。選択が無ければその旨を出して何もしない。
+        """
+        res = self.right_panel.toggle_selected_visible()
+        if res is None:
+            self.panel.set_status("Eye: click a point or select a row first")
+            return
+        kind, ident, visible = res
+        if kind == "source":                 # パネルのkindは"source"/"tree"（PoolKeyの"src"ではない）
+            text = f"source / {source_display_name(self.store.meta.sources[ident].name)}"
+        else:
+            text = f"tree / {self.store.meta.trees[ident].name}"
+        self.panel.set_status(f"{'Shown' if visible else 'Hidden'}: {text} — press E to toggle")
 
     def _on_all_visible(self, visible: bool):
         """ロード済みパネルの共通ヘッダーのeyeで、全ソース・全個体をまとめて表示/非表示にする
@@ -2010,6 +2023,22 @@ class MistApp(QMainWindow):
                if hidden else "")
         )
 
+    def _on_properties_requested(self, kind: str, ident: int):
+        """行の右クリック「Properties...」から呼ばれる。いまの目録（未保存の個体なら
+        メモリ上のサマリ）から詳細を組み立ててダイアログで見せるだけで、何も変えない。"""
+        meta = self.store.meta
+        if kind == "source":
+            if ident not in meta.sources:
+                return
+            title = f"Source Properties - {source_display_name(meta.sources[ident].name)}"
+            rows = source_properties(meta, ident)
+        else:
+            if ident not in meta.trees:
+                return
+            title = f"Tree Properties - {meta.trees[ident].name}"
+            rows = tree_properties(meta, ident)
+        PropertiesDialog.show_properties(title, rows, self)
+
     def _on_source_delete_requested(self, source_id: int):
         """ソース行の右クリック「Delete Source」から呼ばれる（v3 §4.6）。
 
@@ -2020,7 +2049,7 @@ class MistApp(QMainWindow):
         entry = self.store.meta.sources.get(source_id)
         if entry is None:
             return
-        name = entry.name
+        name = source_display_name(entry.name)
         if entry.n_assigned > 0:
             QMessageBox.information(
                 self, "Delete Source",
@@ -2165,6 +2194,18 @@ class MistApp(QMainWindow):
             self.panel.set_status("Nothing to undo")
 
     def _on_clip_reset(self):
+        # Resetは全Hideを戻しUndo履歴も消す（取り消せない）ので、隠した点があれば確認する
+        n_hidden = sum(int(len(m) - np.count_nonzero(m))
+                       for m in self.store.view_state["clip_mask"].values())
+        if n_hidden > 0:
+            answer = QMessageBox.question(
+                self, "Reset All Clips",
+                f"Show all {n_hidden:,} hidden pts again?\n"
+                "All Hide operations will be cleared and cannot be undone.",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+            )
+            if answer != QMessageBox.Yes:
+                return
         dlg = self._show_busy("Working...")
         self.store.reset_clip()
         self._redraw()
@@ -2235,8 +2276,10 @@ class MistApp(QMainWindow):
         """クリック位置に最も近い可視点へ回転中心を移す。
 
         探索は`_on_identify_pick`と同じ`_pick_nearest_visible`。
+        クリックした手応えとして、`_identify_at`と同じく検索の前にカーソル位置へ波紋を出す。
         """
         self.panel.reset_center_pick_button()
+        self.scene.play_click_ripple()
         dlg = self._show_busy("Searching...")
         try:
             hit = self._pick_nearest_visible(screen_pt)
@@ -2264,16 +2307,46 @@ class MistApp(QMainWindow):
             return
         self.scene.start_identify_mode()
 
+    def _cancel_pick_modes(self):
+        """ポリゴン選択/回転中心ピック/所属ピックを畳み、モードボタンを戻す。
+
+        モードボタンの再押下（`LeftPanel.sig_pick_mode_cancel`）・Esc・Close Project の共通部分。
+        ポリゴンのボタンは `cancel_polygon_selection` → `_on_selection_cancelled` が戻す。
+        pick label・Identifyハイライト・Height Clip Edit には触れない（それはEsc側の仕事）。
+        """
+        self.scene.cancel_polygon_selection()
+        self.scene.cancel_center_pick_mode()
+        self.scene.cancel_identify_mode()
+        self.panel.reset_center_pick_button()
+        self.panel.reset_identify_button()
+
     def _on_identify_pick(self, screen_pt: list[float]):
+        """Identifyモードでのクリック。ボタンを戻して`_identify_at`へ。"""
+        self.panel.reset_identify_button()
+        self._identify_at(screen_pt)
+
+    def _on_scene_click(self, screen_pt: list[float]):
+        """通常時の左クリック（押下〜解放でほぼ動かなかったもの）。Identifyモードと同じ表示。
+
+        何もロードしていなければ黙って無視する（回転のつもりのクリックで警告を出さない）。
+        """
+        if not self.store.has_loaded_pools():
+            return
+        self._identify_at(screen_pt)
+
+    def _identify_at(self, screen_pt: list[float]):
         """クリック位置に最も近い可視点の所属を表示する。
 
+        Loadedパネルの該当行を選択（置き換え）し、3Dでハイライトし、カーソル横にラベルを出す。
         点がどのプールにあるかが所属そのものなので、assignmentを引く必要はない。
         探索は`_pick_nearest_visible`。
         可視点が多いと待たされるのでビジーダイアログを出す。閉じるのは`_redraw()`の後
         ——ハイライト色の変更は、そのプールのレイヤーをGPUへ積み直させるので、
         大きいソースを当てたときはそちらも待ち時間のうち。
+        クリックした手応えとして、検索の前にカーソル位置へ波紋を出す（最初のフレームは
+        `_show_busy`の`processEvents`で描かれる）。
         """
-        self.panel.reset_identify_button()
+        self.scene.play_click_ripple()
         dlg = self._show_busy("Searching...")
         try:
             hit = self._pick_nearest_visible(screen_pt)
@@ -2291,7 +2364,7 @@ class MistApp(QMainWindow):
         best_key, _best_xyz, _d2 = hit
         kind, ident = best_key
         if kind == POOL_SOURCE:
-            text = f"source / {self.store.meta.sources[ident].name}"
+            text = f"source / {source_display_name(self.store.meta.sources[ident].name)}"
             self._highlighted_source_id = ident
             self._highlighted_tree_id = None
         else:
@@ -2328,12 +2401,8 @@ class MistApp(QMainWindow):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
-            self.scene.cancel_polygon_selection()
-            self.scene.cancel_center_pick_mode()
-            self.scene.cancel_identify_mode()
+            self._cancel_pick_modes()
             self.scene.hide_pick_label()
-            self.panel.reset_center_pick_button()
-            self.panel.reset_identify_button()
             self.panel.cancel_height_edit()
             if self._identify_active:
                 self._identify_active = False
@@ -2376,6 +2445,10 @@ class MistApp(QMainWindow):
                 return
             if key == Qt.Key_R:              # Reset（クリップ全戻し）
                 self._on_clip_reset()
+                event.accept()
+                return
+            if key == Qt.Key_E:              # Eye（選択中の行の表示/非表示）
+                self._on_toggle_selected_visible()
                 event.accept()
                 return
 

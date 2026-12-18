@@ -24,6 +24,7 @@ import math
 from dataclasses import dataclass
 
 from core.project_store import BBox, Catalog, SourceEntry
+from core.tree_store import source_display_name
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,9 @@ def _bbox_of(meta: Catalog, kind: str, ident: int) -> BBox | None:
 
 
 def _name_of(meta: Catalog, item: AdjacentItem) -> str:
-    return meta.sources[item.ident].name if item.kind == "source" else meta.trees[item.ident].name
+    if item.kind == "source":
+        return source_display_name(meta.sources[item.ident].name)
+    return meta.trees[item.ident].name
 
 
 def find_adjacent(meta: Catalog, kind: str, ident: int, distance: float) -> list[AdjacentItem]:

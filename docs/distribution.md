@@ -84,7 +84,7 @@ exe にはコンソールが無いので、`crash_log.py` が起動ごとにロ�
 ## 6. リリース前の確認
 
 - [ ] Python を PATH から外した状態で zip を展開し `MIST.exe` が起動する
-- [ ] 新規プロジェクト作成、LAS と LAZ のインポート、ロード、ポリゴン選択、Create Tree、Export LAS
+- [ ] 新規プロジェクト作成、LAS と LAZ のインポート、ロード、ポリゴン選択、Create Tree、Export
 - [ ] setup.exe が管理者昇格なしで入り、スタートメニューから起動でき、アンインストールで消える
 - [ ] `%LOCALAPPDATA%\MIST\logs` にログができ、`[GL]` 行に GPU 名が出ている
 

@@ -70,7 +70,8 @@ layer_id               ：　PoolKeyをシーンのレイヤ名（"src:1" / "tre
 _xyz_minmax             ：　(N,3)の列ごとの最小・最大。`_bbox_of`/`_pool_xyz_bounds`が使う
                           （axis=0より5〜7倍速い）
 source_name_key        ：　ソース名の同一性キー（拡張子を落とし大文字小文字を無視）
-find_duplicate_sources ：　目録・入力どうしで同名になるファイルを検出する
+find_name_conflicts    ：　登録予定の名前の並びについて、行ごとの衝突相手を返す（同名判定の本体）
+find_duplicate_sources ：　目録・入力どうしで同名になるファイルを検出する（find_name_conflictsの薄い層）
 
 [カタログ（目録 revs/<rev>.json 由来。ロード状態と無関係に答えられる）]
 TreeStore.open         ：　プロジェクトフォルダを開く（ポインタ → 目録 → 存在確認、v3 §5.1）
@@ -161,6 +162,7 @@ import numpy as np
 
 from core import project_store as ps
 from core.project_store import Catalog, SourceEntry, TreeEntry
+from core.tiling import TileGrid, tile_name, tile_names
 
 
 class ProjectPointerMissingError(Exception):
@@ -241,12 +243,37 @@ def layer_id(key: PoolKey) -> str:
     return f"{kind}:{ident}"
 
 
+LEGACY_NAME_SUFFIXES = (".las", ".laz")
+
+
+def source_display_name(name: str) -> str:
+    """ソース名の表示名。末尾の`.las` / `.laz`（大小無視）だけを落とし、それ以外の「.」は残す。
+
+    古いプロジェクトは目録の名前に拡張子が付いている（`a.las`）。Importダイアログ以降の名前は
+    拡張子なしで「.」を含まない（`default_source_name`、`core/import_plan.py`）。ソース名の
+    表示・比較はこの関数（と`source_name_key`）だけを使い、`Path(name).stem`は使わない
+    （`plot.v2`を`plot`に削ってしまうため）。
+    """
+    name = str(name)
+    lower = name.lower()
+    for suffix in LEGACY_NAME_SUFFIXES:
+        if lower.endswith(suffix) and len(name) > len(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
 def source_name_key(name: str | Path) -> str:
-    """ソース名の同一性キー。拡張子を落とし、大文字小文字を無視する。
+    """ソース名の同一性キー。末尾の`.las` / `.laz`を落とし、大文字小文字を無視する。
     `a.las` / `a.laz` / `A.LAS` / `a`
     はすべて `"a"` に写る。
     """
-    return Path(name).stem.casefold()
+    return source_display_name(str(name)).casefold()
+
+
+def default_source_name(path: str | Path) -> str:
+    """入力ファイルから付ける初期のソース名。拡張子（形式）を落とし、残りの「.」は「_」にする
+    （新しい名前は「.」を含まない：`plot_1.2.las` → `plot_1_2`）。"""
+    return Path(path).stem.replace(".", "_")
 
 
 @dataclass(frozen=True)
@@ -257,40 +284,59 @@ class DuplicateSource:
     in_catalog: bool  # True: 目録との衝突 / False: 今回選択したファイル同士の衝突
 
 
-def find_duplicate_sources(
-    paths: list[str | Path], source_names: dict[int, str],
-) -> list["DuplicateSource"]:
-    """同名になる入力ファイルを入力順に返す。空リストなら重複は無い。
-    `TreeStore`に依存しない純関数。
+def find_name_conflicts(
+    names: list[str], source_names: dict[int, str],
+) -> list[tuple[str, bool] | None]:
+    """登録予定の名前の並びについて、行ごとの衝突相手を返す（同名判定の本体、純関数）。
 
-    - 目録との衝突を先に見る。目録にも選択内にも相手がいる場合は目録側を理由とする
-    - 選択内では最初に現れたものを正とし、2つ目以降を重複として報告する
+    戻り値の各要素は、衝突が無ければNone、あれば `(衝突相手の名前, 目録との衝突か)`。
+
+    - 目録との衝突を先に見る。目録にも並びの中にも相手がいる場合は目録側を理由とする
+    - 並びの中では最初に現れたものを正とし、2つ目以降を重複とする
     - 目録側が既に同名を2行持っていても落ちない（`setdefault`で最初の名前を相手にする）
-    - 入力順を保つ
-
-    Parameters
-    ----------
-    source_names : 現在の目録の {source_id: name}（`TreeStore.source_names`）
     """
     catalog_by_key: dict[str, str] = {}
     for name in source_names.values():
         catalog_by_key.setdefault(source_name_key(name), name)
 
-    duplicates: list[DuplicateSource] = []
-    batch_by_key: dict[str, Path] = {}
-    for p in paths:
-        path = Path(p)
-        key = source_name_key(path.name)
+    conflicts: list[tuple[str, bool] | None] = []
+    batch_by_key: dict[str, str] = {}
+    for name in names:
+        key = source_name_key(name)
         catalog_conflict = catalog_by_key.get(key)
         if catalog_conflict is not None:
-            duplicates.append(DuplicateSource(path=path, conflict=catalog_conflict, in_catalog=True))
+            conflicts.append((catalog_conflict, True))
             continue
         batch_conflict = batch_by_key.get(key)
         if batch_conflict is not None:
-            duplicates.append(DuplicateSource(path=path, conflict=batch_conflict.name, in_catalog=False))
+            conflicts.append((batch_conflict, False))
             continue
-        batch_by_key[key] = path
-    return duplicates
+        batch_by_key[key] = name
+        conflicts.append(None)
+    return conflicts
+
+
+def find_duplicate_sources(
+    paths: list[str | Path], source_names: dict[int, str],
+    names: list[str] | None = None,
+) -> list["DuplicateSource"]:
+    """同名になる入力ファイルを入力順に返す。空リストなら重複は無い。
+    `TreeStore`に依存しない純関数。規則は`find_name_conflicts`のとおり。
+
+    Parameters
+    ----------
+    source_names : 現在の目録の {source_id: name}（`TreeStore.source_names`）
+    names : 各ファイルを登録する名前（Importダイアログでリネームしたもの）。省略時は
+        `default_source_name(path)`。並びの中の衝突相手（`conflict`）もこの名前で報告する
+    """
+    if names is not None and len(names) != len(paths):
+        raise ValueError(f"names has {len(names)} entries for {len(paths)} paths")
+    path_list = [Path(p) for p in paths]
+    if names is None:
+        names = [default_source_name(p) for p in path_list]
+    return [DuplicateSource(path=path, conflict=c[0], in_catalog=c[1])
+            for path, c in zip(path_list, find_name_conflicts(names, source_names))
+            if c is not None]
 
 
 def _xyz_minmax(pts: np.ndarray) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
@@ -638,17 +684,20 @@ class TreeStore:
                 out[key] = (b[4], b[5])
         return out
 
-    def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str) -> int:
+    def add_source(self, name: str, n_points: int, bbox: ps.BBox, ref: str,
+                   origin_path: str | None = None, imported_at: str | None = None) -> int:
         """インポート済みのソースをmetaへ登録しsource_idを発行する。
 
         xyzは受け取らない。インポートの出口は raw/sources/NNNN/xyz.npy であり、
         インポートは常にアンロード状態で完了する（v3 §8.1）。
         `ref`は、そのソースの`assignment.npy`を書いた世代のrev ID（v3 §3.3）。
+        `origin_path` / `imported_at` はPropertiesで見せるだけの記録（目録の任意フィールド）。
         """
         source_id = self.meta.next_source_id
         self.meta.next_source_id += 1
         self.meta.sources[source_id] = SourceEntry(
             name=name, ref=ref, n_points=int(n_points), n_assigned=0, bbox=bbox,
+            origin_path=origin_path, imported_at=imported_at,
         )
         self._init_source_state(source_id)
         return source_id
@@ -656,8 +705,11 @@ class TreeStore:
     def import_las_files(
         self,
         paths: list[str | Path],
+        names: list[str] | None = None,
+        grids: list[TileGrid | None] | None = None,
         on_file: Callable[[int, Path], None] | None = None,
         on_progress: Callable[[int, int], None] | None = None,
+        on_phase: Callable[[str], None] | None = None,
     ) -> list[int]:
         """複数のLASを**まとめて1つの世代**としてインポートする（v3 §8.1）。
 
@@ -684,8 +736,18 @@ class TreeStore:
 
         Parameters
         ----------
+        names : list[str], optional … 各ファイルを目録に登録する名前（Importダイアログ
+            `ui/import_dialog.py`で付けたもの、拡張子なし）。省略時は`default_source_name(path)`。
+            前後の空白は落とし、空名・「.」を含む名前・長さ不一致は`ValueError`（1ファイルも書かない）
+        grids : list[TileGrid | None], optional … ファイルごとのタイル分割の格子（`core/tiling.py`）。
+            Noneのファイルは分割しない。格子のあるファイルは空でないタイルごとに1ソースになり、
+            名前は`tile_name(names[i], k, grid)`（`plot_01`…、空タイルは欠番）。同名の検査は
+            **空になるかもしれないタイルも含めた全タイル名**で行う（ダイアログの表示と同じ判定）
         on_file : callable(index, path), optional  … 各ファイルの読み込み開始時に呼ぶ
-        on_progress : callable(points_done, points_total), optional … 現在のファイルの進捗
+        on_progress : callable(points_done, points_total), optional … 現在のファイル（分割時は
+            現在のフェーズ）の進捗
+        on_phase : callable(name), optional … 分割するファイルの各フェーズ（"Scanning" /
+            "Splitting"）の開始時に呼ぶ。分割しないファイルでは "Reading" で1回呼ぶ
 
         Returns
         -------
@@ -697,7 +759,30 @@ class TreeStore:
                 "There are unsaved changes. Save before importing LAS files."
             )
 
-        duplicates = find_duplicate_sources(paths, self.source_names)
+        if names is None:
+            names = [default_source_name(p) for p in paths]
+        else:
+            names = [n.strip() for n in names]
+            if len(names) != len(paths):
+                raise ValueError(f"names has {len(names)} entries for {len(paths)} paths")
+            if any(not n for n in names):
+                raise ValueError("Source names must not be empty.")
+            if any("." in n for n in names):
+                raise ValueError("Source names must not contain '.'.")
+
+        if grids is None:
+            grids = [None] * len(paths)
+        elif len(grids) != len(paths):
+            raise ValueError(f"grids has {len(grids)} entries for {len(paths)} paths")
+
+        # 同名検査は出力の名前で行う（分割するファイルは全タイル名）
+        out_paths: list[str | Path] = []
+        out_names: list[str] = []
+        for p, name, grid in zip(paths, names, grids):
+            for n in ([name] if grid is None else tile_names(name, grid)):
+                out_paths.append(p)
+                out_names.append(n)
+        duplicates = find_duplicate_sources(out_paths, self.source_names, out_names)
         if duplicates:
             raise DuplicateSourceNameError(duplicates)
 
@@ -714,12 +799,28 @@ class TreeStore:
                 # 発行することを確認してから使う）。この時点でsidは目録に無いため、
                 # 中断したインポートの残骸があれば import_las_to_npy が回収する
                 source_id = self.meta.next_source_id
-                info = ps.import_las_to_npy(
-                    path, folder, self.meta, source_id, rev, on_progress=on_progress,
-                )
-                assigned = self.add_source(path.name, info["n_points"], info["bbox"], ref=rev)
-                assert assigned == source_id
-                added.append(source_id)
+                grid = grids[i]
+                origin = str(path.resolve())
+                if grid is None:
+                    if on_phase is not None:
+                        on_phase("Reading")
+                    info = ps.import_las_to_npy(
+                        path, folder, self.meta, source_id, rev, on_progress=on_progress,
+                    )
+                    assigned = self.add_source(names[i], info["n_points"], info["bbox"], ref=rev,
+                                               origin_path=origin, imported_at=ps.utc_now_iso())
+                    assert assigned == source_id
+                    added.append(source_id)
+                    continue
+                # タイル分割：空でないタイルにsource_idから連番が割り当てられる
+                for tile in ps.import_las_tiled_to_npy(
+                        path, folder, self.meta, source_id, rev, grid,
+                        on_progress=on_progress, on_phase=on_phase):
+                    assigned = self.add_source(tile_name(names[i], tile["tile"], grid),
+                                               tile["n_points"], tile["bbox"], ref=rev,
+                                               origin_path=origin, imported_at=ps.utc_now_iso())
+                    assert assigned == tile["source_id"]
+                    added.append(assigned)
 
             prev_cat = self._commit_generation(rev)
         except Exception:
@@ -1311,9 +1412,11 @@ class TreeStore:
 
         self.loaded_trees[tree_id] = TreePool(xyz, source_id_arr, local_id_arr)
         # まだディスクに版が無いのでrefはセンチネル。保存時にその世代のrev IDへ差し替わる
+        now = ps.utc_now_iso()
         self.meta.trees[tree_id] = TreeEntry(
             name=name, ref=ps.UNWRITTEN_REF, n_points=0, sources={},
             bbox=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            created_at=now, modified_at=now,
         )
         self._refresh_tree_meta(tree_id)
         self._init_tree_state(tree_id)
@@ -1468,6 +1571,7 @@ class TreeStore:
         新しい世代を作ったか（Falseなら次回の保存に載る）
         """
         self.meta.trees[tree_id].name = new_name
+        self.meta.trees[tree_id].modified_at = ps.utc_now_iso()
         if self.folder is None or self.has_unsaved_changes():
             return False
         prev_cat = self._commit_generation(ps.new_rev_id(self.meta.rev))
@@ -1520,7 +1624,8 @@ class TreeStore:
         new_trees = dict(self.meta.trees)
 
         # 2. dirtyな個体を書く。サマリ（n_points/sources/bbox）は編集時点で
-        #    _refresh_tree_meta が更新済みなので、refだけを新しい版に差し替える
+        #    _refresh_tree_meta が更新済みなので、refを新しい版に差し替え、更新時刻を進める
+        now = ps.utc_now_iso()
         for tree_id in sorted(self.dirty_trees):
             pool = self.loaded_trees.get(tree_id)
             if pool is None:
@@ -1528,7 +1633,7 @@ class TreeStore:
                 raise RuntimeError(f"Tree {tree_id} has unsaved changes but is not loaded")
             ps.write_tree_arrays(folder, tree_id, rev,
                                  pool.xyz, pool.source_id, pool.local_id)
-            new_trees[tree_id] = replace(self.meta.trees[tree_id], ref=rev)
+            new_trees[tree_id] = replace(self.meta.trees[tree_id], ref=rev, modified_at=now)
 
         # 3. assignmentの書き戻し。n_assignedは書いた配列から数え直す（こちらが正）
         for source_id, edits in self.pending.items():

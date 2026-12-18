@@ -60,6 +60,8 @@ commit_catalog          ：　revs/<rev>.jsonを書き、write_pointerでコミ�
 import_las_to_npy       ：　raw/Sources/<sid>/xyz.npy（open_memmapで直接書き込み、全点を
                           RAMに載せない）と、ゼロ配列のdata/Sources/<sid>/<rev>/assignment.npy
                           を書く
+import_las_tiled_to_npy ：　LASをXYのタイルに分けて、空でないタイルごとに上と同じ2ファイルを書く
+                          （LASを2回ストリームする。core/tiling.pyの格子）
 
 [検証（v3 §5.2）]
 check_refs              ：　目録が参照するファイルが実在するかだけを確認する。存在しないパスの一覧を返す
@@ -85,8 +87,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-import laspy
 import numpy as np
+
+from core.point_reader import iter_xyz_chunks, read_point_header
+from core.tiling import TileGrid, tile_index
 
 
 PROJECT_JSON_VERSION = 3
@@ -146,6 +150,9 @@ class SourceEntry:
     n_points: int
     n_assigned: int
     bbox: BBox
+    # 以下は任意（この項目が入る前の目録には無く、読むとNone）。Propertiesの表示用
+    origin_path: Optional[str] = None  # インポート元ファイルの絶対パス（タイル分割は全タイル同じ）
+    imported_at: Optional[str] = None  # インポート時刻（UTC、RFC 3339）
 
 
 @dataclass
@@ -155,6 +162,9 @@ class TreeEntry:
     n_points: int
     sources: dict[int, int]  # source_id -> そのソース由来の点数
     bbox: BBox
+    # 以下は任意（この項目が入る前の目録には無く、読むとNone）。Propertiesの表示用
+    created_at: Optional[str] = None   # Create Treeの時刻（UTC、RFC 3339）
+    modified_at: Optional[str] = None  # 点か名前が最後に変わって保存された時刻（同上）
 
 
 @dataclass
@@ -458,6 +468,12 @@ def _bbox_from_json(raw) -> BBox:
     return (tuple(float(v) for v in lo), tuple(float(v) for v in hi))
 
 
+def _with_optional(d: dict, **optional) -> dict:
+    """値がNoneでない任意フィールドだけを`d`へ足す（旧目録と同じ形のまま書くため）。"""
+    d.update({k: v for k, v in optional.items() if v is not None})
+    return d
+
+
 def _catalog_to_dict(cat: Catalog) -> dict:
     return {
         "json_version": PROJECT_JSON_VERSION,
@@ -467,23 +483,31 @@ def _catalog_to_dict(cat: Catalog) -> dict:
         "next_source_id": cat.next_source_id,
         "next_tree_id": cat.next_tree_id,
         "sources": {
-            str(sid): {
-                "name": s.name,
-                "ref": s.ref,
-                "n_points": s.n_points,
-                "n_assigned": s.n_assigned,
-                "bbox": _bbox_to_json(s.bbox),
-            }
+            str(sid): _with_optional(
+                {
+                    "name": s.name,
+                    "ref": s.ref,
+                    "n_points": s.n_points,
+                    "n_assigned": s.n_assigned,
+                    "bbox": _bbox_to_json(s.bbox),
+                },
+                origin_path=s.origin_path,
+                imported_at=s.imported_at,
+            )
             for sid, s in cat.sources.items()
         },
         "trees": {
-            str(tid): {
-                "name": t.name,
-                "ref": t.ref,
-                "n_points": t.n_points,
-                "sources": {str(sid): n for sid, n in t.sources.items()},
-                "bbox": _bbox_to_json(t.bbox),
-            }
+            str(tid): _with_optional(
+                {
+                    "name": t.name,
+                    "ref": t.ref,
+                    "n_points": t.n_points,
+                    "sources": {str(sid): n for sid, n in t.sources.items()},
+                    "bbox": _bbox_to_json(t.bbox),
+                },
+                created_at=t.created_at,
+                modified_at=t.modified_at,
+            )
             for tid, t in cat.trees.items()
         },
     }
@@ -497,6 +521,8 @@ def _catalog_from_dict(data: dict) -> Catalog:
             n_points=int(s["n_points"]),
             n_assigned=int(s["n_assigned"]),
             bbox=_bbox_from_json(s["bbox"]),
+            origin_path=s.get("origin_path"),
+            imported_at=s.get("imported_at"),
         )
         for sid, s in data.get("sources", {}).items()
     }
@@ -507,6 +533,8 @@ def _catalog_from_dict(data: dict) -> Catalog:
             n_points=int(t["n_points"]),
             sources={int(sid): int(n) for sid, n in t["sources"].items()},
             bbox=_bbox_from_json(t["bbox"]),
+            created_at=t.get("created_at"),
+            modified_at=t.get("modified_at"),
         )
         for tid, t in data.get("trees", {}).items()
     }
@@ -613,11 +641,12 @@ def write_tree_arrays(folder: str | Path, tree_id: int, rev: str,
 def import_las_to_npy(path: str | Path, folder: str | Path, cat: Catalog,
                        source_id: int, rev: str,
                        on_progress: Optional[Callable[[int, int], None]] = None) -> dict:
-    """LASファイルを`raw/Sources/<sid>/xyz.npy`と`data/Sources/<sid>/<rev>/assignment.npy`
-    として書き出す（v3 §8.1）。
+    """点群ファイル（LAS/LAZ・PLY、`core/point_reader.py`）を`raw/Sources/<sid>/xyz.npy`と
+    `data/Sources/<sid>/<rev>/assignment.npy`として書き出す（v3 §8.1）。
+    関数名のLASは歴史的なもの（PLY対応前の名前を保っている）。
 
-    `np.lib.format.open_memmap`で最終形状のxyz.npyを直接確保し、laspyの
-    `chunk_iterator`から直接書き込むことでピークメモリを1チャンク分に抑える
+    `np.lib.format.open_memmap`で最終形状のxyz.npyを直接確保し、
+    `iter_xyz_chunks`のチャンクから直接書き込むことでピークメモリを1チャンク分に抑える
     （全点をRAMに載せない）。assignment.npyはゼロ配列（全点未分類）として同時に書く。
     `source_id`の採番と目録の更新はこの関数の責務ではない（呼び出し側が行う）。
 
@@ -647,54 +676,166 @@ def import_las_to_npy(path: str | Path, folder: str | Path, cat: Catalog,
     if not path.exists():
         raise FileNotFoundError(f"Not found: {path}")
 
+    xyz_path = _claim_raw_xyz_path(folder, cat, source_id)
+
+    total = read_point_header(path).n_points
+    mm = np.lib.format.open_memmap(
+        str(xyz_path), mode="w+", dtype=np.float64, shape=(total, 3)
+    )
+    try:
+        mins = np.full(3, np.inf)
+        maxs = np.full(3, -np.inf)
+        done = 0
+        for chunk_xyz in iter_xyz_chunks(path, CHUNK_SIZE):
+            n = len(chunk_xyz)
+            if done + n > total:
+                raise RuntimeError(f"{path.name} has more points than its header says")
+            mm[done:done + n] = chunk_xyz
+            mins = np.minimum(mins, chunk_xyz.min(axis=0))
+            maxs = np.maximum(maxs, chunk_xyz.max(axis=0))
+            done += n
+            if on_progress:
+                on_progress(done, total)
+        if done != total:
+            raise RuntimeError(f"{path.name} has fewer points than its header says")
+        mm.flush()
+    finally:
+        del mm  # ファイルハンドルを明示的に解放してから読み直す（Windowsでの掴み残し対策）
+
+    _fsync_path(xyz_path)
+    write_source_assignment(folder, source_id, rev, np.zeros(total, dtype=np.int32))
+    return {"n_points": int(total), "bbox": _bbox_or_zero(total, mins, maxs)}
+
+
+def import_las_tiled_to_npy(path: str | Path, folder: str | Path, cat: Catalog,
+                            first_source_id: int, rev: str, grid: TileGrid,
+                            on_progress: Optional[Callable[[int, int], None]] = None,
+                            on_phase: Optional[Callable[[str], None]] = None) -> list[dict]:
+    """LASファイルをXYのタイル（`core/tiling.py`の`grid`）に分け、**空でないタイルごとに**
+    `import_las_to_npy`と同じ2ファイル（`raw/.../xyz.npy`とゼロの`assignment.npy`）を書く。
+
+    タイルごとの点数が分からないと最終形状のxyz.npyを確保できないので、LASを2回読む
+    （一時ファイルは作らない。ピークメモリはどちらも1チャンク分）:
+
+    1. Scanning … チャンクごとに`tile_index`→`np.bincount`でタイル別の点数を数える
+    2. Splitting … 空でないタイルに、タイル番号kの順で`first_source_id`から連番のsidを割り当て、
+       各タイルのxyz.npyを`open_memmap`で確保する。チャンク内をタイル番号でstable argsortし、
+       タイルごとの区間をそのタイルの書き込み位置へコピーする（タイル内の点は元ファイルの順のまま）
+
+    sidの残骸回収・既存ファイルの上書き拒否は`import_las_to_npy`と同じ規則（目録に無いsidの
+    `raw/`だけ回収する）。sidの採番と目録の更新は呼び出し側の責務。
+
+    Parameters
+    ----------
+    on_progress : callable(points_done, points_total), optional … 各フェーズの中の進捗（フェーズごとに0から）
+    on_phase : callable(name), optional … フェーズの開始時に "Scanning" / "Splitting" で呼ぶ
+
+    Returns
+    -------
+    空でないタイルごとの dict（タイル番号kの昇順）:
+    "tile" (k, 0始まり), "source_id", "n_points", "bbox"
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Not found: {path}")
+
+    # ── 1. Scanning: タイル別の点数 ──
+    if on_phase:
+        on_phase("Scanning")
+    counts = np.zeros(grid.n_tiles, dtype=np.int64)
+    total = read_point_header(path).n_points
+    done = 0
+    for chunk_xyz in iter_xyz_chunks(path, CHUNK_SIZE):
+        counts += np.bincount(tile_index(chunk_xyz[:, 0], chunk_xyz[:, 1], grid),
+                              minlength=grid.n_tiles)
+        done += len(chunk_xyz)
+        if on_progress:
+            on_progress(done, total)
+
+    tiles = [int(k) for k in np.flatnonzero(counts)]
+    source_ids = {k: first_source_id + i for i, k in enumerate(tiles)}
+    xyz_paths = {k: _claim_raw_xyz_path(folder, cat, source_ids[k]) for k in tiles}
+
+    # ── 2. Splitting: タイルごとのxyz.npyへ書き分ける ──
+    if on_phase:
+        on_phase("Splitting")
+    mins = np.full((grid.n_tiles, 3), np.inf)
+    maxs = np.full((grid.n_tiles, 3), -np.inf)
+    written = np.zeros(grid.n_tiles, dtype=np.int64)
+    mms: dict[int, np.memmap] = {}
+    try:
+        for k in tiles:
+            mms[k] = np.lib.format.open_memmap(
+                str(xyz_paths[k]), mode="w+", dtype=np.float64, shape=(int(counts[k]), 3)
+            )
+        done = 0
+        for chunk_xyz in iter_xyz_chunks(path, CHUNK_SIZE):
+            n = len(chunk_xyz)
+            if n:
+                k_of = tile_index(chunk_xyz[:, 0], chunk_xyz[:, 1], grid)
+                order = np.argsort(k_of, kind="stable")
+                sorted_xyz = chunk_xyz[order]
+                # 並べ替え済みなので、タイル別の件数の累積和がそのまま各区間の先頭になる
+                sizes = np.bincount(k_of, minlength=grid.n_tiles)
+                starts = np.concatenate(([0], np.cumsum(sizes)[:-1]))
+                present = np.flatnonzero(sizes)
+                for k, s, c in zip(present.tolist(), starts[present].tolist(),
+                                   sizes[present].tolist()):
+                    block = sorted_xyz[s:s + c]
+                    o = int(written[k])
+                    if o + c > counts[k]:
+                        raise RuntimeError(f"{path.name} changed while it was being imported")
+                    mms[k][o:o + c] = block
+                    written[k] += c
+                    mins[k] = np.minimum(mins[k], block.min(axis=0))
+                    maxs[k] = np.maximum(maxs[k], block.max(axis=0))
+            done += n
+            if on_progress:
+                on_progress(done, total)
+        if not np.array_equal(written, counts):
+            raise RuntimeError(f"{path.name} changed while it was being imported")
+        for mm in mms.values():
+            mm.flush()
+    finally:
+        mms.clear()  # ファイルハンドルを明示的に解放する（Windowsでの掴み残し対策）
+
+    results = []
+    for k in tiles:
+        n_k = int(counts[k])
+        _fsync_path(xyz_paths[k])
+        write_source_assignment(folder, source_ids[k], rev, np.zeros(n_k, dtype=np.int32))
+        results.append({"tile": k, "source_id": source_ids[k], "n_points": n_k,
+                        "bbox": _bbox_or_zero(n_k, mins[k], maxs[k])})
+    return results
+
+
+def _claim_raw_xyz_path(folder: str | Path, cat: Catalog, source_id: int) -> Path:
+    """これから書く`raw/sources/<sid>/xyz.npy`のパスを用意する（v3 §8.1）。
+
+    目録に載っているsidの`raw/`はいかなる場合も触らない（既にあれば上書きを拒否）。
+    目録に無いsidの`raw/`が残っていれば、中断したインポートの残骸として回収する。
+    """
     xyz_path = raw_xyz_path(folder, source_id)
     if source_id in cat.sources:
-        # 目録に載っているソースのraw/は、いかなる場合も触らない（v3 §8.1）
         if xyz_path.exists():
             raise FileExistsError(f"Refusing to overwrite an existing file: {xyz_path}")
     elif xyz_path.parent.exists():
-        # 目録に無いsid＝中断したインポートの残骸。これから使うIDとして明示的に回収する
         shutil.rmtree(xyz_path.parent)
     xyz_path.parent.mkdir(parents=True, exist_ok=True)
+    return xyz_path
 
-    with open(path, "rb") as f, laspy.LasReader(f) as reader:
-        total = reader.header.point_count
-        mm = np.lib.format.open_memmap(
-            str(xyz_path), mode="w+", dtype=np.float64, shape=(total, 3)
-        )
-        try:
-            mins = np.full(3, np.inf)
-            maxs = np.full(3, -np.inf)
-            done = 0
-            for chunk in reader.chunk_iterator(CHUNK_SIZE):
-                n = len(chunk)
-                chunk_xyz = np.empty((n, 3), dtype=np.float64)
-                chunk_xyz[:, 0] = chunk.x
-                chunk_xyz[:, 1] = chunk.y
-                chunk_xyz[:, 2] = chunk.z
-                mm[done:done + n] = chunk_xyz
-                if n > 0:
-                    mins = np.minimum(mins, chunk_xyz.min(axis=0))
-                    maxs = np.maximum(maxs, chunk_xyz.max(axis=0))
-                done += n
-                if on_progress:
-                    on_progress(done, total)
-            mm.flush()
-        finally:
-            del mm  # ファイルハンドルを明示的に解放してから読み直す（Windowsでの掴み残し対策）
 
-    # mm.flush()はOSのページキャッシュへ渡すだけの場合があるため、明示的にfsyncして
-    # ディスクへの到達を保証する
-    with open(xyz_path, "rb+") as f:
+def _fsync_path(path: Path) -> None:
+    """memmapの`flush()`はOSのページキャッシュへ渡すだけの場合があるため、明示的にfsyncして
+    ディスクへの到達を保証する。"""
+    with open(path, "rb+") as f:
         os.fsync(f.fileno())
 
-    write_source_assignment(folder, source_id, rev, np.zeros(total, dtype=np.int32))
 
-    if total == 0:
-        bbox: BBox = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    else:
-        bbox = (tuple(float(v) for v in mins), tuple(float(v) for v in maxs))
-    return {"n_points": int(total), "bbox": bbox}
+def _bbox_or_zero(n_points: int, mins: np.ndarray, maxs: np.ndarray) -> BBox:
+    if n_points == 0:
+        return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    return (tuple(float(v) for v in mins), tuple(float(v) for v in maxs))
 
 
 # ──────────────────────────────────────

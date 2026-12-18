@@ -71,7 +71,6 @@ from __future__ import annotations
 
 import math
 import time
-from pathlib import Path
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -80,6 +79,7 @@ from PyQt5.QtWidgets import (
 )
 
 from core.format_utils import format_point_count
+from core.tree_store import source_display_name
 from core.object_table import (
     LoadedRow, SOURCE_BYTES_PER_POINT, TREE_BYTES_PER_POINT, format_bytes,
 )
@@ -164,7 +164,7 @@ class LoadedTableDialog(QDialog):
             cell = self._make_eye_cell(kind, r.ident, visible.get(r.ident, True))
             table.setCellWidget(row, 0, cell)
 
-            name_text = Path(r.name).stem if kind == "source" else r.name
+            name_text = source_display_name(r.name) if kind == "source" else r.name
             name_item = QTableWidgetItem(name_text)
             name_item.setData(Qt.UserRole, r.ident)   # ソートで行が動くのでIDはアイテムに持たせる
             table.setItem(row, _NAME_COL, name_item)
@@ -295,7 +295,7 @@ class LoadedTableDialog(QDialog):
         """対象コンボを現在の行リストから組み直す（アンロードで候補が減るため）。"""
         self._c2c_combo.clear()
         for r in self._source_rows:
-            self._c2c_combo.addItem(f"Source / {Path(r.name).stem}", ("source", r.ident))
+            self._c2c_combo.addItem(f"Source / {source_display_name(r.name)}", ("source", r.ident))
         for r in self._tree_rows:
             self._c2c_combo.addItem(f"Tree / {r.name}", ("tree", r.ident))
         enough = len(self._source_rows) + len(self._tree_rows) > 1
@@ -316,7 +316,7 @@ class LoadedTableDialog(QDialog):
 
         self._apply_c2c_results(results, (kind, ident))
 
-        target_label = f"Source / {Path(target_row.name).stem}" if kind == "source" \
+        target_label = f"Source / {source_display_name(target_row.name)}" if kind == "source" \
             else f"Tree / {target_row.name}"
         self._c2c_status.setText(
             f"Target: {target_label} ({format_point_count(target_row.n_points)}) · "

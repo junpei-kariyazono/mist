@@ -36,7 +36,7 @@ inside the shape is selected, at any depth.
 
 **Revision** — One saved state of the project. MIST keeps the current and the previous one.
 
-**Source** — One imported LAS/LAZ file inside the project.
+**Source** — One imported LAS/LAZ or PLY file (or one tile of it) inside the project.
 
 **Tree** — A set of points saved with **Create Tree**, representing one individual tree.
 

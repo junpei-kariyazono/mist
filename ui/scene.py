@@ -4,6 +4,7 @@ scene.py
 vispyを使った3D点群ビューア。
 
 操作（通常時）:
+    左クリック  : 点の所属（source/tree）を特定（押下〜解放の移動がCLICK_SLOP_PX以内）
     左ドラッグ  : 回転
     右ドラッグ  : パン
     スクロール  : ズーム
@@ -100,14 +101,16 @@ PointCloudScene.cancel_polygon_selection：　ポリゴン選択をキャンセ�
 [公開API：ピック所属ラベル（main.pyから呼ばれる）]
 PointCloudScene.show_pick_label ：　カーソル位置付近に所属ラベル（source/tree）をQtオーバーレイ表示
 PointCloudScene.hide_pick_label ：　所属ラベルを非表示
+PointCloudScene.play_click_ripple：　カーソル位置に検索の波紋を一瞬出す（ui/click_ripple.py）
 
 [右下XYZコンパス（ui/axis_compass.py、canvas.native上のQtオーバーレイ）]
 PointCloudScene._sync_axis_compass：　毎フレームのdrawでカメラのazimuth/elevationをコンパスへ渡す
                                     （向きが変わったときだけコンパスが描き直す）
 
 [内部メソッド（_prefix、vispy canvas.eventsに接続されたイベントハンドラ）]
-PointCloudScene._on_mouse_press       ：　マウス押下イベント（頂点追加/確定/中心ピック/回転開始）
-PointCloudScene._on_mouse_release     ：　マウス解放イベント（中心マーカー非表示）
+PointCloudScene._on_mouse_press       ：　マウス押下イベント（頂点追加/確定/中心ピック/回転開始/
+                                        クリックピックの押下位置記録）
+PointCloudScene._on_mouse_release     ：　マウス解放イベント（中心マーカー非表示/クリックピック判定）
 PointCloudScene._on_mouse_move        ：　マウス移動イベント（ポリゴン線/中心マーカー更新）
 
 [内部メソッド（_prefix、ポリゴン選択状態の管理）]
@@ -143,6 +146,7 @@ from vispy.scene.visuals import Markers, Line, Plane
 from vispy.visuals.transforms import STTransform
 
 from ui.axis_compass import AxisCompass
+from ui.click_ripple import ClickRipple
 from ui.camera_fit import VIEW_PRESETS, fit_camera
 from core.format_utils import (
     square_xy_extent, overlay_bottom_rect, overlay_corner_rect, SCENE_BG_RGB,
@@ -189,6 +193,9 @@ LOD_WHEEL_LINGER_SEC = 0.3       # ホイールズーム後、LOD表示を維持
 STRIDE_SETTLE_SEC = 0.4          # 描画が止まってからストライドを組み直すまでの待ち
 STRIDE_SETTLE_RATIO = 2.0        # 表示中が基準の1/2以下になって初めて組み直す（ヒステリシス）
 
+# 通常時の左クリックピック: 押下〜解放の移動がこれ以内なら回転ドラッグではなくクリックとみなす
+CLICK_SLOP_PX = 4.0
+
 
 class ProjectionMismatchError(RuntimeError):
     """合成投影行列がvispyのチェーン変換とサンプル点で一致しなかった場合に送出する。
@@ -234,12 +241,14 @@ class PointCloudScene:
                  on_selection_cancelled: Optional[Callable] = None,
                  on_center_pick: Optional[Callable] = None,
                  on_identify_pick: Optional[Callable] = None,
+                 on_click_pick: Optional[Callable] = None,
                  on_camera_settled: Optional[Callable] = None):
         self.on_camera_settled = on_camera_settled
         self.on_polygon_selected = on_polygon_selected
         self.on_selection_cancelled = on_selection_cancelled
         self.on_center_pick = on_center_pick
         self.on_identify_pick = on_identify_pick
+        self.on_click_pick = on_click_pick
 
         self.canvas = SceneCanvas(
             keys=None,
@@ -279,6 +288,8 @@ class PointCloudScene:
         self._polygon_line: Optional[Line] = None
         self._center_pick_mode = False
         self._identify_mode = False
+        # 通常時の左押下位置（クリックピック判定用）。解放で必ずNoneへ戻す
+        self._click_press_pos: Optional[tuple[float, float]] = None
 
         # 所属表示ピックのラベル: GL シーン内ではなく canvas 上に重ねる Qt オーバーレイ
         # （高DPIでも OS のUIスケールでクッキリした通常サイズの文字になる）。
@@ -294,6 +305,9 @@ class PointCloudScene:
         )
         self._pick_label.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._pick_label.setVisible(False)
+
+        # クリック検索の波紋（同じくcanvas上のQtオーバーレイ。play_click_rippleで出す）
+        self._click_ripple = ClickRipple(self.canvas.native)
 
         # 右下のXYZコンパス: 同じくcanvas上のQtオーバーレイ。軸の色は回転中心ギズモと揃える。
         # 向きは毎フレームのdrawで_sync_axis_compassが渡す（回転・プリセット・アニメに1箇所で追従）
@@ -805,6 +819,11 @@ class PointCloudScene:
     def hide_pick_label(self):
         self._pick_label.setVisible(False)
 
+    def play_click_ripple(self):
+        """現在のカーソル位置に検索の波紋を一瞬出す（`show_pick_label`と同じく
+        mapFromGlobal経由なので高DPIでもズレない）。"""
+        self._click_ripple.play(self.canvas.native.mapFromGlobal(QCursor.pos()))
+
     # ──────────────────────────────────────
     # ポリゴン選択
     # ──────────────────────────────────────
@@ -868,6 +887,11 @@ class PointCloudScene:
         # 回転・パン開始時は所属ラベルを消す（画面固定なので回転で位置がズレるため）
         self.hide_pick_label()
 
+        # クリックピック: 左押下の位置を覚え、解放時に動いていなければクリックとみなす
+        self._click_press_pos = (
+            (float(event.pos[0]), float(event.pos[1])) if event.button == 1 else None
+        )
+
         # カメラ操作（回転=左 / パン=右）の開始: LOD（間引き）表示に切り替える
         if event.button in (1, 2):
             self._dragging = True
@@ -884,6 +908,8 @@ class PointCloudScene:
             self._show_center_marker()
 
     def _on_mouse_release(self, event):
+        press_pos = self._click_press_pos
+        self._click_press_pos = None
         if self._polygon_mode or self._center_pick_mode:
             return
         self._hide_center_marker()
@@ -891,6 +917,16 @@ class PointCloudScene:
         if self._dragging:
             self._dragging = False
             self._exit_lod("camera")
+
+        # クリックピック: 左を押してから離すまでほぼ動いていなければ（=回転していなければ）。
+        # LOD復帰の後に呼ぶので、ピック中の表示は静止用。ダブルクリックの2回目の解放は
+        # 押下記録が無い（Qtは2回目の押下をdblclickとして送る）ので二重には走らない。
+        if (event.button == 1 and press_pos is not None
+                and not self.is_pick_mode_active and self.on_click_pick):
+            dx = float(event.pos[0]) - press_pos[0]
+            dy = float(event.pos[1]) - press_pos[1]
+            if dx * dx + dy * dy <= CLICK_SLOP_PX ** 2:
+                self.on_click_pick(list(event.pos))
 
     def _on_mouse_wheel(self, event):
         """ホイールズーム中はLOD表示にし、操作が止まってから少し待って高解像度に戻す。
