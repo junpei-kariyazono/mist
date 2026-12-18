@@ -17,6 +17,11 @@
   <a href="https://github.com/junpei-kariyazono/mist/issues">💬 Get help</a>
 </p>
 
+> [!NOTE]
+> This manual is written for **MIST v0.2.0**. Some screens and button names differ in the
+> current release (v0.2.1). To follow the manual exactly, install
+> [v0.2.0](https://github.com/junpei-kariyazono/mist/releases/tag/v0.2.0).
+
 ![MIST interface showing point-cloud inspection, polygon selection, and tree isolation in 3D](../fig/mist_overview.png)
 
 ## 🎬 Demo video

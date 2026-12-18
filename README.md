@@ -57,6 +57,11 @@ Download `MIST-<version>-setup.exe` from the
 See the [installation guide](docs/manual/01-installation.md) for Windows security
 prompts, the ZIP version, and updates.
 
+> [!NOTE]
+> The User Manual is written for **MIST v0.2.0**. Some screens and button names differ in the
+> current release (v0.2.1). To follow the manual exactly, install
+> [v0.2.0](https://github.com/junpei-kariyazono/mist/releases/tag/v0.2.0).
+
 ## 🚀 Quick start
 
 ![MIST workflow: load sources, select points, save a tree to the project, and export it as LAS](docs/manual/images/workflow-session.png)

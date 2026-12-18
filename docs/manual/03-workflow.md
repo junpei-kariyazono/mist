@@ -1,5 +1,10 @@
 # 3. Workflow
 
+> [!NOTE]
+> This manual is written for **MIST v0.2.0**. Some screens and button names differ in the
+> current release (v0.2.1). To follow the manual exactly, install
+> [v0.2.0](https://github.com/junpei-kariyazono/mist/releases/tag/v0.2.0).
+
 This chapter walks through the whole job, from an empty project to exported trees. The first
 time, follow the steps in order. With one LAS or LAZ file that contains at least one tree, your
 first tree takes about five minutes. After that, use the steps as a reference.

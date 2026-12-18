@@ -43,4 +43,5 @@
 - [ ] 02-interface: Import Point Clouds ダイアログの各部（列・Options・Import ボタン）の短い説明を足すか検討
 - [ ] 05-glossary: **Tile**（タイル分割でできるソース、名前の付き方と欠番）を追加
 - [ ] `images/README.md`: 新しい画像の行を追加、改名した画像の行を更新
+- [ ] マニュアル更新が終わったら、README・manual.md・03-workflow の「v0.2.0 準拠」の注意書き（`[!NOTE]`）を削除する
 - [ ] すべて済んだら、このファイルを削除する
